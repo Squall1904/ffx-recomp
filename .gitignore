@@ -1,0 +1,21 @@
+# never in this repository: game files, saves, settings, logs, builds, caches, HD packs
+*.iso
+*.bin
+*.chd
+*.elf
+SCES_504.90
+*.ps2
+*.state
+*.inputs
+*.ini
+*.log
+*.dds
+*.mark
+recompdata/
+savefiles/
+ee-live/
+vu1-live/
+textures_dump/
+replacements/
+build/
+*.zip
