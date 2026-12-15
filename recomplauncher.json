@@ -1,0 +1,407 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "FFX Recomp",
+  "repo": "Squall1904/ffx-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso) of Final Fantasy X, European release (Europe, Australia), serial SCES-50490.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SCES_504.90"
+      },
+      "dumps": [
+        {
+          "name": "Europe, Australia",
+          "size": 4598169600,
+          "crc32": "6d78a9ff"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "FFX Recomp.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--game={input:game}",
+      "--data",
+      "{data}"
+    ],
+    "label": "Building the game for your PC from your disc",
+    "done": [
+      "{data}/build/ok"
+    ]
+  },
+  "start": {
+    "program": [
+      "FFX Recomp.exe"
+    ],
+    "args": [
+      "--play",
+      "--game={input:game}",
+      "--data",
+      "{data}"
+    ]
+  },
+  "saves": [
+    "{data}/savefiles/ffx.ps2",
+    "{data}/savefiles/ffx.backups",
+    "{data}/savefiles/keys.ini"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/savefiles"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/savefiles/logs"
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/savefiles/keys.ini"
+        }
+      ]
+    },
+    {
+      "id": "launcher",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/launcher.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "look",
+      "label": "Picture look",
+      "group": "Picture",
+      "help": "How the picture is enlarged: Sharp keeps text and edges crisp.",
+      "choices": [
+        {
+          "label": "Sharp",
+          "set": {
+            "look": "sharp"
+          }
+        },
+        {
+          "label": "Crisp",
+          "set": {
+            "look": "crisp"
+          }
+        },
+        {
+          "label": "Soft",
+          "set": {
+            "look": "soft"
+          }
+        }
+      ],
+      "defaults": {
+        "look": "sharp"
+      }
+    },
+    {
+      "id": "aa",
+      "label": "Anti-aliasing",
+      "group": "Picture",
+      "help": "SMAA smooths the edges of the 3D; temporal also steadies edges that flicker.",
+      "choices": [
+        {
+          "label": "SMAA",
+          "set": {
+            "smaa": "on",
+            "taa": "off"
+          }
+        },
+        {
+          "label": "SMAA + temporal",
+          "set": {
+            "smaa": "on",
+            "taa": "on"
+          }
+        },
+        {
+          "label": "Temporal",
+          "set": {
+            "smaa": "off",
+            "taa": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "smaa": "off",
+            "taa": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "smaa": "on",
+        "taa": "off"
+      }
+    },
+    {
+      "id": "shape",
+      "label": "Picture shape",
+      "group": "Picture",
+      "help": "The game is drawn in 4:3; 16:9 and Stretch widen it.",
+      "choices": [
+        {
+          "label": "16:9",
+          "set": {
+            "shape": "16:9"
+          }
+        },
+        {
+          "label": "4:3",
+          "set": {
+            "shape": "4:3"
+          }
+        },
+        {
+          "label": "Stretch to window",
+          "set": {
+            "shape": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "shape": "16:9"
+      }
+    },
+    {
+      "id": "scale",
+      "label": "Resolution",
+      "group": "Picture",
+      "help": "Times the console's resolution. Higher is sharper and needs more from the graphics card.",
+      "choices": [
+        {
+          "label": "1x (console)",
+          "set": {
+            "scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "scale": "2"
+          }
+        },
+        {
+          "label": "3x (1080p)",
+          "set": {
+            "scale": "3"
+          }
+        },
+        {
+          "label": "4x (4K)",
+          "set": {
+            "scale": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "scale": "4"
+      }
+    },
+    {
+      "id": "text",
+      "label": "Text and menus",
+      "group": "Picture",
+      "help": "How text, icons and menus are drawn at high resolution (from the next start).",
+      "choices": [
+        {
+          "label": "Sharpest",
+          "set": {
+            "sharp_2d": "sharpest"
+          }
+        },
+        {
+          "label": "Sharp",
+          "set": {
+            "sharp_2d": "sharp"
+          }
+        },
+        {
+          "label": "Soft",
+          "set": {
+            "sharp_2d": "soft"
+          }
+        }
+      ],
+      "defaults": {
+        "sharp_2d": "sharpest"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "on"
+      }
+    },
+    {
+      "id": "refresh",
+      "label": "Refresh rate",
+      "group": "Game",
+      "in": "launcher",
+      "help": "50 Hz is the European game's own speed, with voices in step. 60 Hz plays at the speed of the USA release.",
+      "choices": [
+        {
+          "label": "50 Hz (original PAL)",
+          "set": {
+            "refresh": "50"
+          }
+        },
+        {
+          "label": "60 Hz",
+          "set": {
+            "refresh": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "refresh": "50"
+      }
+    },
+    {
+      "id": "icons",
+      "label": "Button icons",
+      "group": "Game",
+      "help": "Auto shows the icons of the controller you use.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "icons": "auto"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "icons": "playstation"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "icons": "xbox"
+          }
+        }
+      ],
+      "defaults": {
+        "icons": "auto"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Game",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "format": "%g"
+      },
+      "defaults": {
+        "volume": "100"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Menu language",
+      "group": "Game",
+      "help": "The language of the game's quick menu (F1) and of the launcher.",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "language": "en"
+          }
+        },
+        {
+          "label": "Português",
+          "set": {
+            "language": "pt"
+          }
+        }
+      ],
+      "defaults": {
+        "language": "en"
+      }
+    },
+    {
+      "id": "api",
+      "label": "Graphics API",
+      "group": "Advanced",
+      "in": "launcher",
+      "advanced": true,
+      "help": "The same picture with either; if the game does not start, try the other.",
+      "choices": [
+        {
+          "label": "Vulkan",
+          "set": {
+            "api": "vulkan"
+          }
+        },
+        {
+          "label": "Direct3D 12",
+          "set": {
+            "api": "dx12"
+          }
+        }
+      ],
+      "defaults": {
+        "api": "vulkan"
+      }
+    }
+  ],
+  "exit_codes": {
+    "2": "This disc image is not Final Fantasy X (Europe, SCES-50490). Pick your European copy on the game's page.",
+    "3": "A file of the game is missing. Install it again.",
+    "8": "Your processor has no AVX2: FFX Recomp needs a processor from about 2015 or later.",
+    "9": "Not enough free space: building the game needs about 2 GB on the game's drive.",
+    "10": "The game is not built for this release yet. Set it up again from the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    }
+  }
+}

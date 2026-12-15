@@ -20,7 +20,7 @@ your disc the first time you set it up.
 3. Press Play. Your settings are on the game's page.
 
 **Without RecompLauncher**
-1. Download `ffx-recomp-<version>-windows-x64.zip` from [Releases](../../releases) and unzip it anywhere (not in Program Files).
+1. Download the newest `ffx-recomp-X.Y.Z-windows-x64.zip` from [Releases](https://github.com/Squall1904/ffx-recomp/releases) and unzip it anywhere (not in Program Files).
 2. Put your `.iso` in `games\ffx`, or choose it in the launcher.
 3. Run `FFX Recomp.exe` and press Play. The first Play builds the game for your PC.
 
