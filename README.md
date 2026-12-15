@@ -31,12 +31,22 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, 16:9, sharp text and menus.
 - 50 Hz (original PAL speed) or 60 Hz.
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
-- PCSX2 HD texture packs work as they are.
+- PCSX2 HD texture packs work as they are (see below).
 - Xbox or PlayStation button icons (automatic by controller).
 - Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), English and Portuguese menus.
 - Supports Recomp Achievements (when the achievement list is live in RecompLauncher).
 
 See `README.txt` in the release for all options and the list of fixes.
+
+## HD textures
+
+Packs made for PCSX2 work as they are: on the game's settings, choose the pack's `replacements` folder as "HD textures".
+A texture the pack does not find by its PCSX2 name is looked for by its picture, so textures the game keeps in more than
+one way still get their HD version.
+
+Tested with **Final Fantasy X + International HD Textures** by **IceBullet** (Curse_Arms on GBAtemp):
+[the author's page](https://gbatemp.net/threads/final-fantasy-x-international-hd-textures.626332/).
+It is a third-party pack, not included and not made for FFX Recomp: download it from its author, and support the author there if you like it.
 
 ## Credits
 
