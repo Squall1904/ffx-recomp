@@ -13,11 +13,14 @@ your disc the first time you set it up.
 - Your own `.iso` of *Final Fantasy X* (Europe, Australia), serial **SCES-50490**. Other versions (USA SLUS-20312, Japan) do not work.
 - Windows 10 or 11, 64-bit, a processor with AVX2 (about 2015 or later), a graphics card with Vulkan or Direct3D 12,
   and about 3 GB of free space for the build.
+- **Linux / Steam Deck:** works through Proton (tested with RecompLauncher on Linux). The first setup takes longer there
+  (several minutes), only once and after updates.
 
 **With RecompLauncher** (recommended)
 1. Install FFX Recomp from RecompLauncher.
 2. Give it your `.iso` when it asks. It checks the disc and builds the game for your PC (several minutes, only once and after updates).
-3. Press Play. Your settings are on the game's page.
+3. Press Play: the FFX Recomp launcher opens with all the options (HD textures included); press Play there.
+   In RecompLauncher's Big Picture mode the game starts at once, with your saved settings.
 
 **Without RecompLauncher**
 1. Download the newest `ffx-recomp-X.Y.Z-windows-x64.zip` from [Releases](https://github.com/Squall1904/ffx-recomp/releases) and unzip it anywhere (not in Program Files).
