@@ -193,8 +193,14 @@
       "id": "scale",
       "label": "Resolution",
       "group": "Picture",
-      "help": "Times the console's resolution. Higher is sharper and needs more from the graphics card.",
+      "help": "Times the console's resolution. Auto picks it by your screen (at most 2x on a graphics chip inside the processor, like a Steam Deck or a laptop). Higher is sharper and needs more from the graphics card.",
       "choices": [
+        {
+          "label": "Auto (by screen)",
+          "set": {
+            "scale": "auto"
+          }
+        },
         {
           "label": "1x (console)",
           "set": {
@@ -221,7 +227,7 @@
         }
       ],
       "defaults": {
-        "scale": "4"
+        "scale": "auto"
       }
     },
     {
@@ -273,6 +279,29 @@
       ],
       "defaults": {
         "fullscreen": "on"
+      }
+    },
+    {
+      "id": "fps",
+      "label": "Show FPS",
+      "group": "Picture",
+      "help": "A small box in the corner with frames per second and the time of each frame.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fps": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fps": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "fps": "off"
       }
     },
     {
