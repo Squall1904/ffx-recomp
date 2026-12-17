@@ -419,6 +419,30 @@
       "defaults": {
         "api": "vulkan"
       }
+    },
+    {
+      "id": "refresh_note",
+      "label": "Tip for 60 Hz screens",
+      "group": "Advanced",
+      "advanced": true,
+      "help": "At the start, a short note when your screen is 60 Hz and the game runs at 50 Hz.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "refresh_note": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "refresh_note": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "refresh_note": "on"
+      }
     }
   ],
   "exit_codes": {
