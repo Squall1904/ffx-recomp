@@ -33,13 +33,14 @@
     ],
     "args": [
       "--prepare",
+      "--program-only",
       "--game={input:game}",
       "--data",
       "{data}"
     ],
     "label": "Building the game for your PC from your disc",
     "done": [
-      "{data}/build/ok"
+      "{data}/build/program.ok"
     ]
   },
   "start": {
@@ -370,6 +371,29 @@
       },
       "defaults": {
         "volume": "100"
+      }
+    },
+    {
+      "id": "albhed_subtitles",
+      "label": "Al Bhed subtitles translated",
+      "group": "Game",
+      "help": "Al Bhed speech is shown already translated, as if every Al Bhed Primer had been found. Only what is shown changes: the save keeps the primers found, and achievements are not affected.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "albhed_subtitles": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "albhed_subtitles": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "albhed_subtitles": "off"
       }
     },
     {
