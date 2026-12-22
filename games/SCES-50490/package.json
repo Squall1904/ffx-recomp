@@ -1,6 +1,6 @@
 {
   "out": "games/SCES-50490/output/FFX Recomp",
-  "zip": "ffx-recomp-1.0.9-windows-x64.zip",
+  "zip": "ffx-recomp-1.0.10-windows-x64.zip",
   "files": [
     {
       "from": "games/SCES-50490/launcher/build/FFX Recomp.exe",
@@ -115,7 +115,8 @@
     ".mark",
     ".elf",
     ".pdb",
-    ".bin"
+    ".bin",
+    ".ref.png"
   ],
   "forbid_names": [
     "ps2run.exe",

@@ -134,6 +134,7 @@ bool g_scale_edges = true;  // PS2_SCALE_EDGES=0: upscaled 2D pieces drawn as tr
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
 bool g_timestamps = false;
+bool g_subgroups = false;  // the device has subgroup operations: gs.wgsl uni() is subgroupBroadcastFirst (with_subgroups); PS2_GPU_SUBGROUPS=0 turns it off
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
 std::uint32_t g_device_id = 0;  // and its device id (the video memory line, window.cpp, finds the same card by them)
 std::string g_adapter_name;     // its name (gpu_profile.txt, window.cpp)
@@ -1689,9 +1690,25 @@ std::unordered_map<PcsxName, PcsxEntry, PcsxNameHash> g_pcsx_index;
 // any-<bits>.1x.png with any-<bits>.ref.png: for a picture the game draws on several textures with other things over it (Final Fantasy
 // X's help pages: one controller, other lines and texts on each page). A texture of that format whose texels are the .ref picture's
 // (alpha above 0) for at least half of them gets the icons, and only on the texels that are as in .ref (the page's own lines stay).
+// any-<bits>.find.txt instead of .ref.png, so that no texels of the game ship with the release. Lines: "size W H" (the texture), and either
+//  - "indices X0 Y0 X1 Y1 HASH": the texture is found by a hash (FNV-1a 64, hex) of its palette indices in that box, and gets the icons
+//    wherever the picture's alpha is above 0 (FFX's turn-list boxes: the same indices in every battle, other palettes), or
+//  - "area X0 Y0 X1 Y1" (the texels of .ref that count) and the pages to make .ref from the player's own disc the first time it is needed:
+//    "lz SECTOR..." (FFX LZ files: 16-byte header, 256-entry palette, W*H indices) or "raw INDICES_BYTE PALETTE_BYTE" (as on the disc).
+//    Palettes are in the GS's CSM1 order. With more than one page each texel is the darkest page's (a clear texel first): the picture
+//    without the lines and texts each page draws over it (FFX's help pages).
+struct DiscRef {
+    std::uint32_t w = 0, h = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+    std::vector<std::uint32_t> lz;
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> raw;
+    bool tried = false;
+    bool by_indices = false;
+    std::uint64_t index_hash = 0;
+};
 struct ButtonOverlay {
     std::vector<std::uint32_t> hd, lo, ref;
     std::uint32_t hd_w = 0, hd_h = 0, lo_w = 0, lo_h = 0, ref_w = 0, ref_h = 0;
+    DiscRef disc;
 };
 constexpr int kRefTolerance = 24;  // how far a texel's red, green or blue may be from .ref's (the help pages' palettes differ a little)
 bool near_ref(std::uint32_t a, std::uint32_t b) {
@@ -3265,6 +3282,130 @@ bool parse_pcsx_name(const std::string &file, PcsxName &n) {
     return false;
 }
 
+bool read_disc_ref_recipe(const std::string &path, DiscRef &d) {
+    std::ifstream f(os::path(path));
+    std::string line;
+    while (f && std::getline(f, line)) {
+        const auto hash = line.find('#');
+        if (hash != std::string::npos) line.resize(hash);
+        char word[16] = {};
+        int used = 0;
+        if (std::sscanf(line.c_str(), "%15s%n", word, &used) != 1) continue;
+        const char *rest = line.c_str() + used;
+        if (std::strcmp(word, "size") == 0) std::sscanf(rest, "%u %u", &d.w, &d.h);
+        else if (std::strcmp(word, "area") == 0) std::sscanf(rest, "%u %u %u %u", &d.x0, &d.y0, &d.x1, &d.y1);
+        else if (std::strcmp(word, "indices") == 0) {
+            unsigned long long h = 0;
+            if (std::sscanf(rest, "%u %u %u %u %llx", &d.x0, &d.y0, &d.x1, &d.y1, &h) == 5) d.by_indices = true, d.index_hash = h;
+        }
+        else if (std::strcmp(word, "lz") == 0) {
+            unsigned v = 0;
+            for (int n = 0; std::sscanf(rest, "%u%n", &v, &n) == 1; rest += n) d.lz.push_back(v);
+        } else if (std::strcmp(word, "raw") == 0) {
+            unsigned long long a = 0, b = 0;
+            if (std::sscanf(rest, "%llu %llu", &a, &b) == 2) d.raw.emplace_back(a, b);
+        }
+    }
+    return d.w && d.h && d.w <= 1024 && d.h <= 1024 && d.x1 > d.x0 && d.y1 > d.y0 && d.x1 <= d.w && d.y1 <= d.h &&
+           (d.by_indices || !d.lz.empty() || !d.raw.empty());
+}
+
+// FFX's LZ (kinds 1 and 2), as the game unpacks its files
+bool unpack_ffx_lz(const std::uint8_t *p, std::size_t avail, std::vector<std::uint8_t> &out) {
+    if (avail < 5 || (p[0] != 1 && p[0] != 2)) return false;
+    const int kind = p[0];
+    std::uint32_t size;
+    std::memcpy(&size, p + 1, 4);
+    out.clear();
+    std::size_t i = 5;
+    auto next = [&](int &v) { if (i >= avail) return false; v = p[i++]; return true; };
+    for (;;) {
+        int c;
+        if (!next(c)) return false;
+        if (c & 0x80) {
+            int lo;
+            if (!next(lo)) return false;
+            const int len = kind == 2 ? ((c >> 4) & 7) + 3 : ((c >> 3) & 15) + 3;
+            const std::size_t back = static_cast<std::size_t>(kind == 2 ? (((c & 15) << 8) | lo) : (((c & 7) << 8) | lo)) + 1;
+            for (int k = 0; k < len; ++k) out.push_back(out.size() >= back ? out[out.size() - back] : 0);
+        } else if (c == 0) break;
+        else if (c < 0x7E) {
+            for (int k = 0; k < c; ++k) { int b; if (!next(b)) return false; out.push_back(static_cast<std::uint8_t>(b)); }
+        } else if (c == 0x7E) {
+            int n, b;
+            if (!next(n) || !next(b)) return false;
+            out.insert(out.end(), static_cast<std::size_t>(n) + 4, static_cast<std::uint8_t>(b));
+        } else {
+            int lo, hi, b;
+            if (!next(lo) || !next(hi) || !next(b)) return false;
+            out.insert(out.end(), static_cast<std::size_t>((hi << 8) | lo), static_cast<std::uint8_t>(b));
+        }
+        if (out.size() > size) return false;
+    }
+    return out.size() == size;
+}
+
+// a piece of the disc image with a file handle of its own (the game's disc reads run on other threads, through ps2::disc's)
+bool read_disc_bytes(std::uint64_t at, std::size_t size, std::vector<std::uint8_t> &out) {
+    const std::string &path = g_options.disc_path;
+    if (path.empty() || path[0] == '@') return false;  // a packed web bundle has no image file
+    std::ifstream f(os::path(path), std::ios::binary | std::ios::ate);
+    if (!f) return false;
+    const std::uint64_t total = static_cast<std::uint64_t>(f.tellg());
+    if (at >= total) return false;
+    size = static_cast<std::size_t>(std::min<std::uint64_t>(size, total - at));
+    out.resize(size);
+    f.seekg(static_cast<std::streamoff>(at));
+    return static_cast<bool>(f.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(size)));
+}
+
+// the .ref picture of a DiscRef (see DiscRef), as decode_png_rgba_ps2 gives a .ref.png: red, green, blue and the PNG's own alpha (255 in the area)
+bool make_disc_ref(ButtonOverlay &ov, std::string &why) {
+    DiscRef &d = ov.disc;
+    d.tried = true;
+    const std::size_t n = static_cast<std::size_t>(d.w) * d.h;
+    std::vector<std::vector<std::uint32_t>> pages;  // each page's texels as the game shows them: colour and alpha 0..128
+    const auto add_page = [&](const std::uint8_t *palette, const std::uint8_t *indices) {
+        std::vector<std::uint32_t> page(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            const std::uint32_t k = indices[i], csm1 = (k & ~0x18u) | ((k & 0x08u) << 1) | ((k & 0x10u) >> 1);
+            std::memcpy(&page[i], palette + csm1 * 4, 4);
+        }
+        pages.push_back(std::move(page));
+    };
+    for (std::uint32_t sector : d.lz) {
+        std::vector<std::uint8_t> packed, data;
+        if (!read_disc_bytes(static_cast<std::uint64_t>(sector) * 2048u, 1024 * 1024, packed)) { why = "could not read the disc"; return false; }
+        if (!unpack_ffx_lz(packed.data(), packed.size(), data) || data.size() != 16 + 1024 + n) { why = "not the page this recipe was made for (another version of the disc?)"; return false; }
+        add_page(data.data() + 16, data.data() + 1040);
+    }
+    for (const auto &[at_indices, at_palette] : d.raw) {
+        std::vector<std::uint8_t> indices, palette;
+        if (!read_disc_bytes(at_indices, n, indices) || indices.size() != n || !read_disc_bytes(at_palette, 1024, palette) || palette.size() != 1024) {
+            why = "could not read the disc";
+            return false;
+        }
+        add_page(palette.data(), indices.data());
+    }
+    if (pages.empty()) { why = "no pages"; return false; }
+    ov.ref.assign(n, 0u);
+    for (std::uint32_t y = d.y0; y < d.y1; ++y)
+        for (std::uint32_t x = d.x0; x < d.x1; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * d.w + x;
+            std::uint32_t best = pages[0][i];
+            long best_key = 1L << 20;
+            for (const auto &page : pages) {
+                const std::uint32_t c = page[i];
+                const long key = (c >> 24) == 0 ? -1L : static_cast<long>((c & 255u) + ((c >> 8) & 255u) + ((c >> 16) & 255u));
+                if (key < best_key) best_key = key, best = c;
+            }
+            ov.ref[i] = (best & 0xFFFFFFu) | (255u << 24);
+        }
+    ov.ref_w = d.w;
+    ov.ref_h = d.h;
+    return true;
+}
+
 // a folder of a PCSX2 pack (its replacements folder, or the folder that has it): every .dds / .png named the PCSX2 way, in subfolders too
 // the button icons (ButtonOverlay): PS2_BUTTON_ICONS, else <game dir>/buttons/xbox
 void load_button_overlays() {
@@ -3284,6 +3425,19 @@ void load_button_overlays() {
         unsigned bits = 0;
         char kind[8] = {};
         const bool any = name.rfind("any-", 0) == 0;
+        if (any && ends_with_ci(name, ".find.txt")) {  // how the texture is found without a .ref picture (DiscRef)
+            if (std::sscanf(name.c_str() + 4, "%8x", &bits) != 1) continue;
+            if (!pcsx_texa(bits & 63u)) bits &= 0x3FFFu;
+            DiscRef d;
+            if (!read_disc_ref_recipe(os::utf8(it->path()), d)) {
+                std::fprintf(stderr, "[gpu] could not read the button icons %s\n", name.c_str());
+                continue;
+            }
+            g_any_overlays[bits].disc = std::move(d);
+            g_pcsx_psm[bits & 63u] = true;
+            g_pcsx_size[(bits >> 6) & 15u][(bits >> 10) & 15u] = true;
+            continue;
+        }
         if (!ends_with_ci(name, ".png")) continue;
         if (any ? std::sscanf(name.c_str() + 4, "%8x.%3[1xhdref]", &bits, kind) != 2 : std::sscanf(name.c_str(), "%16llx-%8x.%3[1xhdref]", &tex, &bits, kind) != 3) continue;
         const int which = std::strcmp(kind, "hd") == 0 ? 0 : std::strcmp(kind, "1x") == 0 ? 1 : std::strcmp(kind, "ref") == 0 && any ? 2 : -1;
@@ -3747,29 +3901,52 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
                 auto m = g_any_match.find(name);
                 if (m == g_any_match.end()) {
                     if (g_any_match.size() >= 4096) g_any_match.clear();
-                    const ButtonOverlay &ov = a->second;
-                    // the texture must be the picture, whole: at least 93% of .ref's texels, and 97% of its texels that are not black (a dark
-                    // picture of the screen, 73%, passed a looser test on 2026-12-13 and the pad was drawn over the game)
-                    std::uint64_t in_ref = 0, same = 0, lit = 0, lit_same = 0;
-                    if (ov.ref_w == base_w && ov.ref_h == base_h && x0 == 0 && y0 == 0 && x1 == base_w && y1 == base_h) {
-                        const std::uint32_t *tf = w + 25;
-                        for (std::uint32_t y = 0; y < base_h; ++y)
-                            for (std::uint32_t x = 0; x < base_w; ++x) {
-                                const std::uint32_t r = ov.ref[static_cast<std::size_t>(y) * base_w + x];
-                                if (!(r >> 24)) continue;
-                                ++in_ref;
-                                const bool alike = near_ref(convert_texel_1x(w, read_pixel_1x(tf, x, y)), r);
-                                same += alike;
-                                const std::uint32_t top = std::max({r & 255u, (r >> 8) & 255u, (r >> 16) & 255u});
-                                if (top > kRefTolerance) ++lit, lit_same += alike;
-                            }
+                    ButtonOverlay &ov = a->second;
+                    if (ov.ref.empty() && ov.disc.by_indices) {
+                        const DiscRef &d = ov.disc;
+                        bool yes = d.w == base_w && d.h == base_h && x0 == 0 && y0 == 0 && x1 == base_w && y1 == base_h;
+                        std::uint64_t h = 0xCBF29CE484222325ull;
+                        if (yes) {
+                            const std::uint32_t *tf = w + 25;
+                            for (std::uint32_t y = d.y0; y < d.y1; ++y)
+                                for (std::uint32_t x = d.x0; x < d.x1; ++x) h = (h ^ (read_pixel_1x(tf, x, y) & 255u)) * 0x100000001B3ull;
+                            yes = h == d.index_hash;
+                        }
+                        if (g_pcsx_log >= 2)
+                            std::fprintf(stderr, "[gpu] button icons any-%08x %s %llx (indices %016llx)\n", name.bits, yes ? "go on" : "do not go on",
+                                         static_cast<unsigned long long>(name.tex), static_cast<unsigned long long>(h));
+                        m = g_any_match.emplace(name, yes ? &ov : nullptr).first;
                     }
-                    const bool yes = in_ref && lit >= in_ref / 8 && same * 100 >= in_ref * 93 && lit_same * 100 >= lit * 97;  // (the help pages: 97% and 99%)
-                    if (g_pcsx_log >= 2)
-                        std::fprintf(stderr, "[gpu] button icons any-%08x %s %llx (%llu of %llu texels as drawn for them, %llu of %llu not black)\n", name.bits,
-                                     yes ? "go on" : "do not go on", static_cast<unsigned long long>(name.tex), static_cast<unsigned long long>(same),
-                                     static_cast<unsigned long long>(in_ref), static_cast<unsigned long long>(lit_same), static_cast<unsigned long long>(lit));
-                    m = g_any_match.emplace(name, yes ? &ov : nullptr).first;
+                    if (m == g_any_match.end()) {  // found by a .ref picture (a file, or made from the disc)
+                        if (ov.ref.empty() && !ov.disc.tried && (!ov.disc.lz.empty() || !ov.disc.raw.empty())) {
+                            std::string why;
+                            if (make_disc_ref(ov, why))
+                                std::fprintf(stderr, "[gpu] button icons any-%08x: reference made from the disc (%zu pages)\n", name.bits, ov.disc.lz.size() + ov.disc.raw.size());
+                            else std::fprintf(stderr, "[gpu] button icons any-%08x: no reference from the disc (%s): these icons stay off\n", name.bits, why.c_str());
+                        }
+                        // the texture must be the picture, whole: at least 93% of .ref's texels, and 97% of its texels that are not black (a dark
+                        // picture of the screen, 73%, passed a looser test on 2026-12-13 and the pad was drawn over the game)
+                        std::uint64_t in_ref = 0, same = 0, lit = 0, lit_same = 0;
+                        if (ov.ref_w == base_w && ov.ref_h == base_h && x0 == 0 && y0 == 0 && x1 == base_w && y1 == base_h) {
+                            const std::uint32_t *tf = w + 25;
+                            for (std::uint32_t y = 0; y < base_h; ++y)
+                                for (std::uint32_t x = 0; x < base_w; ++x) {
+                                    const std::uint32_t r = ov.ref[static_cast<std::size_t>(y) * base_w + x];
+                                    if (!(r >> 24)) continue;
+                                    ++in_ref;
+                                    const bool alike = near_ref(convert_texel_1x(w, read_pixel_1x(tf, x, y)), r);
+                                    same += alike;
+                                    const std::uint32_t top = std::max({r & 255u, (r >> 8) & 255u, (r >> 16) & 255u});
+                                    if (top > kRefTolerance) ++lit, lit_same += alike;
+                                }
+                        }
+                        const bool yes = in_ref && lit >= in_ref / 8 && same * 100 >= in_ref * 93 && lit_same * 100 >= lit * 97;  // (the help pages: 97% and 99%)
+                        if (g_pcsx_log >= 2)
+                            std::fprintf(stderr, "[gpu] button icons any-%08x %s %llx (%llu of %llu texels as drawn for them, %llu of %llu not black)\n", name.bits,
+                                         yes ? "go on" : "do not go on", static_cast<unsigned long long>(name.tex), static_cast<unsigned long long>(same),
+                                         static_cast<unsigned long long>(in_ref), static_cast<unsigned long long>(lit_same), static_cast<unsigned long long>(lit));
+                        m = g_any_match.emplace(name, yes ? &ov : nullptr).first;
+                    }
                 }
                 overlay = m->second;
             }
@@ -6872,11 +7049,22 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     limits.maxBufferSize = supported.maxBufferSize;
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     dd.requiredLimits = &limits;
-    WGPUFeatureName features[2];
+    WGPUFeatureName features[3];
     g_timestamps = wgpuAdapterHasFeature(adapter, WGPUFeatureName_TimestampQuery);
     if (!g_timestamps) std::fprintf(stderr, "[gpu] this driver offers no timestamp queries: the graphics chip's time is not measured ([speed] lines)\n");
     if (g_timestamps) features[dd.requiredFeatureCount++] = WGPUFeatureName_TimestampQuery;
     if (hw::enabled() && wgpuAdapterHasFeature(adapter, WGPUFeatureName_DualSourceBlending)) features[dd.requiredFeatureCount++] = WGPUFeatureName_DualSourceBlending;  // stored alpha in one draw; asked for only when the card path is on and the adapter offers it
+    // Subgroup operations, for gs.wgsl uni() (with_subgroups): the raster program tells the shader compiler which values are the same in the
+    // whole workgroup, and the AMD compiler then keeps them once instead of in every pixel's registers (22/12: a battle on the AMD chip
+    // inside a Ryzen at 2x drew 15% faster, the same picture). wgpu-native 29 offers them as its own feature (the standard
+    // WGPUFeatureName_Subgroups is not offered, and naga has no `enable subgroups;` yet); Direct3D 12 offers them with DXC only.
+    // PS2_GPU_SUBGROUPS=0 does without.
+    if (os::env("PS2_GPU_SUBGROUPS") != "0") {
+        const WGPUFeatureName sub = static_cast<WGPUFeatureName>(WGPUNativeFeature_Subgroup);
+        g_subgroups = wgpuAdapterHasFeature(adapter, sub);
+        if (g_subgroups) features[dd.requiredFeatureCount++] = sub;
+    }
+    std::fprintf(stderr, "[gpu] subgroup operations: %s\n", g_subgroups ? "on" : os::env("PS2_GPU_SUBGROUPS") == "0" ? "off (PS2_GPU_SUBGROUPS=0)" : "not offered by this adapter");
     dd.requiredFeatures = features;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
     bool device_done = false;
@@ -7142,6 +7330,16 @@ static std::string specialise(const std::string &text, const std::vector<std::pa
     return out;
 }
 
+// gs.wgsl's uni() with subgroupBroadcastFirst in it, when the device has subgroup operations (g_subgroups). A text without the marker
+// (an outside shader, PS2_GS_SHADER) stays as it is.
+static std::string with_subgroups(std::string text) {
+    static const std::string plain = "return v;  // (uni)", broadcast = "return subgroupBroadcastFirst(v);  // (uni)";
+    if (!g_subgroups) return text;
+    const std::size_t at = text.find(plain);
+    if (at != std::string::npos) text.replace(at, plain.size(), broadcast);
+    return text;
+}
+
 static bool compile_pipelines() {
     // PS2_GS_SHADER=<file>: use this WGSL text instead of the built-in one (shader experiments without a rebuild)
     std::string shader_text;
@@ -7161,8 +7359,9 @@ static bool compile_pipelines() {
             std::fprintf(stderr, "[gpu] PS2_GS_SHADER: cannot read %s, using the built-in shader\n", path.c_str());
         }
     }
+    const std::string module_text = with_subgroups(shader_text.empty() ? std::string(kGsShader) : shader_text);
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = shader_text.empty() ? view(kGsShader) : WGPUStringView{shader_text.data(), shader_text.size()};
+    source.code = WGPUStringView{module_text.data(), module_text.size()};
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     // DXC and the other compilers fuse a*b+c differently; with DXC the shader spells the fused sums out (EXPLICIT_FMA in gs.wgsl).
@@ -7307,7 +7506,7 @@ static bool compile_pipelines() {
     };
     // A version of the draw program (ask_variant): the module with the version's constants, or (PS2_GPU_VARIANT_TEXT=1) a module of
     // its own from the text with every constant written in
-    const auto text = std::make_shared<const std::string>(shader_text.empty() ? std::string(kGsShader) : shader_text);
+    const auto text = std::make_shared<const std::string>(module_text);
     auto make_variant = [=](int slot) -> WGPUComputePipeline {
         const bool mip = slot >= kVariants;
         if (!variants_text()) return make_pipeline(kRaster, mip, false, slot & kVariantAll);

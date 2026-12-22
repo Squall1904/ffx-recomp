@@ -1929,6 +1929,14 @@ const PRIM_WORDS: u32 = 28u;
 const SETUP_WORDS: u32 = 40u;
 const MIP_WORDS: u32 = 8u;
 
+// uni(v): v, a value that is the same in every invocation of the workgroup (the tile's list and the shapes in it), said to the shader
+// compiler. Without it the AMD compiler kept every shape's words and set-up in each pixel's own registers: on the AMD chip inside a Ryzen
+// at 2x a battle drew 15% faster with it (22/12). gpu.cpp writes subgroupBroadcastFirst in here when the device has subgroup operations
+// (with_subgroups); without them the value is given back as it is. The same value either way: the pictures do not change.
+fn uni(v: u32) -> u32 {
+    return v;  // (uni)
+}
+
 fn fat(i: u32) -> f32 {
     return bitcast<f32>(data[i]);
 }
@@ -1958,6 +1966,16 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     rt_copy = false;
     min_ok = false;
+    // (every shape writes these before it reads them, under the flags reset here: set at the start, nothing of them is carried from one
+    // shape to the next, which the shader compiler cannot see by itself; it kept them in registers through the whole loop)
+    photo_lo = vec2<f32>(0.0);
+    photo_hi = vec2<f32>(0.0);
+    contour_lo = vec2<i32>(-1000000);
+    contour_hi = vec2<i32>(1000000);
+    cell_lo = vec2<f32>(0.0);
+    cell_hi = vec2<f32>(0.0);
+    tex_dx = vec2<f32>(0.0);
+    tex_dy = vec2<f32>(0.0);
     // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
     var kind = data[p + 1u] & 0xFFu;
     // (V_TRI, V_LINE: the kinds the batch cannot have folded into the sprite's, so that the switch below keeps only the others' code;
@@ -2411,8 +2429,8 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     let k = (sy % SCALE) * SCALE + sx % SCALE;
     let px = f32(x) + f32(sx % SCALE) / f32(SCALE);
     let py = f32(y) + f32(sy % SCALE) / f32(SCALE);
-    let first = data[at];
-    let count = data[at + select(2u, 1u, STRIPS)] - first;
+    let first = uni(data[at]);
+    let count = uni(data[at + select(2u, 1u, STRIPS)]) - first;
     let lists = prm(4u);
     let prims = prm(1u);
     let setups = prm(2u);
@@ -2422,26 +2440,30 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
     snapshot_run = prm(8u);
     snapshot_inv = 1.0 / f32(snapshot_stride);
     let mips = prm(9u);
+    // The set-up is read for every shape the pixel is in. Kept from the shape before when it was the same (until 22/12), its ~45 words
+    // stayed in the chip's registers through the whole loop: on the AMD chip inside a Ryzen at 2x the battles drew 8 to 10% slower for it
+    // (the effects batches have about one set-up for every two shapes anyway). Only the pixel's places in the frame and the depth buffer
+    // (pix_fl, pix_zl) are kept from one set-up to the next.
     var last_setup = 0xFFFFFFFFu;
-    var s: Setup;
     for (var i = 0u; i < count; i = i + 1u) {
         let h = first + i;
-        let p = prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS;
+        let p = uni(prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * PRIM_WORDS);
         let si = data[p];
+        let sa = setups + si * SETUP_WORDS;
         if (si != last_setup) {
-            s = load_setup(setups + si * SETUP_WORDS);
-            if (HAS_MIP && mips != 0xFFFFFFFFu) {
-                s.mip_at = mips + si * MIP_WORDS;
-                s.mip = data[s.mip_at];
-            }
-            pix_fl = addr(s.ff, u32(x), u32(y));
-            pix_zl = addr(s.zf, u32(x), u32(y));
+            pix_fl = addr(fmt_at(sa + 30u), u32(x), u32(y));
+            pix_zl = addr(fmt_at(sa + 35u), u32(x), u32(y));
             last_setup = si;
         }
         let lo = data[p + 2u];
         let hi = data[p + 3u];
         if (x < i32(lo & 0xFFFFu) || y < i32(lo >> 16u) || x > i32(hi & 0xFFFFu) || y > i32(hi >> 16u)) {
             continue;
+        }
+        var s = load_setup(sa);
+        if (HAS_MIP && mips != 0xFFFFFFFFu) {
+            s.mip_at = mips + si * MIP_WORDS;
+            s.mip = data[s.mip_at];
         }
         shade_at(p, s, x, y, k, px, py);
     }

@@ -1,0 +1,5 @@
+# FFX Recomp: the controller of the help pages (menu → Help → Basic Controls). No texels of the game here: the reference picture is
+# made from your own disc the first time a help page shows (the three pages' files, darkest texel of each), as framework.md 4.4 says.
+size 512 512
+area 58 76 314 254
+lz 327321 327234 327337

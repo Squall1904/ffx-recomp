@@ -12,6 +12,8 @@ xbox/ — ícones nossos (não são do jogo), postos por cima das texturas do jo
 Gerados por framework/ps2/tools (make_button_icons.py, make_help_pad.py).
 playstation/ — vazio: os ícones do jogo. nintendo/ — por fazer.
 
-Repositório público: os `any-*.ref.png` não vão (são texels do jogo). Sem eles, o comando das páginas de ajuda e as caixas R1/R2 da
-coluna CTB ficam como o jogo os desenha; o resto dos ícones Xbox funciona igual. Nos `.1x.png` só há texels nossos (alpha 0 = fica o
-texel do jogo).
+Sem texels do jogo (desde a 1.0.10): em vez de `any-*.ref.png` (que eram texels do jogo e iam nos zips até à 1.0.9) há `any-*.find.txt`.
+- `any-00002653.find.txt`: o motor faz a imagem de referência a partir do disco do jogador na 1.ª página de ajuda (os 3 ficheiros LZ das
+  páginas, a texel mais escura de cada uma, como o make_help_pad.py fazia), só em memória.
+- `any-00002213.find.txt`: o atlas é encontrado por um hash dos índices da paleta das caixas (iguais em todas as batalhas).
+Nos `.1x.png` só há texels nossos (alpha 0 = fica o texel do jogo).

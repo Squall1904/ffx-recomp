@@ -64,6 +64,7 @@
    "to": "framework/ps2",
    "exclude": [
     "/README.md",
+    "/REFERENCIAS.md",
     "xbox_series_top.png",
     "/tools/lzfind.cpp",
     "/tools/lzscan.cpp",

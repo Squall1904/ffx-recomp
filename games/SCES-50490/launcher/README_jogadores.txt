@@ -166,7 +166,13 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
-1.0.9 (the full list is in the release notes on GitHub)
+1.0.10 (the full list is in the release notes on GitHub)
+- Battles and heavy effects need less from the graphics card on AMD graphics like the Steam Deck's (a battle about 24% less,
+  Zanarkand's effects about 17% less in our tests), with the same picture to the pixel.
+- The source code is public (on GitHub), and this download holds no picture taken from the game: the controller of the help
+  pages and the R1 / R2 boxes of the battle order list are found from your own disc.
+
+1.0.9
 - Six languages for the launcher and the quick menu (English, Portuguese, French, Spanish, German, Italian); the game's own
   dialogue stays in English (this disc's language).
 - Smoother battle entries: the versions of the drawing program that battles need are prepared when the game starts, so the
@@ -212,6 +218,12 @@ Controller and menu
 - Launcher (FFX Recomp.exe): the picture options, the refresh rate, the graphics API (Vulkan, the default, or Direct3D 12: the same
   picture; if the game does not start, try the other), HD textures, Play and Compile again; starts the game without a console
   window and finds the .iso by itself (or uses the one you choose in another folder).
+
+Source code and license
+-----------------------
+The code FFX Recomp is built from is on GitHub (github.com/Squall1904/ffx-recomp). It is source-available, not open source:
+you may read it, build it and play it, share this official download, and send fixes as pull requests. Sharing changed
+versions or builds, or using it commercially, needs permission. The details are in LICENSE.txt.
 
 Special thanks
 --------------
