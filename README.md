@@ -49,7 +49,7 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Quick load in the quick menu: choose any of your quick saves, with a picture of each.
 - Skip films and menu tutorials: Triangle / Y twice.
 - Cheats in the launcher and the quick menu (off by default): Double AP, AP for the whole party, Double gil, All Al Bhed Primers.
-- Supports Recomp Achievements (when the achievement list is live in RecompLauncher).
+- Supports Recomp Achievements.
 
 See `README.txt` in the release for all options and the list of fixes.
 
