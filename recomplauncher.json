@@ -566,6 +566,23 @@
   "system": {
     "windows": {
       "version": "10"
-    }
+    },
+    "minimum": {
+      "os": "Windows 10 64-bit (Linux and Steam Deck through Proton)",
+      "cpu": "4 cores with AVX2 (about 2015 or later)",
+      "cpu_features": [
+        "avx2"
+      ],
+      "gpu": "Vulkan or Direct3D 12: integrated graphics at 1x, Steam Deck at 2x",
+      "ram": "8 GB",
+      "storage": "3 GB for the build, plus your .iso"
+    },
+    "recommended": {
+      "cpu": "6 cores or more with AVX2 (faster first build)",
+      "gpu": "GTX 1660 SUPER for 3x (1080p); RTX 3060 Ti / RX 6700 XT or better for 4x (1440p / 4K)",
+      "ram": "16 GB",
+      "storage": "3 GB, plus about 8 GB for an optional HD texture pack"
+    },
+    "notes": "The launcher measures your graphics card while you play and recommends a resolution for it. Steam Deck: Light preset (2x)."
   }
 }
