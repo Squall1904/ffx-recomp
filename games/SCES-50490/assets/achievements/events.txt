@@ -1,0 +1,84 @@
+# Final Fantasy X (PAL, SCES-50490): achievement events from the game's RAM (framework.md 8.4, PS2_ACH_EVENTS)
+# The save data starts at 0x3194D0 (the PC version's 0xD2CA90); offsets from Karifean's ffxdataparser (ScriptConstants)
+# and the FFX TAS (story values of its saves). Story progress ("GameMoment") is the u16 at 0x3194D0+0xBEC.
+
+gate u16 0x31A0BC >= 13           # a new game still holds the last save's data until the first scenes
+jump u16 0x31A0BC 100             # story moving by more than 100 at once: a save was loaded
+
+# story (values from the TAS saves: Kilika 312, Luca 514, Mushroom Rock 845, Macalania lake 1600, Calm Lands 2385, airship 2900, Sin 3205)
+event story_start     u16 0x31A0BC >= 13
+event reach_luca      u16 0x31A0BC >= 395
+event highroad_end    u16 0x31A0BC >= 845
+event boss_seymour    u16 0x31A0BC >= 1600
+event boss_natus      u16 0x31A0BC >= 2385
+event boss_flux       u16 0x31A0BC >= 2650
+event pilgrimage_end  u16 0x31A0BC >= 2900
+event enter_sin       u16 0x31A0BC >= 3205
+event game_end        u16 0x31A0BC >= 3400
+
+# aeons: party member 8 + n, flags byte at +0x28 of each 0x94-byte member (save data +0x55D0), bit 0 = joined
+event aeon_valefor    u8 0x31EF68 &1 == 1
+event aeon_ifrit      u8 0x31EFFC &1 == 1
+event aeon_ixion      u8 0x31F090 &1 == 1
+event aeon_shiva      u8 0x31F124 &1 == 1
+event aeon_bahamut    u8 0x31F1B8 &1 == 1
+event aeon_anima      u8 0x31F24C &1 == 1
+event aeon_yojimbo    u8 0x31F2E0 &1 == 1
+event aeon_magus      u8 0x31F374 &1 == 1
+
+# side quests (save data offsets)
+event primers_all     u8 0x31A11C >= 26         # +0xC4C Al Bhed Primers collected
+event jecht_spheres   u8 0x31A14F >= 9          # +0xC7F Jecht Spheres found (9 to find; the 100% saves have 9)
+event lightning_200   u16 0x3198D0 >= 200       # +0x400 most lightning bolts dodged in a row
+event celestial_one   u8 0x31A109 != 0          # +0xC39 Celestial Weapons obtained (one bit each)
+event celestial_all   u8 0x31A13D &0x7F == 0x7F # +0xC6D Celestial Weapons at full power, all seven
+event arena_first     u8 0x319760 != 0          # +0x290 Monster Arena original creations unlocked
+
+# Dark Aeons: save data +0xC89..+0xC90, bit 0x80 = beaten (set in both 100% saves; a recruited Yojimbo alone shows 0x01)
+event dark_valefor    u8 0x31A159 &0x80 != 0
+event dark_ifrit      u8 0x31A15A &0x80 != 0
+event dark_ixion      u8 0x31A15B &0x80 != 0
+event dark_shiva      u8 0x31A15C &0x80 != 0
+event dark_bahamut    u8 0x31A15D &0x80 != 0
+event dark_yojimbo    u8 0x31A15E &0x80 != 0
+event dark_anima      u8 0x31A15F &0x80 != 0
+event dark_magus      u8 0x31A160 &0x80 != 0
+
+# Expert Sphere Grid: the Expert grid has 828 nodes (2 bytes each from save data +0x21EC), the Standard one 857: node 856 is empty
+event expert_grid     u8 0x31B6BC != 0 and u16 0x31BD6C == 0
+
+# key items: bitfield at save data +0x448C (ids from the game's key item table: 36 Sun Sigil, 45 Jupiter Sigil, 49 Mercury Sigil)
+event chocobo_zero    u8 0x31D960 &0x10 != 0    # Sun Sigil: Catcher Chocobo in 0.0
+event blitz_cup       u8 0x31D961 &0x20 != 0    # Jupiter Sigil: blitzball prize
+event butterflies     u8 0x31D962 &0x02 != 0    # Mercury Sigil: Macalania butterfly hunt
+
+# Overdrive Modes learned: party member +0x84 (17 bits); one line per character, any of them
+event overdrive_full  u32 0x31EB24 &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31EBB8 &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31EC4C &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31ECE0 &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31ED74 &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31EE08 &0x1FFFF == 0x1FFFF
+event overdrive_full  u32 0x31EE9C &0x1FFFF == 0x1FFFF
+
+# 99999 damage: the battle's action results (heap at 0x1185E00..0x1186A00) hold the damage dealt as u32 (found with PS2_RAM_FIND)
+event damage_99999    u32 0x1185E00..0x1186A00 == 99999
+
+# Nemesis beaten: its count in the table of monsters killed (one byte per monster, save data +0x40xx) is above 0: save data +0x412B
+# went up with each win in three tests (2026-12-15 and the user's two wins on 2026-12-18) and nothing else near it did; it is 0 in every
+# save before the Monster Arena. (The bits at +0x6343/+0x6345 tried first were set in the test of 2026-12-15 but not by the user's
+# wins from the same save: something else of that test, not the win.)
+event boss_nemesis    u8 0x31D5FB != 0
+event boss_nemesis    u8 0x31D5FB rises    # live at each win (the HD Remaster gives the trophy at every win, not only the first)
+
+# Penance beaten: it unlocks (+0xC91 = 2) with an airship destination (+0xC82 bit 0x08) that goes away when it is beaten
+event boss_penance    u8 0x31A161 == 2 and u8 0x31A152 &0x08 == 0
+
+# Omega Weapon beaten: Omega Ruins progress (+0x3BE) bit 0x04 (set by the win in the test, ruins flag reset to 0x01 first)
+event boss_omega      u8 0x31988E &0x04 != 0
+
+# All Destruction Sphere treasures: Anima seals (+0xC5C), one bit per Cloister of Trials, 7 temples (saves: Besaid 01, Kilika 03, 100% 7F)
+event destruction_all u8 0x31A12C &0x7F == 0x7F
+
+# Luca blitzball match won: story flag +0xC1C (1 after the win; 0 after a loss, before the match, in every TAS save; 1 in both 100% saves)
+event luca_win       u8 0x31A0EC != 0

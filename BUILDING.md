@@ -1,0 +1,62 @@
+# Building FFX Recomp from source
+
+This builds the same release zip that is published (`FFX Recomp.exe`, the translator and the engine's SDK), then tests it the
+way a new player would: it prepares the game from your disc and runs it for a moment without a window. Windows 10/11, 64-bit.
+
+Nothing from the game is in this repository. The game's code, its vector unit programs and its pictures are read from your own
+disc image while building.
+
+## What you need
+
+- Your own disc image of *Final Fantasy X* (Europe, Australia), serial SCES-50490. Its SHA-1 is in `games/SCES-50490/game.toml`.
+- Git for Windows (Git Bash), Python 3.8 or newer, CMake and Ninja.
+- LLVM-MinGW (UCRT, x86_64): `winget install MartinStorsjo.LLVM-MinGW.UCRT`, or set `LLVM_MINGW` to its folder.
+- The engine's libraries, downloaded by the engine's own scripts with fixed versions and SHA-256 (Git Bash, in
+  `framework/engines/ps2-native-recomp`):
+
+      bash scripts/fetch_sdl2.sh
+      bash scripts/fetch_wgpu.sh
+      bash scripts/fetch_dxc.sh
+
+- The compiler that goes into the release (the game is compiled with it on the player's PC), at `deps/llvm-mingw`:
+
+      cp -r "<your LLVM-MinGW folder>" deps/llvm-mingw
+      bash framework/ps2/scripts/trim_compiler.sh deps/llvm-mingw
+
+## Build
+
+Put your disc image at `iso/Final Fantasy X (Europe, Australia).iso` (or set `FFX_ISO` to its path). Then, in Git Bash, at the
+top folder of this repository:
+
+    bash games/SCES-50490/scripts/gerar_recomp.sh
+
+It runs these steps:
+
+1. Checks the disc (SHA-1).
+2. Makes the vector unit programs from your disc (`games/SCES-50490/recomp/vu1.txt` says where each one is in the game's
+   program, with no game bytes), and translates and builds the game with the engine (`scripts/port.sh` in the engine).
+3. Makes the release SDK (`games/SCES-50490/scripts/make_sdk.sh`): the engine's runtime, headers and host objects, the translator,
+   the game's entry addresses and the VU recipe. No game code goes in it.
+4. Builds the launcher (`games/SCES-50490/launcher/launcher.cpp`).
+5. Makes the release folder and zip (`framework/common/scripts/package.py` with `games/SCES-50490/package.json`). It refuses disc
+   images, saves, settings and logs.
+6. Tests the release like a new player: `FFX Recomp.exe --prepare` from your disc, then 1500 frames without a window.
+
+The result is in `games/SCES-50490/output/FFX Recomp`, with the zip next to it. The logs are in `games/SCES-50490/registos`.
+
+## Where things are
+
+| Folder | What it is |
+|--------|------------|
+| `framework/engines/ps2-native-recomp` | The engine (translator, runtime, renderer), with the changes made for FFX Recomp. Its README covers other games and the web build. |
+| `framework/common` | Translations and the packaging and disc-check scripts, shared with other recomps. |
+| `framework/ps2` | PS2 scripts: the compiler scripts and the scripts that draw our button icons. |
+| `games/SCES-50490` | Final Fantasy X: settings (`game.toml`), entry addresses, the 16:9 patch, the launcher, our own icons, achievements and art, the release files and the build scripts. |
+
+## Notes
+
+- The Xbox-style controller on the help pages and the RB/RT boxes in the battle's turn list use two reference pictures taken
+  from the game's textures (`any-00002653.ref.png`, `any-00002213.ref.png`). They are not in this repository. Without them those
+  two pictures stay as the game draws them; the other Xbox icons work the same.
+- Some comments and the build log are in Portuguese.
+- `games/SCES-50490/public_source.json` lists what goes into this repository (`framework/common/scripts/public_source.py`).

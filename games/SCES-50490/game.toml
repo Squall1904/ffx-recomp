@@ -1,0 +1,15 @@
+# FFX Recomp: configuração do recomp (framework.md 2.2). O build.sh lê daqui o iso_sha1; o resto documenta o que o build usa.
+id        = "SCES-50490"
+name      = "Final Fantasy X"
+region    = "Europe, Australia (PAL), conteúdo International"
+console   = "ps2"
+elf       = "SCES_504.90"            # o executável do disco (lido do ISO do utilizador, nunca distribuído)
+engine    = "framework/engines/ps2-native-recomp"   # partilhado por todos os recomps de PS2 (os scripts procuram framework/ ao lado de games/ ou duas pastas acima)
+engine_game = "ffxpal"               # o nome do jogo dentro do motor (games/ffxpal, build/native-ffxpal)
+entries   = "recomp/entries.txt"     # pontos de entrada do programa para o eerecomp (inclui as funções achadas em sessões de jogo)
+vu        = ["recomp/vu0", "recomp/vu1"]   # microprogramas VU gravados, compilados para dentro do ps2run
+# no repositório público só vai recomp/vu1.txt (a receita: onde está cada programa no SCES_504.90); os programas refazem-se do disco
+launcher_define = "FFX_PAL"
+# SHA-1 do ISO aceite, confirmado no Redump (redump.org/disc/192: Final Fantasy X, Europe, SCES-50490, 4 598 169 600 bytes, CRC32 6d78a9ff;
+# um só dump para Original, Platinum, Promo e Bundled with PS2), 2026-12-14
+iso_sha1  = ["fdb6ca34f8402569234b1679896280b85a535bce"]

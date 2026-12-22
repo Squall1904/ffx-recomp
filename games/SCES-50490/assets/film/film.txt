@@ -1,0 +1,48 @@
+# The film skip (Triangle / Y twice while a film plays; engine iop/cdvdfsv.cpp, PS2_FILM_FILE), Final Fantasy X (SCES-50490):
+# index: the number of the film frame shown (u32). The skip ends the film two frames after the one shown.
+# (0x307DC4 held the frame count of the airship film but not of the ending film: not used.)
+index u32 0x30D40C
+# The film's player, to end a skipped film at once (2026-12-19). player: the address that holds the address of the player's block
+# (FFX: 0x30DDF0, plus 0x50000 to the fields below); offsets into that block: clock, the player's count of the film's frames; seen,
+# that count at the last vblank; stall, the vblanks it has stood still; limit, the stall at which the player ends the film itself
+# (FFX 0x157B34..0x157B90: 601 vblanks -> flags |= 0x9000, the end); count, the film's frames; flags and ended, the bit of the end.
+player u32 0x30DDF0
+clock u32 0x50528
+seen u32 0x5052C
+stall u32 0x50530
+limit u32 0x258
+count u32 0x50708
+flags u32 0x505C0
+ended u32 0x8000
+# Tutorial windows (the same button skips them; engine runtime/src/system.cpp windows, window.cpp skip_press) (2026-12-20):
+# the game's message windows are two arrays of 8 slots of 0x110 bytes (0x667640: outside battles, 0x667EC0: battles); a slot is in use
+# while its first byte is 1, +0x2C is 2 while it is up and waits for a press (4 while it closes), +0x4C the address of its text.
+# A tutorial is a title window (its text starts 09 30 0A 43: centred, yellow, as " Overdrives" or "Using Grenades", one line: no 03) with
+# its text window beside it (starts 09 30, no choice: no 10). Not tutorials, though alike: the save sphere's window (title and text in one
+# window, with its Save / Cancel choice window 09 30 10), "Obtained ..." (09 30, alone), the "Examine" prompt (09 30 03 ...).
+# Not in battles (u8 0x3151B0 is 1 in every battle save, 0 elsewhere) and not in Zanarkand (story counter u16 0x31A0BC below 20):
+# the user's choice.
+window_array 0x667640 8
+window_array 0x667EC0 8
+window_size 0x110
+window_state 0x2C
+window_text 0x4C
+tutorial_title 0x09 0x30 0x0A 0x43
+tutorial_title_without 0x03 0x10
+# not a tutorial, though alike: the Sphere Grid choice of a new game ("Character Advancement System Selection", then Standard or
+# Expert), whose title and text are made as a tutorial's (the user, 21/12: no skip hint there). Its title holds "Advancement".
+tutorial_title_not 0x50 0x73 0x85 0x70 0x7D 0x72 0x74 0x7C 0x74 0x7D 0x83
+tutorial_text 0x09 0x30
+tutorial_text_without 0x10
+# the tutorial's later pages (the Sphere Grid on the boat: 75 windows in the menu after the title, each a text starting 09 30, with
+# pauses of up to 372 vblanks while the game shows something itself); no choice (10) among them. The tutorial is over after 600
+# vblanks without a page.
+tutorial_page 0x09 0x30
+tutorial_page_without 0x10
+tutorial_session 600
+# with the game's menu closed the pause is short: after the last page the game goes on (the story after the Sphere Grid tutorial is not
+# hurried by the skip). u8 0x323950: 1 with the menu open (Luca, Calm Lands, the Sphere Grid tutorial), 0 in the field and in battles.
+tutorial_session_field 150
+tutorial_menu u8 0x323950
+tutorial_not u8 0x3151B0
+tutorial_story u16 0x31A0BC 20

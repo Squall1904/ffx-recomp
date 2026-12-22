@@ -1,0 +1,125 @@
+{
+  "out": "games/SCES-50490/output/FFX Recomp",
+  "zip": "ffx-recomp-1.0.9-windows-x64.zip",
+  "files": [
+    {
+      "from": "games/SCES-50490/launcher/build/FFX Recomp.exe",
+      "to": "FFX Recomp.exe"
+    },
+    {
+      "from": "games/SCES-50490/release/recomplauncher.json",
+      "to": "recomplauncher.json"
+    },
+    {
+      "from": "games/SCES-50490/launcher/README_jogadores.txt",
+      "to": "README.txt"
+    },
+    {
+      "from": "games/SCES-50490/release/LICENSE.txt",
+      "to": "LICENSE.txt"
+    },
+    {
+      "from": "games/SCES-50490/build/THIRD-PARTY-NOTICES.txt",
+      "to": "THIRD-PARTY-NOTICES.txt"
+    },
+    {
+      "from": "games/SCES-50490/release/VERSION",
+      "to": "VERSION"
+    },
+    {
+      "from": "games/SCES-50490/release/put_your_iso_here.txt",
+      "to": "games/ffx/Put your .iso here.txt"
+    },
+    {
+      "from": "games/SCES-50490/build/release_tools/eerecomp.exe",
+      "to": "bin/eerecomp.exe"
+    },
+    {
+      "from": "games/SCES-50490/build/release_tools/vurecomp.exe",
+      "to": "bin/vurecomp.exe"
+    },
+    {
+      "from": [
+        "games/SCES-50490/build/native/SDL2.dll",
+        "../../framework/engines/ps2-native-recomp/third_party/sdl2/bin/SDL2.dll",
+        "../../framework/engines/ps2-native-recomp/third_party/sdl2/lib/SDL2.dll"
+      ],
+      "to": "bin/SDL2.dll"
+    },
+    {
+      "from": [
+        "games/SCES-50490/build/native/dxcompiler.dll",
+        "../../framework/engines/ps2-native-recomp/third_party/dxc/dxcompiler.dll"
+      ],
+      "to": "bin/dxcompiler.dll"
+    },
+    {
+      "from": [
+        "games/SCES-50490/build/native/dxil.dll",
+        "../../framework/engines/ps2-native-recomp/third_party/dxc/dxil.dll"
+      ],
+      "to": "bin/dxil.dll"
+    },
+    {
+      "from": "games/SCES-50490/assets/buttons/xbox",
+      "to": "assets/buttons/xbox"
+    },
+    {
+      "from": "games/SCES-50490/assets/achievements",
+      "to": "assets/achievements"
+    },
+    {
+      "from": "games/SCES-50490/assets/cheats",
+      "to": "assets/cheats"
+    },
+    {
+      "from": "games/SCES-50490/assets/film",
+      "to": "assets/film"
+    },
+    {
+      "from": "games/SCES-50490/assets/effects",
+      "to": "assets/effects"
+    },
+    {
+      "from": "games/SCES-50490/assets/icon",
+      "to": "assets/icon"
+    },
+    {
+      "from": "games/SCES-50490/build/sdk",
+      "to": "sdk"
+    },
+    {
+      "from": "deps/llvm-mingw",
+      "to": "compiler"
+    }
+  ],
+  "keep": [
+    "recompdata",
+    "savefiles",
+    "games/ffx/states",
+    "games/ffx/keys.ini",
+    "games/ffx/launcher.ini",
+    "games/ffx/ee-live",
+    "games/ffx/logs",
+    "games/ffx/textures_dump"
+  ],
+  "forbid": [
+    ".iso",
+    ".bin.iso",
+    ".ps2",
+    ".state",
+    ".inputs",
+    ".log",
+    ".ini",
+    ".dds",
+    ".mark",
+    ".elf",
+    ".pdb",
+    ".bin"
+  ],
+  "forbid_names": [
+    "ps2run.exe",
+    "SCES_504.90",
+    "entries.bin"
+  ]
+}

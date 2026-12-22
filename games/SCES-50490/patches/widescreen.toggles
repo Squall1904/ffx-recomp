@@ -1,0 +1,17 @@
+# FFX PAL (SCES-50490) 16:9: instructions the translation switches while the picture is 16:9 or stretched (host flag 0: the
+# halfword at 00010000, runtime/src/system.cpp write_host_flags). ADDRESS NEW_WORD COND_ADDRESS VALUE, all hex.
+# Values: the PCSX2 community patch "16:9 Widescreen Hack & Render Fix" (PCSX2/pcsx2_patches, SCES-50490_A39517AB.pnach).
+# Each original word was checked in our ELF on 17/12 (the old word is the one beside it).
+001A5974 3C013F19 00010000 1   # camera horizontal scale 0.8 -> 0.6: lui at,0x3F4C -> 0x3F19
+001A5978 3421999A 00010000 1   #   ori at,at,0xCCCD -> 0x999A
+0011973C 3C014440 00010000 1   # render fix (what is drawn at the sides): 500.0 -> 768.0, lui at,0x43FA
+00176144 3C01442B 00010000 1   # render fix: 512.0 -> 684.0, lui at,0x4400
+002649BC 3C013F40 00010000 1   # sphere grid 1.0 -> 0.75, lui at,0x3F80
+00263060 3C013F40 00010000 1   # world map 1.0 -> 0.75 (the patch says 00263068, which is "addiu s1,zero,1" in this ELF: 8 bytes off)
+# Al Bhed subtitles translated (the launcher's option; host flag 1: the halfword at 00010002, PS2_HOST_FLAG1). The function at 002021F8
+# turns each letter of Al Bhed text into the cipher unless the bit of its primer is set in the word at 0031D1E0 (the save's primers);
+# reading that word as all ones keeps every letter, shown in the colour of letters already learned (return 2), as with all 26 primers.
+# Only these reads change: the save, the primer count and the Al Bhed Sphere's sync (0014B1BC) read the real word.
+00202268 2402FFFF 00010002 1   # lw v0,-0x2E20(v1) -> addiu v0,zero,-1 (letters of the first table half)
+002022E0 2402FFFF 00010002 1   # the same, the second half (lui v1,0x32 just before; checked on 18/12)
+0020233C 00001025 00010002 1   # xor v0,v0,v1 (all 26 found?) -> or v0,zero,zero: yes

@@ -1,0 +1,100 @@
+# Final Fantasy X: the versions of the draw program seen in play tests (gs.wgsl V_* bits as gpu.cpp raster_variant; "m": with a
+# mipmap table). The game builds them at the start beside the game (gpu.cpp warm_variants, PS2_GPU_VARIANT_LIST), so the first
+# battle entry after an update does not wait for them. Made 21/12 from the logs of the tests (descent, 20 saves, battles).
+060
+061
+062
+063
+065
+069
+06B
+06D
+071
+073
+079
+07B
+07D
+07F
+0E0
+0E1
+0E3
+0E9
+0F1
+0F9
+120
+122
+123
+133
+13F
+160
+161
+163
+165
+169
+16D
+16F
+171
+179
+17D
+17F
+1A3
+1E0
+1E1
+1E2
+1E3
+1E9
+1EB
+1F1
+1F3
+1F9
+1FB
+060 m
+061 m
+063 m
+069 m
+06B m
+06D m
+071 m
+079 m
+07D m
+07F m
+0A0 m
+0A1 m
+0A9 m
+0E0 m
+0E1 m
+0E3 m
+0E9 m
+0EF m
+0F9 m
+0FD m
+120 m
+121 m
+123 m
+12F m
+133 m
+13F m
+161 m
+163 m
+169 m
+16B m
+16D m
+16F m
+173 m
+179 m
+17B m
+17D m
+17F m
+1A3 m
+1AF m
+1B3 m
+1BF m
+1E1 m
+1E3 m
+1E9 m
+1EB m
+1EF m
+1F3 m
+1F9 m
+1FB m
+1FD m

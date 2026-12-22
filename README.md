@@ -63,6 +63,16 @@ Tested with **Final Fantasy X + International HD Textures** by **IceBullet** (Cu
 [the author's page](https://gbatemp.net/threads/final-fantasy-x-international-hd-textures.626332/).
 It is a third-party pack, not included and not made for FFX Recomp: download it from its author, and support the author there if you like it.
 
+## Source code
+
+The code FFX Recomp is built from is in this repository: the engine with the changes made for FFX Recomp
+(`framework/engines/ps2-native-recomp`), the launcher (`games/SCES-50490/launcher`), the build and packaging scripts, and the
+game's settings (entry addresses, the 16:9 patch, our own icons and achievement art). Nothing from the game is in it.
+`BUILDING.md` explains how to build it.
+
+It is source-available, not open source: you may read it, build it and play it, and send fixes as pull requests. Sharing
+changed versions or builds, or using it commercially, needs permission. The details are in `LICENSE`.
+
 ## Special thanks
 
 - **VCKing**, for all the testing on the Steam Deck.
@@ -71,6 +81,6 @@ It is a third-party pack, not included and not made for FFX Recomp: download it 
 ## Credits
 
 - Engine: [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp) by Samir Nuri and exoteric33 (MIT).
-- Third-party parts and their licenses: `THIRD-PARTY-NOTICES.txt` in the release.
+- Third-party parts and their licenses: `THIRD-PARTY-NOTICES.md` (in a release: `THIRD-PARTY-NOTICES.txt`).
 
 Final Fantasy X is a trademark of Square Enix. This project is not made, endorsed or supported by Square Enix or Sony.

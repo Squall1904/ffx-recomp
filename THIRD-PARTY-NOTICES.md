@@ -1,0 +1,27 @@
+# Third-party notices
+
+FFX Recomp is built on other people's work. Each part keeps its own license.
+
+## In this repository
+
+| Part | License | Where |
+|------|---------|-------|
+| [ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp), by Samir Nuri and exoteric33 (the engine) | MIT | `framework/engines/ps2-native-recomp/LICENSE` |
+| [Recomp Achievements](https://github.com/elripalda/recompachievements), by Ripalda | Recomp Achievements License 1.0 | `framework/engines/ps2-native-recomp/third_party/recompachievements/LICENSE` |
+| rcheevos (in Recomp Achievements) | MIT | `.../recompachievements/third_party/rcheevos/LICENSE` |
+| cJSON (in Recomp Achievements) | MIT | `.../recompachievements/third_party/cjson/LICENSE` |
+| xxHash | BSD 2-Clause | the top of `framework/engines/ps2-native-recomp/runtime/src/gs/gpu/xxhash.h` |
+| SMAA (area and search textures) | MIT | the top of `.../runtime/src/gs/gpu/smaa_area_tex.h` and `smaa_search_tex.h` |
+| stb_truetype | MIT or public domain | the end of `framework/engines/ps2-native-recomp/host/host_stb_truetype.h` |
+| Play! (the IPU decoder's VLC tables) | see the file | `framework/engines/ps2-native-recomp/runtime/src/ipu/NOTICE` |
+
+## Downloaded when building (not in this repository)
+
+| Part | Version | License | How |
+|------|---------|---------|-----|
+| [SDL2](https://github.com/libsdl-org/SDL) | 2.32.10 | zlib | `framework/engines/ps2-native-recomp/scripts/fetch_sdl2.sh` |
+| [wgpu-native](https://github.com/gfx-rs/wgpu-native) | v29.0.1.1 | MIT or Apache 2.0 | `.../scripts/fetch_wgpu.sh` |
+| [DirectX Shader Compiler](https://github.com/microsoft/DirectXShaderCompiler) | v1.9.2609 | LLVM, MIT and Microsoft licenses | `.../scripts/fetch_dxc.sh` |
+| [LLVM-MinGW](https://github.com/mstorsjo/llvm-mingw) | UCRT x86_64 | Apache 2.0 with LLVM Exceptions; mingw-w64's own licenses | installed separately (BUILDING.md) |
+
+A release zip has all of these texts in `THIRD-PARTY-NOTICES.txt`, made by `games/SCES-50490/scripts/make_sdk.sh`.

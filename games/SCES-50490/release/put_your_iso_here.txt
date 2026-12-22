@@ -1,0 +1,3 @@
+Put your own disc image (.iso) of Final Fantasy X, European release (Europe, Australia, SCES-50490) in this folder.
+Any file name works. You can also keep it anywhere else and choose it in FFX Recomp.exe ("Disc image (.iso)").
+With RecompLauncher you don't need this folder: the launcher asks for your disc when you install the game.

@@ -1,0 +1,356 @@
+{
+  "format": 1,
+  "game": "ffx-recomp",
+  "source": "events",
+  "console": "ps2",
+  "copies": [
+    "SCES-50490"
+  ],
+  "versions": ">=1.0.2",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Listen to My Story",
+      "description": "Begin the journey",
+      "points": 5,
+      "type": "progression",
+      "event": "story_start",
+      "icon": "book"
+    },
+    {
+      "id": 2,
+      "title": "First Calling",
+      "description": "Obtain Valefor",
+      "points": 5,
+      "type": "progression",
+      "event": "aeon_valefor",
+      "icon": "magic"
+    },
+    {
+      "id": 3,
+      "title": "Fire in the Forest",
+      "description": "Obtain Ifrit",
+      "points": 10,
+      "type": "progression",
+      "event": "aeon_ifrit",
+      "icon": "flame"
+    },
+    {
+      "id": 4,
+      "title": "Welcome to Luca",
+      "description": "Arrive in Luca",
+      "points": 5,
+      "type": "progression",
+      "event": "reach_luca",
+      "icon": "map"
+    },
+    {
+      "id": 5,
+      "title": "The Highroad",
+      "description": "Reach the end of the Mi'ihen Highroad",
+      "points": 5,
+      "type": "progression",
+      "event": "highroad_end",
+      "icon": "steps"
+    },
+    {
+      "id": 6,
+      "title": "Thunder Plains Ahead",
+      "description": "Obtain Ixion",
+      "points": 10,
+      "type": "progression",
+      "event": "aeon_ixion",
+      "icon": "bolt"
+    },
+    {
+      "id": 7,
+      "title": "Ice and Water",
+      "description": "Obtain Shiva",
+      "points": 10,
+      "type": "progression",
+      "event": "aeon_shiva",
+      "icon": "gem"
+    },
+    {
+      "id": 8,
+      "title": "Temple Showdown",
+      "description": "Defeat Seymour",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_seymour",
+      "icon": "swords"
+    },
+    {
+      "id": 9,
+      "title": "Dragon of Bevelle",
+      "description": "Obtain Bahamut",
+      "points": 10,
+      "type": "progression",
+      "event": "aeon_bahamut",
+      "icon": "crown"
+    },
+    {
+      "id": 10,
+      "title": "No Rest for the Wicked",
+      "description": "Defeat Seymour Natus",
+      "points": 25,
+      "type": "progression",
+      "event": "boss_natus",
+      "icon": "skull"
+    },
+    {
+      "id": 11,
+      "title": "The Mountain Pass",
+      "description": "Defeat Seymour Flux",
+      "points": 10,
+      "type": "progression",
+      "event": "boss_flux",
+      "icon": "mountain"
+    },
+    {
+      "id": 12,
+      "title": "The Final Summoning",
+      "description": "Reach the end of the pilgrimage",
+      "points": 25,
+      "type": "progression",
+      "event": "pilgrimage_end",
+      "icon": "flag"
+    },
+    {
+      "id": 13,
+      "title": "Inside the Storm",
+      "description": "Enter Sin",
+      "points": 10,
+      "type": "progression",
+      "event": "enter_sin",
+      "icon": "compass"
+    },
+    {
+      "id": 14,
+      "title": "The End of the Dream",
+      "description": "Finish the game",
+      "points": 50,
+      "type": "win",
+      "event": "game_end",
+      "icon": "trophy:gold"
+    },
+    {
+      "id": 15,
+      "title": "Paid in Full",
+      "description": "Obtain Yojimbo",
+      "points": 25,
+      "event": "aeon_yojimbo",
+      "icon": "coins"
+    },
+    {
+      "id": 16,
+      "title": "Pain Made Flesh",
+      "description": "Obtain Anima",
+      "points": 25,
+      "event": "aeon_anima",
+      "icon": "ghost"
+    },
+    {
+      "id": 17,
+      "title": "Three Sisters",
+      "description": "Obtain the Magus Sisters",
+      "points": 25,
+      "event": "aeon_magus",
+      "icon": "sparkles"
+    },
+    {
+      "id": 18,
+      "title": "Fluent in Al Bhed",
+      "description": "Find all 26 Al Bhed Primers",
+      "points": 25,
+      "type": "missable",
+      "event": "primers_all",
+      "icon": "book:orange"
+    },
+    {
+      "id": 19,
+      "title": "Father's Footsteps",
+      "description": "Find all of Jecht's Spheres",
+      "points": 10,
+      "event": "jecht_spheres",
+      "icon": "music"
+    },
+    {
+      "id": 20,
+      "title": "Lightning Reflexes",
+      "description": "Dodge 200 lightning bolts in a row",
+      "points": 25,
+      "event": "lightning_200",
+      "icon": "bolt:cyan"
+    },
+    {
+      "id": 21,
+      "title": "Weapon of Legend",
+      "description": "Obtain a Celestial Weapon",
+      "points": 10,
+      "event": "celestial_one",
+      "icon": "sword"
+    },
+    {
+      "id": 22,
+      "title": "Seven Legends",
+      "description": "Obtain all seven Celestial Weapons at full power",
+      "points": 25,
+      "event": "celestial_all",
+      "icon": "sword:gold"
+    },
+    {
+      "id": 23,
+      "title": "Monster Maker",
+      "description": "Unlock a creation at the Monster Arena",
+      "points": 5,
+      "event": "arena_first",
+      "icon": "build"
+    },
+    {
+      "id": 24,
+      "title": "Shadow of Valefor",
+      "description": "Defeat Dark Valefor",
+      "points": 10,
+      "event": "dark_valefor",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 25,
+      "title": "Shadow of Ifrit",
+      "description": "Defeat Dark Ifrit",
+      "points": 10,
+      "event": "dark_ifrit",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 26,
+      "title": "Shadow of Ixion",
+      "description": "Defeat Dark Ixion",
+      "points": 10,
+      "event": "dark_ixion",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 27,
+      "title": "Shadow of Shiva",
+      "description": "Defeat Dark Shiva",
+      "points": 10,
+      "event": "dark_shiva",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 28,
+      "title": "Shadow of Bahamut",
+      "description": "Defeat Dark Bahamut",
+      "points": 10,
+      "event": "dark_bahamut",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 29,
+      "title": "Shadow of Yojimbo",
+      "description": "Defeat Dark Yojimbo",
+      "points": 10,
+      "event": "dark_yojimbo",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 30,
+      "title": "Shadow of Anima",
+      "description": "Defeat Dark Anima",
+      "points": 10,
+      "event": "dark_anima",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 31,
+      "title": "Shadow of Magus Sisters",
+      "description": "Defeat Dark Magus Sisters",
+      "points": 10,
+      "event": "dark_magus",
+      "icon": "skull:purple"
+    },
+    {
+      "id": 32,
+      "title": "A Bigger Board",
+      "description": "Play with the Expert Sphere Grid",
+      "points": 10,
+      "event": "expert_grid",
+      "icon": "puzzle"
+    },
+    {
+      "id": 33,
+      "title": "Perfect Run",
+      "description": "Win the Sun Sigil in the Catcher Chocobo race",
+      "points": 25,
+      "event": "chocobo_zero",
+      "icon": "timer"
+    },
+    {
+      "id": 34,
+      "title": "Wing Chaser",
+      "description": "Win the Mercury Sigil in the Macalania butterfly hunt",
+      "points": 10,
+      "event": "butterflies",
+      "icon": "leaf"
+    },
+    {
+      "id": 35,
+      "title": "Blitz Champion",
+      "description": "Win the Jupiter Sigil in blitzball",
+      "points": 10,
+      "event": "blitz_cup",
+      "icon": "medal"
+    },
+    {
+      "id": 37,
+      "title": "Nemesis",
+      "description": "Defeat Nemesis",
+      "points": 50,
+      "event": "boss_nemesis",
+      "icon": "skull:red"
+    },
+    {
+      "id": 38,
+      "title": "Break the Limit",
+      "description": "Deal 99,999 damage in a single hit",
+      "points": 10,
+      "event": "damage_99999",
+      "icon": "target:red"
+    },
+    {
+      "id": 39,
+      "title": "Penance",
+      "description": "Defeat Penance",
+      "points": 50,
+      "event": "boss_penance",
+      "icon": "crown:red"
+    },
+    {
+      "id": 40,
+      "title": "Omega",
+      "description": "Defeat Omega Weapon",
+      "points": 50,
+      "event": "boss_omega",
+      "icon": "bomb"
+    },
+    {
+      "id": 41,
+      "title": "Hidden Treasures",
+      "description": "Open every Destruction Sphere treasure in the Cloister of Trials",
+      "points": 10,
+      "event": "destruction_all",
+      "icon": "gem:gold"
+    },
+    {
+      "id": 42,
+      "title": "Goers Down",
+      "description": "Win the Luca blitzball tournament match",
+      "type": "missable",
+      "points": 10,
+      "event": "luca_win",
+      "icon": "medal:cyan"
+    }
+  ]
+}

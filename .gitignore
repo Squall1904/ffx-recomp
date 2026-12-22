@@ -19,3 +19,23 @@ textures_dump/
 replacements/
 build/
 *.zip
+# the build (BUILDING.md) and what it downloads or makes
+/iso/
+/deps/
+/games/SCES-50490/output/
+/games/SCES-50490/registos/
+/games/SCES-50490/tests/
+/framework/engines/ps2-native-recomp/generated/
+*.exe
+*.dll
+*.a
+*.o
+*.obj
+*.pdb
+*.ref.png
+games/SCES-50490/recomp/vu0/
+games/SCES-50490/recomp/vu1/
+framework/engines/ps2-native-recomp/third_party/sdl2/
+framework/engines/ps2-native-recomp/third_party/wgpu-native/
+framework/engines/ps2-native-recomp/third_party/dxc/
+__pycache__/

@@ -1,0 +1,184 @@
+{
+ "out": "_claude/codigo_publico",
+ "exclude": [
+  ".git/",
+  "__pycache__/",
+  "*.pyc",
+  ".claude/",
+  "CLAUDE.local.md"
+ ],
+ "copy": [
+  {
+   "from": "../../framework/engines/ps2-native-recomp",
+   "to": "framework/engines/ps2-native-recomp",
+   "exclude": [
+    "/build/",
+    "/games/",
+    "/generated/",
+    "/isos/",
+    "/downloads/",
+    "/dist/",
+    "/wt/",
+    "/ps2-web-recomp/",
+    "/third_party/dxc/",
+    "/third_party/sdl2/",
+    "/third_party/wgpu-native/",
+    "/third_party/wgpu-native-win/",
+    "/third_party/llvm-mingw/",
+    "/tools/emsdk/",
+    "*.exe",
+    "*.dll",
+    "*.a",
+    "*.o",
+    "*.obj",
+    "*.wasm",
+    "*.png",
+    "*.jpg",
+    "*.bin",
+    "*.elf",
+    "*.iso",
+    "*.ps2",
+    "*.state",
+    "*.ppm",
+    "*.wav",
+    "*.pnach",
+    "*.log"
+   ]
+  },
+  {
+   "from": "../../framework/common",
+   "to": "framework/common",
+   "exclude": [
+    "/docs/",
+    "/third_party/",
+    "/launcher/",
+    "*.o",
+    "/scripts/find_hd_texture.py",
+    "/scripts/ppmsig.cpp",
+    "/scripts/ps2_sweep.sh",
+    "/scripts/ps2_sweep_compare.py"
+   ]
+  },
+  {
+   "from": "../../framework/ps2",
+   "to": "framework/ps2",
+   "exclude": [
+    "/README.md",
+    "xbox_series_top.png",
+    "/tools/lzfind.cpp",
+    "/tools/lzscan.cpp",
+    "/tools/ffx_lzscan_first.cpp",
+    "/tools/entrylist.cpp",
+    "/tools/texmod.cpp"
+   ]
+  },
+  {
+   "from": "games/SCES-50490",
+   "to": "games/SCES-50490",
+   "exclude": [
+    "/build/",
+    "/output/",
+    "/tests/",
+    "/registos/",
+    "/docs/",
+    "/cache/",
+    "/release/store/",
+    "/release/repo/",
+    "/release/achievements/ffx_conquistas_pt*.json",
+    "/recomp/vu0/",
+    "/recomp/vu1/",
+    "/recomp/vu1-live/",
+    "/launcher/build/",
+    "*.o",
+    "launcher_old.ico",
+    "*.ref.png",
+    "*.log",
+    "*.ini",
+    "/readme.md"
+   ]
+  },
+  {
+   "from": "games/SCES-50490/release/repo/README.md",
+   "to": "README.md"
+  },
+  {
+   "from": "games/SCES-50490/release/repo/LICENSE",
+   "to": "LICENSE"
+  },
+  {
+   "from": "games/SCES-50490/release/repo/recomplauncher.json",
+   "to": "recomplauncher.json"
+  },
+  {
+   "from": "games/SCES-50490/release/repo/.gitignore",
+   "to": ".gitignore"
+  },
+  {
+   "from": "games/SCES-50490/release/repo/BUILDING.md",
+   "to": "BUILDING.md"
+  },
+  {
+   "from": "games/SCES-50490/release/repo/THIRD-PARTY-NOTICES.md",
+   "to": "THIRD-PARTY-NOTICES.md"
+  },
+  {
+   "from": "games/SCES-50490/recomp/vu1.txt",
+   "to": "games/SCES-50490/recomp/vu1.txt"
+  }
+ ],
+ "forbid": [
+  ".iso",
+  ".bin",
+  ".elf",
+  ".chd",
+  ".cso",
+  ".exe",
+  ".dll",
+  ".a",
+  ".o",
+  ".obj",
+  ".lib",
+  ".pdb",
+  ".pyd",
+  ".so",
+  ".dylib",
+  ".wasm",
+  ".ps2",
+  ".mcd",
+  ".state",
+  ".sstate",
+  ".dmp",
+  ".inputs",
+  ".ini",
+  ".log",
+  ".dds",
+  ".mark",
+  ".zip",
+  ".7z",
+  ".rar",
+  ".jpg",
+  ".jpeg",
+  ".mp4",
+  ".wav",
+  ".ppm",
+  ".ref.png"
+ ],
+ "forbid_names": [
+  "SCES_504.90",
+  "ps2run.exe",
+  "entries.bin",
+  "keys.ini",
+  "launcher.ini"
+ ],
+ "big": 1500000,
+ "big_ok": [],
+ "binary_ok": [
+  ".png",
+  ".ico"
+ ],
+ "review": [
+  "*.png",
+  "*.ico",
+  "*.svg"
+ ]
+}

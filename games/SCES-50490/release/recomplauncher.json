@@ -1,0 +1,588 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "FFX Recomp",
+  "repo": "Squall1904/ffx-recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your disc image (.iso) of Final Fantasy X, European release (Europe, Australia), serial SCES-50490.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SCES_504.90"
+      },
+      "dumps": [
+        {
+          "name": "Europe, Australia",
+          "size": 4598169600,
+          "crc32": "6d78a9ff"
+        }
+      ]
+    }
+  ],
+  "prepare": {
+    "program": [
+      "FFX Recomp.exe"
+    ],
+    "args": [
+      "--prepare",
+      "--program-only",
+      "--game={input:game}",
+      "--data",
+      "{data}"
+    ],
+    "label": "Building the game for your PC from your disc",
+    "done": [
+      "{data}/build/program.ok"
+    ]
+  },
+  "start": {
+    "program": [
+      "FFX Recomp.exe"
+    ],
+    "args": [
+      "--play",
+      "--game={input:game}",
+      "--data",
+      "{data}"
+    ]
+  },
+  "saves": [
+    "{data}/savefiles/ffx.ps2",
+    "{data}/savefiles/ffx.backups",
+    "{data}/savefiles/keys.ini"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/savefiles"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/savefiles/logs"
+      }
+    ]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/savefiles/keys.ini"
+        }
+      ]
+    },
+    {
+      "id": "launcher",
+      "format": "ini",
+      "file": [
+        {
+          "path": "{data}/launcher.ini"
+        }
+      ]
+    }
+  ],
+  "settings": [
+    {
+      "id": "look",
+      "label": "Picture look",
+      "group": "Picture",
+      "help": "How the picture is enlarged: Sharp keeps text and edges crisp.",
+      "choices": [
+        {
+          "label": "Sharp",
+          "set": {
+            "look": "sharp"
+          }
+        },
+        {
+          "label": "Crisp",
+          "set": {
+            "look": "crisp"
+          }
+        },
+        {
+          "label": "Soft",
+          "set": {
+            "look": "soft"
+          }
+        }
+      ],
+      "defaults": {
+        "look": "sharp"
+      }
+    },
+    {
+      "id": "aa",
+      "label": "Anti-aliasing",
+      "group": "Picture",
+      "help": "SMAA smooths the edges of the 3D; temporal also steadies edges that flicker.",
+      "choices": [
+        {
+          "label": "SMAA",
+          "set": {
+            "smaa": "on",
+            "taa": "off"
+          }
+        },
+        {
+          "label": "SMAA + temporal",
+          "set": {
+            "smaa": "on",
+            "taa": "on"
+          }
+        },
+        {
+          "label": "Temporal",
+          "set": {
+            "smaa": "off",
+            "taa": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "smaa": "off",
+            "taa": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "smaa": "on",
+        "taa": "off"
+      }
+    },
+    {
+      "id": "shape",
+      "label": "Picture shape",
+      "group": "Picture",
+      "help": "The game is drawn in 4:3; Stretch fills the screen.",
+      "choices": [
+        {
+          "label": "4:3",
+          "set": {
+            "shape": "4:3"
+          }
+        },
+        {
+          "label": "Stretch to window",
+          "set": {
+            "shape": "stretch"
+          }
+        }
+      ],
+      "defaults": {
+        "shape": "stretch"
+      }
+    },
+    {
+      "id": "scale",
+      "label": "Resolution",
+      "group": "Picture",
+      "help": "Times the console's resolution. Auto picks it by your screen (at most 2x on a graphics chip inside the processor, like a Steam Deck or a laptop). Higher is sharper and needs more from the graphics card.",
+      "choices": [
+        {
+          "label": "Auto (by screen)",
+          "set": {
+            "scale": "auto"
+          }
+        },
+        {
+          "label": "1x (console)",
+          "set": {
+            "scale": "1"
+          }
+        },
+        {
+          "label": "2x",
+          "set": {
+            "scale": "2"
+          }
+        },
+        {
+          "label": "3x (1080p)",
+          "set": {
+            "scale": "3"
+          }
+        },
+        {
+          "label": "4x (1440p / 4K)",
+          "set": {
+            "scale": "4"
+          }
+        }
+      ],
+      "defaults": {
+        "scale": "auto"
+      }
+    },
+    {
+      "id": "text",
+      "label": "Text and menus",
+      "group": "Picture",
+      "help": "How text, icons and menus are drawn at high resolution (from the next start).",
+      "choices": [
+        {
+          "label": "Sharpest",
+          "set": {
+            "sharp_2d": "sharpest"
+          }
+        },
+        {
+          "label": "Sharp",
+          "set": {
+            "sharp_2d": "sharp"
+          }
+        },
+        {
+          "label": "Soft",
+          "set": {
+            "sharp_2d": "soft"
+          }
+        }
+      ],
+      "defaults": {
+        "sharp_2d": "sharpest"
+      }
+    },
+    {
+      "id": "detail",
+      "label": "Texture detail",
+      "group": "Picture",
+      "help": "The last step brings out the detail inside the textures (walls, clothes, the ground), without halos around the edges. Light on the graphics card.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "detail": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "detail": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "detail": "on"
+      }
+    },
+    {
+      "id": "distant_textures",
+      "label": "Distant textures",
+      "group": "Picture",
+      "help": "Smooth: a texture seen small is read at four places, so floors and walls far away stop shimmering (about +20% graphics work). Used from the next start.",
+      "choices": [
+        {
+          "label": "Normal",
+          "set": {
+            "distant_textures": "normal"
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "distant_textures": "smooth"
+          }
+        }
+      ],
+      "defaults": {
+        "distant_textures": "normal"
+      }
+    },
+    {
+      "id": "fullscreen",
+      "label": "Full screen",
+      "group": "Picture",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "fullscreen": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "fullscreen": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "fullscreen": "on"
+      }
+    },
+    {
+      "id": "fps",
+      "label": "Show FPS",
+      "group": "Picture",
+      "help": "A small box in the corner with frames per second and the time of each frame.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fps": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fps": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "fps": "off"
+      }
+    },
+    {
+      "id": "vram",
+      "label": "Show VRAM",
+      "group": "Picture",
+      "help": "A line in the corner with the video memory in use (the game's and the graphics card's); under the FPS box when that is on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vram": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vram": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "vram": "off"
+      }
+    },
+    {
+      "id": "refresh",
+      "label": "Refresh rate",
+      "group": "Game",
+      "in": "launcher",
+      "help": "50 Hz is the European game's own speed, with voices in step. 60 Hz plays at the speed of the USA release.",
+      "choices": [
+        {
+          "label": "50 Hz (original PAL)",
+          "set": {
+            "refresh": "50"
+          }
+        },
+        {
+          "label": "60 Hz",
+          "set": {
+            "refresh": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "refresh": "50"
+      }
+    },
+    {
+      "id": "icons",
+      "label": "Button icons",
+      "group": "Game",
+      "help": "Auto shows the icons of the controller you use.",
+      "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "icons": "auto"
+          }
+        },
+        {
+          "label": "PlayStation",
+          "set": {
+            "icons": "playstation"
+          }
+        },
+        {
+          "label": "Xbox",
+          "set": {
+            "icons": "xbox"
+          }
+        }
+      ],
+      "defaults": {
+        "icons": "auto"
+      }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "group": "Game",
+      "slider": {
+        "key": "volume",
+        "min": 0,
+        "max": 100,
+        "step": 10,
+        "format": "%g"
+      },
+      "defaults": {
+        "volume": "100"
+      }
+    },
+    {
+      "id": "albhed_subtitles",
+      "label": "Al Bhed subtitles translated",
+      "group": "Game",
+      "help": "Al Bhed speech is shown already translated, as if every Al Bhed Primer had been found. Only what is shown changes: the save keeps the primers found, and achievements are not affected.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "albhed_subtitles": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "albhed_subtitles": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "albhed_subtitles": "off"
+      }
+    },
+    {
+      "id": "language",
+      "label": "Menu language",
+      "group": "Game",
+      "help": "The language of the game's quick menu (F1) and of the launcher.",
+      "choices": [
+        {
+          "label": "English",
+          "set": {
+            "language": "en"
+          }
+        },
+        {
+          "label": "Português",
+          "set": {
+            "language": "pt"
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "language": "fr"
+          }
+        },
+        {
+          "label": "Español",
+          "set": {
+            "language": "es"
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "language": "de"
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "language": "it"
+          }
+        }
+      ],
+      "defaults": {
+        "language": "en"
+      }
+    },
+    {
+      "id": "api",
+      "label": "Graphics API",
+      "group": "Advanced",
+      "in": "launcher",
+      "advanced": true,
+      "help": "The same picture with either; if the game does not start, try the other.",
+      "choices": [
+        {
+          "label": "Vulkan",
+          "set": {
+            "api": "vulkan"
+          }
+        },
+        {
+          "label": "Direct3D 12",
+          "set": {
+            "api": "dx12"
+          }
+        }
+      ],
+      "defaults": {
+        "api": "vulkan"
+      }
+    },
+    {
+      "id": "refresh_note",
+      "label": "Tip for 60 Hz screens",
+      "group": "Advanced",
+      "advanced": true,
+      "help": "At the start, a short note when your screen is 60 Hz and the game runs at 50 Hz.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "refresh_note": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "refresh_note": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "refresh_note": "on"
+      }
+    }
+  ],
+  "exit_codes": {
+    "2": "This disc image is not Final Fantasy X (Europe, SCES-50490). Pick your European copy on the game's page.",
+    "3": "A file of the game is missing. Install it again.",
+    "8": "Your processor has no AVX2: FFX Recomp needs a processor from about 2015 or later.",
+    "9": "Not enough free space: building the game needs about 2 GB on the game's drive.",
+    "10": "The game is not built for this release yet. Set it up again from the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    },
+    "minimum": {
+      "os": "Windows 10 64-bit (Linux and Steam Deck through Proton)",
+      "cpu": "4 cores with AVX2 (about 2015 or later)",
+      "cpu_features": [
+        "avx2"
+      ],
+      "gpu": "Vulkan or Direct3D 12: integrated graphics at 1x, Steam Deck at 2x",
+      "ram": "8 GB",
+      "storage": "3 GB for the build, plus your .iso"
+    },
+    "recommended": {
+      "cpu": "6 cores or more with AVX2 (faster first build)",
+      "gpu": "GTX 1660 SUPER for 3x (1080p); RTX 3060 Ti / RX 6700 XT or better for 4x (1440p / 4K)",
+      "ram": "16 GB",
+      "storage": "3 GB, plus about 8 GB for an optional HD texture pack"
+    },
+    "notes": "The launcher measures your graphics card while you play and recommends a resolution for it. Steam Deck: Light preset (2x)."
+  }
+}

@@ -1,0 +1,73 @@
+FFX Recomp License
+==================
+
+Copyright (c) 2026 Squall1904. All rights reserved, except as allowed below.
+
+FFX Recomp contains no part of Final Fantasy X. The game's code is translated and compiled on your own PC, from your own
+disc image, when the game is set up. Final Fantasy X is a trademark of Square Enix; this project is not made, endorsed or
+supported by Square Enix or Sony.
+
+"FFX Recomp" here means the source code in this repository and the release archives built from it, except the parts
+listed in section 5, which keep their own licenses.
+
+This is a source-available license, not an open-source one.
+
+
+1. What you may do
+
+You may, free of charge:
+  a. read and study the source code;
+  b. build FFX Recomp from the source code and play it, for your own personal, non-commercial use, with your own copy
+     of the game;
+  c. download and share the official release archives, unchanged, as published at
+     https://github.com/Squall1904/ffx-recomp/releases, including through RecompLauncher;
+  d. fork this repository on GitHub, and open issues and pull requests to help improve FFX Recomp.
+
+
+2. What needs written permission from Squall1904
+
+Unless Squall1904 has given you permission in writing, you may not:
+  a. publish or share the source code, or a changed version of it, anywhere other than this repository and its forks on
+     GitHub;
+  b. publish or share builds made from the source code or from a changed version of it;
+  c. publish FFX Recomp, or a project made from it or from parts of it, under another name or in another repository,
+     store, launcher or website;
+  d. sell FFX Recomp or anything made from it, or use it in a paid product or service.
+
+To ask for permission, open an issue at https://github.com/Squall1904/ffx-recomp/issues.
+
+
+3. Contributions
+
+If you send a pull request or another contribution, you agree that Squall1904 may use, change and publish it as part
+of FFX Recomp, under this license or any other.
+
+
+4. Earlier releases
+
+Releases 1.0.0 to 1.0.9 were published with a license text that put the launcher, the build step and the changes to the
+engine under the MIT License. That text still applies to the files in those release archives, as they were published.
+The source code in this repository is published under this license.
+
+
+5. Parts under other licenses
+
+  - The engine, ps2-native-recomp, by Samir Nuri and exoteric33: MIT License, in
+    framework/engines/ps2-native-recomp/LICENSE. Its original code stays under that license. The changes made to it for
+    FFX Recomp are under this license.
+  - Recomp Achievements, rcheevos, cJSON, xxHash, SMAA, stb_truetype, the IPU tables from Play!, SDL2, wgpu-native, the
+    DirectX Shader Compiler and LLVM-MinGW keep their own licenses: see THIRD-PARTY-NOTICES.md (in a release:
+    THIRD-PARTY-NOTICES.txt).
+
+
+6. No warranty
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+
+7. Ending
+
+If you break these terms, the permissions in section 1 end for you.
