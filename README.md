@@ -42,11 +42,13 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
 - PCSX2 HD texture packs work as they are (see below).
 - Xbox or PlayStation button icons (automatic by controller).
-- Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), English and Portuguese menus.
+- Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), restart the game from the quick menu.
+- Launcher and quick menu in English, Portuguese, French, Spanish, German and Italian (the game's dialogue stays in English).
+- Presets (Light 2x, Balanced 3x, Quality 4x) with a recommendation for your graphics card; Texture detail; Show FPS / Show VRAM.
 - Game speed (fast forward) 2x to 4x from the quick menu, or F6 / L3 on a controller to go round 1x, 2x, 4x.
 - Quick load in the quick menu: choose any of your quick saves, with a picture of each.
-- Skip films: Triangle / Y twice.
-- Cheats in the launcher (off by default): Double AP, AP for the whole party, Double gil, All Al Bhed Primers.
+- Skip films and menu tutorials: Triangle / Y twice.
+- Cheats in the launcher and the quick menu (off by default): Double AP, AP for the whole party, Double gil, All Al Bhed Primers.
 - Supports Recomp Achievements (when the achievement list is live in RecompLauncher).
 
 See `README.txt` in the release for all options and the list of fixes.

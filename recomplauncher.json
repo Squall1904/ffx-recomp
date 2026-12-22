@@ -165,14 +165,8 @@
       "id": "shape",
       "label": "Picture shape",
       "group": "Picture",
-      "help": "The game is drawn in 4:3; 16:9 and Stretch widen it.",
+      "help": "The game is drawn in 4:3; Stretch fills the screen.",
       "choices": [
-        {
-          "label": "16:9",
-          "set": {
-            "shape": "16:9"
-          }
-        },
         {
           "label": "4:3",
           "set": {
@@ -187,7 +181,7 @@
         }
       ],
       "defaults": {
-        "shape": "16:9"
+        "shape": "stretch"
       }
     },
     {
@@ -221,7 +215,7 @@
           }
         },
         {
-          "label": "4x (4K)",
+          "label": "4x (1440p / 4K)",
           "set": {
             "scale": "4"
           }
@@ -258,6 +252,52 @@
       ],
       "defaults": {
         "sharp_2d": "sharpest"
+      }
+    },
+    {
+      "id": "detail",
+      "label": "Texture detail",
+      "group": "Picture",
+      "help": "The last step brings out the detail inside the textures (walls, clothes, the ground), without halos around the edges. Light on the graphics card.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "detail": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "detail": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "detail": "on"
+      }
+    },
+    {
+      "id": "distant_textures",
+      "label": "Distant textures",
+      "group": "Picture",
+      "help": "Smooth: a texture seen small is read at four places, so floors and walls far away stop shimmering (about +20% graphics work). Used from the next start.",
+      "choices": [
+        {
+          "label": "Normal",
+          "set": {
+            "distant_textures": "normal"
+          }
+        },
+        {
+          "label": "Smooth",
+          "set": {
+            "distant_textures": "smooth"
+          }
+        }
+      ],
+      "defaults": {
+        "distant_textures": "normal"
       }
     },
     {
@@ -303,6 +343,29 @@
       ],
       "defaults": {
         "fps": "off"
+      }
+    },
+    {
+      "id": "vram",
+      "label": "Show VRAM",
+      "group": "Picture",
+      "help": "A line in the corner with the video memory in use (the game's and the graphics card's); under the FPS box when that is on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "vram": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "vram": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "vram": "off"
       }
     },
     {
@@ -412,6 +475,30 @@
           "label": "Português",
           "set": {
             "language": "pt"
+          }
+        },
+        {
+          "label": "Français",
+          "set": {
+            "language": "fr"
+          }
+        },
+        {
+          "label": "Español",
+          "set": {
+            "language": "es"
+          }
+        },
+        {
+          "label": "Deutsch",
+          "set": {
+            "language": "de"
+          }
+        },
+        {
+          "label": "Italiano",
+          "set": {
+            "language": "it"
           }
         }
       ],
