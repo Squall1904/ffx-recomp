@@ -4,6 +4,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/os.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -138,6 +139,39 @@ void Builder::add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_
     const auto whole = [&] {
         for (int ty = ty0; ty <= ty1; ++ty) spans.push_back({row_with_strips(ty, by0, by1), static_cast<std::int16_t>(tx0), static_cast<std::int16_t>(tx1), prim});
     };
+    // A line: the tiles near its path only. Its box (the corners and a pixel to spare) holds every tile it can reach, and a long slanted
+    // line's box is nearly all empty tiles: Final Fantasy X's boss entries (the big "X") draw about 2000 long lines over the whole picture
+    // in one batch, 3.3 million list entries at 4x, some 250 shapes walked by every pixel for nothing (26 ms a picture on an RTX 4090, 23/12).
+    // gs.wgsl draws a line's samples next to its path (SMOOTH_LINES: a native pixel thick across its minor axis, from half a pixel before
+    // the first vertex; without it the native pixel at round() of the path), so each tile row keeps only the tiles where the path passes
+    // close enough to draw (kAbove / kBelow). Every tile where the line can draw keeps it, in the same order: the pictures are the same
+    // (checked offline against gs.wgsl's two ways of drawing a line: 2 588 lines at random, scales 1 to 6, no sample left out).
+    if ((rec[1] & kKindMask) == 2 && ty1 > ty0) {
+        const double x0 = u2f(rec[4]), y0 = u2f(rec[5]), x1 = u2f(rec[6]), y1 = u2f(rec[7]);
+        if (std::isfinite(x0) && std::isfinite(y0) && std::isfinite(x1) && std::isfinite(y1)) {
+            // A sample at y is drawn by the path at most 1.5 native pixels above it (y - 1.5: the native steps, round() of the path then the
+            // whole native pixel below) and 0.5 below it; likewise in x, at most 1.5 to its left and 0.5 to its right; a quarter pixel spare.
+            constexpr double kAbove = 1.75, kBelow = 0.75;
+            const double dx = x1 - x0, dy = y1 - y0, row = static_cast<double>(tile) / sc, per = static_cast<double>(sc) / tile;
+            for (int ty = ty0; ty <= ty1; ++ty) {
+                const double ya = ty * row - kAbove, yb = (ty + 1) * row + kBelow;  // where the path can be to draw in the row's samples
+                double lo = 0.0, hi = 1.0;  // the part of the path (0 first vertex, 1 the other) within those rows
+                if (dy != 0.0) {
+                    const double a = (ya - y0) / dy, b = (yb - y0) / dy;
+                    lo = std::max(lo, std::min(a, b));
+                    hi = std::min(hi, std::max(a, b));
+                    if (lo > hi) continue;
+                } else if (y0 < ya || y0 > yb) {
+                    continue;
+                }
+                const double xa = x0 + dx * lo, xb = x0 + dx * hi;
+                const int rx0 = std::max(tx0, static_cast<int>(std::floor((std::min(xa, xb) - kBelow) * per)));
+                const int rx1 = std::min(tx1, static_cast<int>(std::floor((std::max(xa, xb) + kAbove) * per)));
+                if (rx0 <= rx1) spans.push_back({row_with_strips(ty, by0, by1), static_cast<std::int16_t>(rx0), static_cast<std::int16_t>(rx1), prim});
+            }
+            return;
+        }
+    }
     if ((rec[1] & kKindMask) != 0 || tx1 - tx0 < 2) {
         whole();
         return;
@@ -255,6 +289,19 @@ Lists Builder::finish(Room room, void *context) {
         // (ratio 0 keeps every batch per tile, an empty one too)
         if (g_geo.strip_ratio > 0.0 && static_cast<double>(strip_total) <= g_geo.strip_ratio * static_cast<double>(total)) return finish_strips(room, context);
         for (std::uint32_t n = 0; n < touched_n; ++n) std::memset(strip_count.data() + static_cast<std::size_t>(touched[n]) * kStripSlots, 0, kStripSlots * 4);
+    }
+    // The heaviest tiles first (23/12): a batch whose work piles up in a few tiles (Final Fantasy X's boss "X": ~1 900 lines that all
+    // cross the middle of the picture) ran them in the order they were first touched, and a big card (an RTX 4090 at 4x) waited for
+    // the last of them at the end of the dispatch. The workgroups run in no set order anyway (each tile is drawn on its own, its list in
+    // the same order), so the pictures do not change; only when the heaviest tile holds 8 times the mean or more.
+    if (touched_n >= 256) {
+        std::uint32_t most = 0;
+        for (std::uint32_t n = 0; n < touched_n; ++n) most = std::max(most, count[touched[n]]);
+        if (static_cast<std::uint64_t>(most) * touched_n >= 8ull * total) {
+            const std::uint32_t heavy = most / 4;
+            std::uint32_t *const order = this->touched.data();
+            std::stable_partition(order, order + touched_n, [count, heavy](std::uint32_t i) { return count[i] >= heavy; });
+        }
     }
     const std::int32_t tiles_per_row = g_geo.per_row;
     const Span *const span_list = spans.spans.get();

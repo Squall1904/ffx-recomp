@@ -97,8 +97,10 @@ stop shimmering (about +20% graphics work; used from the next start). Normal (th
 Show VRAM (launcher and F1 › Picture): a line in the corner with the video memory in use (the game's and the card's); under the
 FPS box when Show FPS is on.
 
-Graphics card (launcher › Advanced): Automatic uses the fastest one; or choose a card by name. If Windows started the game on
-the graphics inside the processor while a faster card is there, the game says so for a few seconds.
+Graphics card (launcher › Advanced): Automatic uses the fastest one (on a laptop the dedicated card, even when Windows or the
+NVIDIA panel would give the game the graphics inside the processor); or choose a card by name. If you choose the graphics inside
+the processor while a dedicated card is there, the launcher asks before the game starts: play with it anyway, play with the
+dedicated card (recommended), or go back.
 
 Resolution (launcher and quick menu): Auto, or 1x (the console's) to 4x (1440p / 4K). Higher is sharper but needs more from the
 GPU; if the game slows down, choose a lower one. On Auto, if the card cannot keep up the game lowers the resolution one step
@@ -169,6 +171,19 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.12
+- Faster battle entries: the big "X" at the start of story battles (about 2 000 lines over the whole picture) is drawn only
+  where each line is: about a third less graphics time at 4x on a fast card, and weak graphics chips no longer stall or reset there.
+- Faster zoomed copies of the picture (boss entries, glow and blur effects) and faster field backgrounds on weak graphics
+  chips.
+- Nearly every shape is drawn with the lighter program: their mipmap settings choose the same filter at every pixel anyway
+  (about 4 to 7% less graphics time on weak graphics chips). The picture is the same to the pixel.
+- Textures the game sends again with the same bytes are no longer sent to the graphics card.
+- Graphics card on Auto: a laptop's dedicated card is used even when Windows gives the game the graphics inside the processor;
+  choosing the processor's graphics by hand on such a PC asks first (play with it, or with the dedicated card).
+- HD texture packs: no more flash (a picture with the wrong textures) or drop when the space for the pack's pictures on the
+  graphics card fills up; new pictures only take the place of the oldest ones.
+
 1.0.11
 - All five European discs work: English (SCES-50490), French (SCES-50491), German (SCES-50492), Italian (SCES-50493)
   and Spanish (SCES-50494). The game is in your disc's language; the launcher sees which disc it is and builds the game for it.

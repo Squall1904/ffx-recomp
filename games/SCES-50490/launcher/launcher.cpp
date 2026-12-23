@@ -60,6 +60,12 @@ static const wchar_t *T(const wchar_t *en, const wchar_t *pt) {
     return s && *s ? s : en;
 }
 static bool g_lang_open = false;   // the language list is open (top right)
+// the question before Play when the card chosen by hand is the one inside the processor and this PC has a dedicated one (23/12):
+// drawn by the launcher over everything (chosen_card_ok), 3 buttons: play on it, the dedicated card (Graphics card back to Auto) and
+// play, back; g_card_pick is the one in focus (the keys), the dedicated card at first
+static bool g_card_ask = false;
+static int g_card_pick = 1;
+static std::wstring g_card_weak, g_card_strong;
 static void set_lang(int l) { g_lang = (l % kLangCount + kLangCount) % kLangCount; g_pt = g_lang == 1; }
 static const char *lang_code(int l) { static const char *const k[] = {"en", "pt", "fr", "es", "de", "it"}; return k[(l % kLangCount + kLangCount) % kLangCount]; }
 static const wchar_t *lang_name(int l) { static const wchar_t *const k[] = {L"English", L"Portugu\u00eas", L"Fran\u00e7ais", L"Espa\u00f1ol", L"Deutsch", L"Italiano"}; return k[(l % kLangCount + kLangCount) % kLangCount]; }
@@ -401,6 +407,7 @@ static bool g_skip_now = false;      // "Skip and play" was clicked while compil
 struct Card {
     std::wstring name;
     long long mb;
+    long long own_mb;  // its own video memory (DXGI's dedicated): under 1 GB, a card inside the processor (as `mb` counts it)
 };
 static const std::vector<Card> &cards() {
     static std::vector<Card> list;
@@ -422,7 +429,7 @@ static const std::vector<Card> &cards() {
                         const std::wstring name = d.Description;
                         bool seen = false;
                         for (const Card &c : list) seen = seen || c.name == name;
-                        if (!seen && !name.empty()) list.push_back({name, m});
+                        if (!seen && !name.empty()) list.push_back({name, m, static_cast<long long>(d.DedicatedVideoMemory / 1048576)});
                     }
                     a->Release();
                 }
@@ -981,7 +988,8 @@ static float wrap_text(gp::Graphics &g, const wchar_t *s, float x, float y, floa
 
 static const gp::Color kBgTop = rgba(14, 18, 30), kBgBottom = rgba(6, 8, 13), kPanel = rgba(255, 255, 255, 10), kLine = rgba(255, 255, 255, 26),
                        kTitle = rgba(246, 247, 250), kText = rgba(214, 219, 230), kDim = rgba(128, 136, 156), kAccent = rgba(242, 193, 78),
-                       kAccentSoft = rgba(242, 193, 78, 34), kValue = rgba(250, 216, 140), kDark = rgba(20, 16, 8), kDanger = rgba(255, 110, 110);
+                       kAccentSoft = rgba(242, 193, 78, 34), kValue = rgba(250, 216, 140), kDark = rgba(20, 16, 8), kDanger = rgba(255, 110, 110),
+                       kGood = rgba(120, 214, 150);
 
 // the flags (the language list, top right): the United Kingdom for English, Portugal for Portuguese, France, Spain, Germany
 static void flag_uk(gp::Graphics &g, float x, float y, float w, float h) {
@@ -1692,6 +1700,63 @@ static void paint(HDC dc) {
                 g_hits.push_back({{static_cast<LONG>(lx), static_cast<LONG>(iy), static_cast<LONG>(lx + lw), static_cast<LONG>(iy + ih)}, 3000 + l});
             }
         }
+        if (g_card_ask && g_mode == kSettings) {   // the question before Play (chosen_card_ok), over everything
+            g_hits.push_back({{0, 0, static_cast<LONG>(W), static_cast<LONG>(H)}, 3299});
+            gp::SolidBrush shade(rgba(0, 0, 0, 150));
+            g.FillRectangle(&shade, 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H));
+            const float dw = static_cast<float>(S(620)), pad = static_cast<float>(S(26)), cw = dw - 2 * pad;
+            const float bh = static_cast<float>(S(62)), ch = static_cast<float>(S(42)), gap = static_cast<float>(S(10)), titleh = static_cast<float>(S(30));
+            wchar_t body[700], play_on[240], use_it[240];
+            std::swprintf(body, 700,
+                          T(L"You chose %ls (integrated graphics). This PC also has %ls (a dedicated card), usually several times faster.",
+                            L"Escolheste a %ls (gr\u00e1fica integrada). Este PC tamb\u00e9m tem a %ls (placa dedicada), normalmente v\u00e1rias vezes mais r\u00e1pida."),
+                          g_card_weak.c_str(), g_card_strong.c_str());
+            std::swprintf(play_on, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_weak.c_str());
+            std::swprintf(use_it, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_strong.c_str());
+            float bodyh = 0;
+            {
+                gp::FontFamily ff(L"Segoe UI");
+                gp::Font font(&ff, static_cast<float>(S(14)), gp::FontStyleRegular, gp::UnitPixel);
+                gp::StringFormat fmt;
+                fmt.SetTrimming(gp::StringTrimmingWord);
+                gp::RectF out;
+                g.MeasureString(body, -1, &font, gp::RectF(0, 0, cw, 10000.0f), &fmt, &out);
+                bodyh = out.Height;
+            }
+            const float dh = pad + titleh + static_cast<float>(S(8)) + bodyh + static_cast<float>(S(18)) + 2 * bh + 2 * gap + ch + pad;
+            const float dx = (static_cast<float>(W) - dw) / 2, dy = std::max(static_cast<float>(S(16)), (static_cast<float>(H) - dh) / 2);
+            fill_round(g, dx + 2, dy + 4, dw, dh, static_cast<float>(S(14)), rgba(0, 0, 0, 110));   // shadow
+            fill_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(30, 34, 46));
+            line_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(242, 193, 78, 120));
+            float y = dy + pad;
+            text(g, T(L"This is not the recommended graphics card", L"Esta n\u00e3o \u00e9 a placa gr\u00e1fica recomendada"), dx + pad, y, cw, titleh,
+                 static_cast<float>(S(19)), kTitle, gp::FontStyleBold);
+            y += titleh + static_cast<float>(S(8));
+            wrap_text(g, body, dx + pad, y, cw, static_cast<float>(S(14)), kText);
+            y += bodyh + static_cast<float>(S(18));
+            struct Choice { const wchar_t *label, *note; gp::Color note_c; float h; };
+            const Choice c3[3] = {
+                {play_on, T(L"Not recommended: integrated graphics, the game may run slowly.", L"N\u00e3o recomendada: gr\u00e1fica integrada, o jogo pode ficar lento."), kDanger, bh},
+                {use_it, T(L"Recommended: dedicated card. Graphics card goes back to Auto.", L"Recomendada: placa dedicada. A Placa gr\u00e1fica volta a Autom\u00e1tica."), kGood, bh},
+                {T(L"Cancel", L"Cancelar"), nullptr, kText, ch}};
+            const bool over = g_hover >= 3200 && g_hover <= 3202;
+            for (int k = 0; k < 3; ++k) {
+                const Choice &o = c3[k];
+                const bool hot = over ? g_hover == 3200 + k : g_card_pick == k;
+                const float bx = dx + pad;
+                fill_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 12));
+                line_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? kAccent : k == 1 ? rgba(120, 214, 150, 120) : rgba(255, 255, 255, 46), hot ? 2.0f : 1.0f);
+                if (o.note) {
+                    text(g, o.label, bx + static_cast<float>(S(16)), y + static_cast<float>(S(7)), cw - static_cast<float>(S(32)), static_cast<float>(S(26)),
+                         static_cast<float>(S(16)), kTitle, gp::FontStyleBold);
+                    text(g, o.note, bx + static_cast<float>(S(16)), y + static_cast<float>(S(33)), cw - static_cast<float>(S(32)), static_cast<float>(S(22)),
+                         static_cast<float>(S(13)), o.note_c);
+                } else
+                    text(g, o.label, bx, y, cw, o.h, static_cast<float>(S(15)), kText, gp::FontStyleRegular, gp::StringAlignmentCenter);
+                g_hits.push_back({{static_cast<LONG>(bx), static_cast<LONG>(y), static_cast<LONG>(bx + cw), static_cast<LONG>(y + o.h)}, 3200 + k});
+                y += o.h + gap;
+            }
+        }
         if (g_mode == kPreparing) {
             const float ph = static_cast<float>(S(286));
             fill_round(g, px, py, pw, ph, static_cast<float>(S(14)), kPanel);
@@ -2040,7 +2105,26 @@ static long run_game(bool wait_and_report) {
     }
     return static_cast<long>(code);
 }
-static void play() {
+// A card inside the processor chosen by hand in the Graphics card row while this PC has a dedicated one (23/12, a GTX 1050 laptop whose
+// game crawled even at 1x): the launcher asks before the game starts, in its own window over everything (paint; a Windows message box
+// has no colours and only Yes/No, which testers found unclear): play with it anyway (in red: not recommended), play with the dedicated
+// card (in green: recommended; Graphics card goes back to Auto, which takes it), or back to the launcher. Words players know: integrated
+// graphics and dedicated card ("inside the processor" confused a tester).
+static bool chosen_card_ok() {
+    const std::vector<Card> &list = cards();
+    if (g_set.gpu <= 0 || g_set.gpu > static_cast<int>(list.size())) return true;
+    const Card &chosen = list[static_cast<size_t>(g_set.gpu - 1)];
+    if (chosen.own_mb >= 1024) return true;
+    const Card *faster = nullptr;
+    for (const Card &c : list)
+        if (c.own_mb >= 1024 && (!faster || c.own_mb > faster->own_mb)) faster = &c;
+    if (!faster) return true;
+    g_card_weak = short_card(chosen.name), g_card_strong = short_card(faster->name);
+    g_card_ask = true, g_card_pick = 1, g_open = -1, g_lang_open = false, g_hover = -1;
+    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+    return false;
+}
+static void launch() {
     if (run_game(true) < 0) {
         MessageBoxW(g_win, T(L"Could not start the game's program (recompdata\\build\\ps2run.exe).", L"Não foi possível iniciar o programa do jogo (recompdata\\build\\ps2run.exe)."),
                     L"FFX Recomp", MB_ICONERROR);
@@ -2048,6 +2132,17 @@ static void play() {
         return;
     }
     DestroyWindow(g_win);
+}
+static void play() {
+    if (!chosen_card_ok()) return;
+    launch();
+}
+static void card_answer(int k) {   // the question before Play: 0 play on the chosen card, 1 Auto (the dedicated card) and play, 2 back
+    g_card_ask = false;
+    g_hover = -1;
+    if (k == 1) { g_set.gpu = 0; save_settings(); }
+    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+    if (k == 0 || k == 1) launch();
 }
 
 static bool g_play_after = false;   // the preparation was started by Play: the game starts when it ends
@@ -2093,6 +2188,11 @@ static void choose(int k) {
 }
 
 static void on_command(int id) {
+    if (g_card_ask) {   // the question before Play: only its buttons (a click beside it = back)
+        if (id >= 3200 && id <= 3202) card_answer(id - 3200);
+        else if (id == 3299) card_answer(2);
+        return;
+    }
     if (id >= 3000 && id < 3100) {   // the language list: a language, or a click outside it
         if (id < 3000 + kLangCount) { set_lang(id - 3000); save_language(); }
         g_lang_open = false;
@@ -2199,12 +2299,12 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (h != g_hover) { g_hover = h; InvalidateRect(w, nullptr, FALSE); }
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w, 0};
         TrackMouseEvent(&t);
-        SetCursor(LoadCursorW(nullptr, h >= 0 && h != 1999 ? IDC_HAND : IDC_ARROW));
+        SetCursor(LoadCursorW(nullptr, h >= 0 && h != 1999 && h != 3299 ? IDC_HAND : IDC_ARROW));
         return 0;
     }
     case WM_MOUSELEAVE: g_hover = -1; InvalidateRect(w, nullptr, FALSE); return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, g_hover >= 0 && g_hover != 1999 ? IDC_HAND : IDC_ARROW)); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, g_hover >= 0 && g_hover != 1999 && g_hover != 3299 ? IDC_HAND : IDC_ARROW)); return TRUE; }
         break;
     case WM_LBUTTONDOWN: {
         const int h = hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
@@ -2224,6 +2324,15 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (g_mode != kSettings) return 0;
+        if (g_card_ask) {   // the question before Play: up / down / Tab choose, Enter / space take, Esc goes back
+            if (wp == VK_UP) g_card_pick = (g_card_pick + 2) % 3;
+            else if (wp == VK_DOWN || wp == VK_TAB) g_card_pick = (g_card_pick + 1) % 3;
+            else if (wp == VK_RETURN || wp == VK_SPACE) { card_answer(g_card_pick); return 0; }
+            else if (wp == VK_ESCAPE || wp == VK_BACK) { card_answer(2); return 0; }
+            g_hover = -1;
+            InvalidateRect(w, nullptr, FALSE);
+            return 0;
+        }
         if (g_lang_open) {   // the language list: up / down choose, Enter takes, Esc closes
             if (wp == VK_UP || wp == VK_DOWN) { set_lang(g_lang + (wp == VK_UP ? -1 : 1)); save_language(); }
             else if (wp == VK_RETURN || wp == VK_SPACE || wp == VK_ESCAPE || wp == VK_BACK) g_lang_open = false;
@@ -2492,6 +2601,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             set_lang(0);
             save_shot(std::wstring(shot) + L"_gpu_en.png");
             set_lang(1);
+        }
+        {   // the question before Play (a card inside the processor chosen by hand, 23/12), in every language, and the mouse on the first
+            g_card_ask = true, g_card_pick = 1, g_hover = -1;
+            g_card_weak = L"Radeon(TM) Graphics", g_card_strong = L"RTX 4090";
+            for (int l = 0; l < kLangCount; ++l) {
+                set_lang(l);
+                save_shot(std::wstring(shot) + L"_cardask_" + from_utf8(lang_code(l)) + L".png");
+            }
+            set_lang(1);
+            g_hover = 3200;
+            save_shot(std::wstring(shot) + L"_cardask_mouse_pt.png");
+            g_hover = -1, g_card_ask = false;
         }
         {   // the Picture tab with the Resolution row in focus: its cost and the advice for the card (gpu_profile.txt)
             g_tab = 1;

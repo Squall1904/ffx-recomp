@@ -888,10 +888,92 @@ fn sample_scaled(s: Setup, uin: f32, vin: f32) -> u32 {
     let v = vin * nf - 0.5;
     let n = i32(SCALE);
     var acc = vec4<f32>(0.0);
+    // At 2x the nine bilinear reads cover 4x4 texels: each is read once (16 reads instead of 36, kept packed: fewer registers), and
+    // the same sums are made in the same order (the weights 1, 2 and 4 are powers of two: with a fused multiply-add or without, the same).
+    // Only when the nine offsets land on consecutive texels, as they do unless a float rounding moves one; else the loop as before.
+    // The zoomed copies of Final Fantasy X's boss entries took 15 -> 8.2 ms on an AMD chip inside a Ryzen at 2x (23/12).
+    if (SCALE == 2u) {
+        let ux0 = u + f32(-1);
+        let ux1 = u + f32(0);
+        let ux2 = u + f32(1);
+        let vy0 = v + f32(-1);
+        let vy1 = v + f32(0);
+        let vy2 = v + f32(1);
+        let x0 = i32(floor(ux0));
+        let y0 = i32(floor(vy0));
+        if (i32(floor(ux1)) == x0 + 1 && i32(floor(ux2)) == x0 + 2 && i32(floor(vy1)) == y0 + 1 && i32(floor(vy2)) == y0 + 2) {
+            let fx0 = ux0 - f32(x0);
+            let fx1 = ux1 - f32(x0 + 1);
+            let fx2 = ux2 - f32(x0 + 2);
+            let fy0 = vy0 - f32(y0);
+            let fy1 = vy1 - f32(y0 + 1);
+            let fy2 = vy2 - f32(y0 + 2);
+            let t00 = fetch_sub(s, x0 + 0, y0 + 0);
+            let t10 = fetch_sub(s, x0 + 1, y0 + 0);
+            let t20 = fetch_sub(s, x0 + 2, y0 + 0);
+            let t30 = fetch_sub(s, x0 + 3, y0 + 0);
+            let t01 = fetch_sub(s, x0 + 0, y0 + 1);
+            let t11 = fetch_sub(s, x0 + 1, y0 + 1);
+            let t21 = fetch_sub(s, x0 + 2, y0 + 1);
+            let t31 = fetch_sub(s, x0 + 3, y0 + 1);
+            let t02 = fetch_sub(s, x0 + 0, y0 + 2);
+            let t12 = fetch_sub(s, x0 + 1, y0 + 2);
+            let t22 = fetch_sub(s, x0 + 2, y0 + 2);
+            let t32 = fetch_sub(s, x0 + 3, y0 + 2);
+            let t03 = fetch_sub(s, x0 + 0, y0 + 3);
+            let t13 = fetch_sub(s, x0 + 1, y0 + 3);
+            let t23 = fetch_sub(s, x0 + 2, y0 + 3);
+            let t33 = fetch_sub(s, x0 + 3, y0 + 3);
+            acc = acc + 1.0 * lerp4(lerp4(unpack4(t00), unpack4(t10), fx0), lerp4(unpack4(t01), unpack4(t11), fx0), fy0);
+            acc = acc + 2.0 * lerp4(lerp4(unpack4(t10), unpack4(t20), fx1), lerp4(unpack4(t11), unpack4(t21), fx1), fy0);
+            acc = acc + 1.0 * lerp4(lerp4(unpack4(t20), unpack4(t30), fx2), lerp4(unpack4(t21), unpack4(t31), fx2), fy0);
+            acc = acc + 2.0 * lerp4(lerp4(unpack4(t01), unpack4(t11), fx0), lerp4(unpack4(t02), unpack4(t12), fx0), fy1);
+            acc = acc + 4.0 * lerp4(lerp4(unpack4(t11), unpack4(t21), fx1), lerp4(unpack4(t12), unpack4(t22), fx1), fy1);
+            acc = acc + 2.0 * lerp4(lerp4(unpack4(t21), unpack4(t31), fx2), lerp4(unpack4(t22), unpack4(t32), fx2), fy1);
+            acc = acc + 1.0 * lerp4(lerp4(unpack4(t02), unpack4(t12), fx0), lerp4(unpack4(t03), unpack4(t13), fx0), fy2);
+            acc = acc + 2.0 * lerp4(lerp4(unpack4(t12), unpack4(t22), fx1), lerp4(unpack4(t13), unpack4(t23), fx1), fy2);
+            acc = acc + 1.0 * lerp4(lerp4(unpack4(t22), unpack4(t32), fx2), lerp4(unpack4(t23), unpack4(t33), fx2), fy2);
+            let o2 = vec4<u32>(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+            return o2.x | (o2.y << 8u) | (o2.z << 16u) | (o2.w << 24u);
+        }
+        for (var my = 1 - n; my < n; my = my + 1) {  // (as before 23/12: rare, and fewer registers than the loop below)
+            for (var mx = 1 - n; mx < n; mx = mx + 1) {
+                let w = f32((n - abs(mx)) * (n - abs(my)));
+                acc = acc + w * bilinear_sub(s, u + f32(mx), v + f32(my));
+            }
+        }
+        let o3 = vec4<u32>(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+        return o3.x | (o3.y << 8u) | (o3.z << 16u) | (o3.w << 24u);
+    }
+    // 3x and up: bilinear_sub at each offset, written out: the read to the right of one offset is the left read of the next, kept instead
+    // of read again. The same reads and the same sums in the same order; 3x: 60 reads a sample instead of 100, 4x: 112 instead of 196
+    // (the boss entries' zoomed copies on an RTX 4090 at 4x: 3.0 -> 2.0 ms, 23/12).
     for (var my = 1 - n; my < n; my = my + 1) {
+        let vy = v + f32(my);
+        let y0 = i32(floor(vy));
+        let fy = vy - f32(y0);
+        var kept_x = -2147483647;
+        var kept_top = vec4<f32>(0.0);
+        var kept_bottom = vec4<f32>(0.0);
         for (var mx = 1 - n; mx < n; mx = mx + 1) {
             let w = f32((n - abs(mx)) * (n - abs(my)));
-            acc = acc + w * bilinear_sub(s, u + f32(mx), v + f32(my));
+            let ux = u + f32(mx);
+            let x0 = i32(floor(ux));
+            let fx = ux - f32(x0);
+            var a_top = kept_top;
+            var a_bottom = kept_bottom;
+            if (x0 != kept_x) {
+                a_top = unpack4(fetch_sub(s, x0, y0));
+                a_bottom = unpack4(fetch_sub(s, x0, y0 + 1));
+            }
+            let b_top = unpack4(fetch_sub(s, x0 + 1, y0));
+            let b_bottom = unpack4(fetch_sub(s, x0 + 1, y0 + 1));
+            kept_x = x0 + 1;
+            kept_top = b_top;
+            kept_bottom = b_bottom;
+            let top = lerp4(a_top, b_top, fx);
+            let bottom = lerp4(a_bottom, b_bottom, fx);
+            acc = acc + w * lerp4(top, bottom, fy);
         }
     }
     let o = vec4<u32>(clamp(acc / f32(n * n * n * n) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
@@ -966,6 +1048,34 @@ fn convert(s: Setup, raw: u32) -> u32 {
             return raw;
         }
     }
+}
+
+// The byte of a 16-bit texel inside its page, as the x part and the y part that add up to the tables' number (g_off16 / g_off16s in gs.cpp:
+// blocks of 16x8 texels, 4 across and 8 down, columns of 2 rows; `sw`: PSMCT16S's block order). Checked against every place of the tables.
+fn page16_x(x: u32, sw: bool) -> u32 {
+    let column = ((x >> 3u) & 1u) | ((x & 1u) << 1u) | ((x & 2u) << 2u) | ((x & 4u) << 2u);
+    return (((x >> 4u) & 1u) << 9u) | (((x >> 5u) & 1u) << select(11u, 12u, sw)) | (column << 1u);
+}
+
+fn page16_y(y: u32, sw: bool) -> u32 {
+    let by = (y >> 3u) & 7u;
+    var b = ((by & 1u) << 8u) | ((by & 2u) << 9u) | ((by & 4u) << 10u);
+    if (sw) {
+        b = ((by & 1u) << 8u) | ((by & 4u) << 8u) | ((by & 2u) << 10u);
+    }
+    return b | (((y & 7u) >> 1u) << 6u) | ((y & 1u) << 3u);
+}
+
+// tap32 for a 16-bit texel at byte `a` of graphics memory (the snapshot when the batch draws over it)
+fn tap16(s: Setup, a: u32, k: u32) -> u32 {
+    let word = (a & 0x3FFFFFu) >> 2u;
+    var raw = 0u;
+    if (in_snapshot(word)) {
+        raw = scratch[(word - snapshot_lo) * SCALE * SCALE + k];
+    } else {
+        raw = atomicLoad(&vram[word * SCALE * SCALE + k]);
+    }
+    return convert(s, (raw >> ((a & 2u) * 8u)) & 0xFFFFu);
 }
 
 fn spread_x(x: u32) -> u32 {
@@ -1136,6 +1246,31 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
         let rb = u32(y1 - ty1 * n) * SCALE;
         return blend4(tap32(s, pxa + pya, nxa | nya, ra + ka), tap32(s, pxb + pya, nxb | nya, ra + kb), tap32(s, pxa + pyb, nxa | nyb, rb + ka),
                       tap32(s, pxb + pyb, nxb | nyb, rb + kb), u - f32(x0), v - f32(y0));
+    }
+    if (UPSCALED_FAST && s.dec == 0xFFFFFFFFu && (s.tpsm == 0x02u || s.tpsm == 0x0Au)) {
+        // 16-bit colour (the boss entries' "X" lines read a 16-bit copy of the picture), the same way: a page is 64x64 texels and the byte
+        // of a texel in it is a sum of an x part and a y part (page16_x / page16_y: the tables' numbers, build_tables in gs.cpp)
+        let n = i32(SCALE);
+        let x1 = x0 + 1;
+        let y1 = y0 + 1;
+        let tx0 = select(x0 / n, (x0 - n + 1) / n, x0 < 0);
+        let tx1 = select(x1 / n, (x1 - n + 1) / n, x1 < 0);
+        let ty0 = select(y0 / n, (y0 - n + 1) / n, y0 < 0);
+        let ty1 = select(y1 / n, (y1 - n + 1) / n, y1 < 0);
+        let xa = texel_x(s, tx0);
+        let xb = texel_x(s, tx1);
+        let ya = texel_y(s, ty0);
+        let yb = texel_y(s, ty1);
+        let sw = s.tpsm == 0x0Au;
+        let pxa = (xa >> 6u) * 8192u + s.tf.base + page16_x(xa, sw);
+        let pxb = (xb >> 6u) * 8192u + s.tf.base + page16_x(xb, sw);
+        let pya = (ya >> 6u) * s.tf.per_row * 8192u + page16_y(ya, sw);
+        let pyb = (yb >> 6u) * s.tf.per_row * 8192u + page16_y(yb, sw);
+        let ka = u32(x0 - tx0 * n);
+        let kb = u32(x1 - tx1 * n);
+        let ra = u32(y0 - ty0 * n) * SCALE;
+        let rb = u32(y1 - ty1 * n) * SCALE;
+        return blend4(tap16(s, pxa + pya, ra + ka), tap16(s, pxb + pya, ra + kb), tap16(s, pxa + pyb, rb + ka), tap16(s, pxb + pyb, rb + kb), u - f32(x0), v - f32(y0));
     }
     return blend4(tap_upscaled(s, x0, y0), tap_upscaled(s, x0 + 1, y0), tap_upscaled(s, x0, y0 + 1), tap_upscaled(s, x0 + 1, y0 + 1), u - f32(x0), v - f32(y0));
 }

@@ -25,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <map>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -84,11 +85,13 @@ constexpr std::uint32_t kDecodedOverrideWords = 28u << 20;  // the least overrid
 std::uint32_t g_override_words = kDecodedOverrideWords;
 std::uint64_t g_max_binding_bytes = 0;  // the device's maxStorageBufferBindingSize
 constexpr std::uint32_t kDecodePrims = 64;
+constexpr double kWideTaps = 1 << 20;  // texture reads (pixels of the boxes x taps x samples) from which a small batch decodes too (plan_decodes)
 
 
 Mode g_mode = Mode::off;
 bool g_live = false;  // PS2_GPU_HW=1 (experimental, off by default; see the top of hwdraw.cpp): the plain shapes go through the card path
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
+std::uint64_t g_trimmed_shapes = 0;  // shapes whose setup went without its mipmap words (mip_unused): they read level 0 with MMAG's filter anyway
 std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_shapes = 0;  // the mipmaps line of stats(): setups and shapes that read levels above 0 / only pick the filter per pixel
 
 WGPUInstance g_instance = nullptr;
@@ -692,6 +695,7 @@ struct Batch {
     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
+    bool setup_no_mip = false;       // that last setup went without the cache's mipmap words (mip_unused)
     std::uint64_t key = ~0ull;
     int minx = 1 << 30, miny = 1 << 30, maxx = -1, maxy = -1;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0;
@@ -1662,6 +1666,7 @@ struct TexIndexEntry : HoldsPng {
     std::vector<TexCandidateFile> files;
     std::string active_path;
     std::uint32_t cached_dec = 0xFFFFFFFFu;
+    std::uint64_t used = 0;              // the submit (g_submits) a shape was last set up with it
     std::uint64_t disk_mtime_sec = 0, disk_size = 0;
     bool tracked = false;
     bool modified = false;
@@ -1679,6 +1684,7 @@ struct PcsxNameHash {
 struct PcsxEntry : HoldsPng {
     std::string path;
     std::uint32_t cached_dec = 0xFFFFFFFFu;
+    std::uint64_t used = 0;      // the submit (g_submits) a shape was last set up with it
     std::uint32_t made_for = 0;  // the region's corner (x | y << 16) the picture in png was fitted to
     bool said = false, failed = false;
 };
@@ -1750,6 +1756,81 @@ std::vector<std::uint64_t> g_tracked_tex_keys;
 std::uint64_t g_dbp_tex_key[16384] = {};
 std::vector<std::uint8_t> g_state_vram_1x;
 std::uint32_t g_override_used = 0;
+// ---- The HD space (g_override_words words after the kept textures and this submit's pictures in g_decoded) ----
+// Pictures go in one after another from where the last one ended (g_override_used) and, at the end of the space, from its start again;
+// the pictures they land on are let go (their next use puts them in again, from the decoded picture kept in memory), except one that the
+// pending submit draws with: its words must stay until that submit has run (wgpuQueueWriteBuffer runs before it), so the new picture
+// goes after it. Until 23/12 the whole space was emptied when it was full and the next pictures were written from its start at once,
+// over pictures that shapes set up earlier in the same submit still had to read: Final Fantasy X's flash after a battle in Zanarkand (the
+// PCSX2 HD pack at 4x fills the 960 MB in a few minutes of fighting; the player saw it twice at the same spot), and every HD texture on
+// screen was uploaded again in the next picture (drops of 50-120 ms). PS2_TEX_RING=0: the old way; PS2_TEX_SPACE_MB=<n>: a smaller space.
+void note_override_flush(std::uint32_t words);
+struct OverrideSlot {
+    std::uint32_t words;
+    std::uint32_t *cached;      // the entry's cached_dec
+    const std::uint64_t *used;  // the entry's last submit
+    int owner;                  // 0 this runtime's packs, 1 a PCSX2 pack, 2 the button icons (g_overlay_index)
+};
+std::map<std::uint32_t, OverrideSlot> g_override_slots;  // by their place in the HD space
+std::uint64_t g_override_let_go = 0, g_override_rounds = 0, g_override_refused = 0;
+bool override_slot_live(std::uint32_t at, const OverrideSlot &s) {
+    return *s.cached != 0xFFFFFFFFu && (*s.cached & 0x0FFFFFFFu) == kCachedWords + kDecodedWords + at;
+}
+void override_forget_owner(int owner) {  // before the entries of that kind go (their places are free from then on)
+    for (auto it = g_override_slots.begin(); it != g_override_slots.end();) it = it->second.owner == owner ? g_override_slots.erase(it) : std::next(it);
+}
+// a place for `words` words (the offset in g_decoded); 0xFFFFFFFF when the space has none that the pending submit does not draw with (the
+// game's own texture this time; tried again at the next use)
+std::uint32_t override_place(std::uint32_t words, std::uint32_t *cached, const std::uint64_t *used, int owner) {
+    if (words > g_override_words) return 0xFFFFFFFFu;
+    static const bool ring = os::env("PS2_TEX_RING") != "0";
+    if (!ring) {
+        if (g_override_used + words > g_override_words) {
+            note_override_flush(words);
+            g_override_used = 0;
+            for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu;
+            for (auto &kv : g_pcsx_index) kv.second.cached_dec = 0xFFFFFFFFu;
+            for (auto &kv : g_overlay_index) kv.second.cached_dec = 0xFFFFFFFFu;
+        }
+        const std::uint32_t at = g_override_used;
+        g_override_used += words;
+        return kCachedWords + kDecodedWords + at;
+    }
+    std::uint32_t head = g_override_used;
+    for (int tries = 0; tries < 256; ++tries) {
+        if (head + words > g_override_words) {  // the end of the space: from its start again
+            if (head == g_override_used) {
+                ++g_override_rounds;
+                if (os::env("PS2_TEX_LOG") == "2" && g_override_rounds <= 200)
+                    std::fprintf(stderr, "[gpu] HD space round %llu: from its start again (%llu pictures let go so far)\n", static_cast<unsigned long long>(g_override_rounds),
+                                 static_cast<unsigned long long>(g_override_let_go));
+            }
+            head = 0;
+        }
+        auto first = g_override_slots.upper_bound(head);
+        if (first != g_override_slots.begin()) {
+            const auto before = std::prev(first);
+            if (before->first + before->second.words > head) first = before;
+        }
+        bool busy = false;
+        std::uint32_t after = head;
+        for (auto it = first; it != g_override_slots.end() && it->first < head + words; ++it)
+            if (override_slot_live(it->first, it->second) && *it->second.used == g_submits) busy = true, after = it->first + it->second.words;
+        if (busy) {  // the pending submit draws with a picture there: past it
+            head = after;
+            continue;
+        }
+        while (first != g_override_slots.end() && first->first < head + words) {
+            if (override_slot_live(first->first, first->second)) *first->second.cached = 0xFFFFFFFFu, ++g_override_let_go;
+            first = g_override_slots.erase(first);
+        }
+        g_override_slots.emplace(head, OverrideSlot{words, cached, used, owner});
+        g_override_used = head + words;
+        return kCachedWords + kDecodedWords + head;
+    }
+    ++g_override_refused;
+    return 0xFFFFFFFFu;
+}
 bool g_tex_overrides_enabled = false;
 bool g_tex_override_all = false;
 bool g_tex_hot_reload = false;
@@ -2429,6 +2510,7 @@ void init_tex_overrides() {
     std::memset(g_tex_size_in_index, 0, sizeof g_tex_size_in_index);
     g_tracked_tex_keys.clear();
     g_override_used = 0;
+    g_override_slots.clear();
     g_tex_overrides_enabled = false;
     g_pcsx_mode = false;
     g_pcsx_index.clear();
@@ -3078,6 +3160,11 @@ void queue_png(PngJob job) {
 #ifdef __EMSCRIPTEN__
     decode_one(job);
 #else
+    static const bool now = os::env("PS2_TEX_DECODE_NOW") == "1";  // (tests: decoded on the spot, so every run shows the same pictures)
+    if (now) {
+        decode_one(job);
+        return;
+    }
     {
         std::lock_guard<std::mutex> hold(g_png_lock);
         g_png_jobs.push_back(std::move(job));
@@ -3130,18 +3217,23 @@ void forget_png(HoldsPng &e) {
 }
 
 // a decoded picture stays in memory (to go back into the override space without decoding it again) while all of them fit in kKeptPngBytes;
-// past that, every kept one is let go (they are decoded again when needed)
+// past that, the ones kept longest are let go until this one fits (decoded again when needed; until 23/12 all of them at once, which
+// sent every HD texture back to the decoding threads once the HD space came round)
 void keep_png(HoldsPng &e) {
     if (std::find(g_kept_pngs.begin(), g_kept_pngs.end(), &e) != g_kept_pngs.end()) return;
     const std::uint64_t bytes = e.png->words.size() * 4ull;
-    if (g_kept_png_bytes + bytes > kKeptPngBytes) {
-        static unsigned clears = 0;
-        if (os::env("PS2_TEX_LOG") == "2" && ++clears <= 200)
-            std::fprintf(stderr, "[gpu] kept HD pictures past %llu MB: all %zu let go (#%u)\n", static_cast<unsigned long long>(kKeptPngBytes >> 20), g_kept_pngs.size(), clears);
-        for (HoldsPng *k : g_kept_pngs)
-            if (k != &e) k->png.reset();
-        g_kept_pngs.clear();
-        g_kept_png_bytes = 0;
+    std::size_t drop = 0;
+    while (drop < g_kept_pngs.size() && g_kept_png_bytes + bytes > kKeptPngBytes) {
+        HoldsPng *k = g_kept_pngs[drop++];
+        const std::uint64_t kb = k->png ? k->png->words.size() * 4ull : 0;
+        g_kept_png_bytes = g_kept_png_bytes > kb ? g_kept_png_bytes - kb : 0;
+        k->png.reset();
+    }
+    if (drop) {
+        static unsigned lets = 0;
+        if (os::env("PS2_TEX_LOG") == "2" && ++lets <= 200)
+            std::fprintf(stderr, "[gpu] kept HD pictures past %llu MB: the %zu kept longest let go (#%u)\n", static_cast<unsigned long long>(kKeptPngBytes >> 20), drop, lets);
+        g_kept_pngs.erase(g_kept_pngs.begin(), g_kept_pngs.begin() + static_cast<std::ptrdiff_t>(drop));
     }
     g_kept_pngs.push_back(&e);
     g_kept_png_bytes += bytes;
@@ -3485,6 +3577,7 @@ void load_button_overlays() {
     g_overlays.clear();
     g_any_overlays.clear();
     g_any_match.clear();
+    override_forget_owner(2);
     g_overlay_index.clear();
     if (g_tex_overrides_enabled && !g_pcsx_mode) return;  // this runtime's own packs (textures_index.tsv) have no place for them
     std::string dir = os::env("PS2_BUTTON_ICONS");
@@ -3592,7 +3685,10 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
         check_tex_entry_stat(e);
     }
     if (!e.modified || base_w != e.orig_w || base_h != e.orig_h) return 0xFFFFFFFFu;
-    if (!e.dirty && e.cached_dec != 0xFFFFFFFFu) return e.cached_dec;
+    if (!e.dirty && e.cached_dec != 0xFFFFFFFFu) {
+        e.used = g_submits;
+        return e.cached_dec;
+    }
     if (e.png && e.png->state.load(std::memory_order_acquire) != 0 &&
         (e.png->path != e.active_path || e.png->size != e.disk_size || e.png->mtime_sec != e.disk_mtime_sec))
         forget_png(e);  // the file changed: decode it again
@@ -3620,16 +3716,8 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
     }
 
     const auto word_count = static_cast<std::uint32_t>(words.size());
-    if (g_override_used + word_count > g_override_words) {
-        note_override_flush(word_count);
-        g_override_used = 0;
-        for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        for (auto &kv : g_pcsx_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        for (auto &kv : g_overlay_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        if (word_count > g_override_words) return 0xFFFFFFFFu;
-    }
-    const std::uint32_t dec_offset = kCachedWords + kDecodedWords + g_override_used;
-    g_override_used += word_count;
+    const std::uint32_t dec_offset = override_place(word_count, &e.cached_dec, &e.used, 0);
+    if (dec_offset == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(dec_offset) * 4, words.data(), static_cast<std::uint64_t>(word_count) * 4);
     e.cached_dec = dec_offset | (hd_shift << 28);
     e.dirty = false;
@@ -3638,6 +3726,7 @@ std::uint32_t resolve_tex_override(const std::uint32_t *w, std::uint32_t base_w,
         std::fprintf(stderr, "[gpu] loaded live %ux .png texture override: %s (%ux%u)\n", 1u << hd_shift, e.active_path.c_str(), png_w, png_h);
     }
     keep_png(e);
+    e.used = g_submits;
     return e.cached_dec;
 }
 
@@ -3964,6 +4053,7 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
         const std::uint32_t layout = ps2::button_icons();
         if (layout != g_overlay_layout) {  // another layout: the pictures made with the icons go
             for (auto &kv : g_overlay_index) forget_png(kv.second);
+            override_forget_owner(2);
             g_overlay_index.clear();
             g_overlay_layout = layout;
         }
@@ -4051,7 +4141,10 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
     dump_pcsx_texture(w, name, base_w, base_h, "-hit");
     if (e.failed) return 0xFFFFFFFFu;
     const std::uint32_t made_for = x0 | (y0 << 16);
-    if (e.cached_dec != 0xFFFFFFFFu && e.made_for == made_for) return e.cached_dec;
+    if (e.cached_dec != 0xFFFFFFFFu && e.made_for == made_for) {
+        e.used = g_submits;
+        return e.cached_dec;
+    }
     if (e.png && e.made_for != made_for) {
         forget_png(e);
         e.cached_dec = 0xFFFFFFFFu;
@@ -4082,16 +4175,8 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
     std::uint32_t hd_shift = 0;
     while (hd_shift < 3 && (base_w << hd_shift) < png_w) ++hd_shift;
     const auto word_count = static_cast<std::uint32_t>(e.png->words.size());
-    if (g_override_used + word_count > g_override_words) {
-        note_override_flush(word_count);
-        g_override_used = 0;
-        for (auto &kv : g_tex_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        for (auto &kv : g_pcsx_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        for (auto &kv : g_overlay_index) kv.second.cached_dec = 0xFFFFFFFFu;
-        if (word_count > g_override_words) return 0xFFFFFFFFu;
-    }
-    const std::uint32_t dec_offset = kCachedWords + kDecodedWords + g_override_used;
-    g_override_used += word_count;
+    const std::uint32_t dec_offset = override_place(word_count, &e.cached_dec, &e.used, overlay ? 2 : 1);
+    if (dec_offset == 0xFFFFFFFFu) return 0xFFFFFFFFu;
     wgpuQueueWriteBuffer(g_queue, g_decoded, static_cast<std::uint64_t>(dec_offset) * 4, e.png->words.data(), static_cast<std::uint64_t>(word_count) * 4);
     e.cached_dec = dec_offset | (hd_shift << 28);
     if (!e.said) {
@@ -4103,6 +4188,7 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
                          (has_x || has_y) ? " (region)" : "", 1u << hd_shift, w[12], x0, x1, y0, y1, e.png->w, e.png->h);
     }
     keep_png(e);
+    e.used = g_submits;
     return e.cached_dec;
 }
 
@@ -4313,13 +4399,26 @@ void plan_decodes(std::uint32_t prims) {
         }
     }
     if (!g_decode) return;
-    const bool big = prims > kDecodePrims, cache = g_dec_on && !hw::enabled();
-    if (!big && !(cache && g_dec_small)) return;  // a small batch decodes nothing, but may read what is kept
+    const bool many = prims > kDecodePrims, cache = g_dec_on && !hw::enabled();
+    // A batch of a few shapes that read a texture many times over decodes it as a big batch does (kWideTaps): Final Fantasy X's field
+    // backgrounds are layers of two triangles of 512 x 448 with a 512 x 512 palette texture, read in place 3.7 ms a layer on an AMD chip
+    // inside a Ryzen at 2x (three layers a picture in places, 23/12); decoded once and kept, they read one word a tap.
+    const auto wide = [&](std::uint32_t i) {
+        if (many) return true;
+        const std::uint32_t *w = b.setups.data() + i * kSetupWords;
+        if (!(w[0] & 2u)) return false;
+        ensure_setup_taps();
+        return g_setup_taps[i] * ((w[0] & 16384u) ? 4.0 : 1.0) * g_scale * g_scale >= kWideTaps;
+    };
+    bool any_wide = many;
+    for (std::uint32_t i = 0; i < setups && !any_wide; ++i) any_wide = wide(i);
+    if (!any_wide && !(cache && g_dec_small)) return;  // a small batch decodes nothing, but may read what is kept
     ++g_dec_batch;
     static const int kKey[] = {12, 13, 14, 15, 16, 17, 20, 22};
     for (std::uint32_t i = 0; i < setups; ++i) {
         std::uint32_t *w = b.setups.data() + i * kSetupWords;
         if (!(w[0] & 2u) || w[24] != 0xFFFFFFFFu) continue;
+        const bool big = wide(i);
         const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
         const std::uint32_t mu = (w[7] >> 24) & 3u, mv = (w[7] >> 26) & 3u;
         const auto inside = [](std::uint32_t mode, std::uint32_t region, std::uint32_t size) { return mode < 2 || ((region & 0x3FFu) < (1u << size) && (region >> 16) < (1u << size)); };
@@ -4777,8 +4876,9 @@ bool upload_in_squares(const std::uint32_t *q) {
 // PS2_UPLOAD_STAT=1 (tests): every 300 frames, how the uploads were grouped into commands and why a group ended (2026-12-20: the
 // profile of FFX at 2x showed ~100 upload commands a frame of 256 pixels each, a third to a half of the GPU's time on an RTX 4090)
 struct UploadStat {
-    std::uint64_t uploads = 0, commands = 0, by_format = 0, by_box = 0, by_clut = 0, at_end = 0, calls = 0, alone = 0, by_draw = 0, frame = 0;
+    std::uint64_t uploads = 0, commands = 0, by_format = 0, by_box = 0, by_clut = 0, at_end = 0, calls = 0, alone = 0, by_draw = 0, frame = 0, skipped = 0;
 } g_upload_stat;
+std::uint64_t g_uploads_skipped = 0;  // uploads left out since the start: their bytes were in place already (queue_upload)
 void upload_stat_tick() {
     static const bool on = os::env("PS2_UPLOAD_STAT") == "1";
     if (!on) return;
@@ -4786,10 +4886,12 @@ void upload_stat_tick() {
     if (!u.frame) u.frame = frame_count();
     if (frame_count() < u.frame + 300) return;
     std::fprintf(stderr, "[upload-stat] %llu frames: %llu uploads in %llu commands; a group ended at another format in the same pages %llu, at an "
-                 "overlapping box %llu, at a palette load %llu, at the end of the list %llu; lists %llu (%llu with one upload); uploads that had to wait for the draws before them %llu\n",
+                 "overlapping box %llu, at a palette load %llu, at the end of the list %llu; lists %llu (%llu with one upload); uploads that had to wait for the draws before them %llu; "
+                 "left out (their bytes in place already) %llu\n",
                  static_cast<unsigned long long>(frame_count() - u.frame), static_cast<unsigned long long>(u.uploads), static_cast<unsigned long long>(u.commands),
                  static_cast<unsigned long long>(u.by_format), static_cast<unsigned long long>(u.by_box), static_cast<unsigned long long>(u.by_clut),
-                 static_cast<unsigned long long>(u.at_end), static_cast<unsigned long long>(u.calls), static_cast<unsigned long long>(u.alone), static_cast<unsigned long long>(u.by_draw));
+                 static_cast<unsigned long long>(u.at_end), static_cast<unsigned long long>(u.calls), static_cast<unsigned long long>(u.alone), static_cast<unsigned long long>(u.by_draw),
+                 static_cast<unsigned long long>(u.skipped));
     u = UploadStat{};
     u.frame = frame_count();
 }
@@ -4947,6 +5049,17 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const Range pal_range_of_upload = op.range;
     queue_pre(op);
     const bool upload_changed = g_dec_on ? id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id()) : true;  // after queue_pre, as hwcache below
+    // An upload whose every block holds these bytes already changes nothing in graphics memory (id_upload, the decode cache's identities: each
+    // block written whole, last by an upload of the same bytes to the same place, and no draw, copy, loaded state or other upload there since;
+    // queue_pre has flushed the open batch if it touches these pages, so its draws are counted): its command is left out (23/12). Everything else
+    // (the cut of the batch, the identities, the texture packs' keys) stays as it was. Not with the card path, which follows the uploads itself.
+    // PS2_UPLOAD_SKIP=0 sends every upload (an A/B aid).
+    static const bool upload_skip = os::env("PS2_UPLOAD_SKIP") != "0";
+    if (!upload_changed && upload_skip && g_dec_on && !g_live && !hwcache::g_on && !g_pre.empty() && !g_pre.back().clut) {
+        g_pre.pop_back();
+        ++g_upload_stat.skipped;
+        ++g_uploads_skipped;
+    }
     if (g_tex_overrides_enabled || g_tex_dump_enabled) {
         if (op.range.lo < op.range.hi) {
             const std::uint32_t b0 = static_cast<std::uint32_t>(op.range.lo >> 8) & 0x3FFFu;
@@ -6715,6 +6828,37 @@ std::uint32_t make_mip(const State &st, std::uint64_t attr, std::uint32_t *m) {
     return mip_top_of(m);
 }
 
+// Whether a shape of a setup with mipmap words draws exactly as it would with none (23/12): every pixel of it picks level 0 with MMAG's
+// filter (gs.wgsl mip_pick: LOD <= 0), and nothing else in the draw program looks at the words (mip_levels is false: no levels, or LCM = 1
+// with K <= 0). Its setup then goes without them (level 0 and MMAG's filter, as make_mip leaves a setup whose filters are the same), and a
+// batch with no other setup that has them runs the program without the mipmap code: Final Fantasy X's boss "X" (~1 900 lines that only
+// pick the filter) 35.0 -> 30.3 ms a picture on the AMD chip inside a Ryzen at 2x, with the same memory after the frame. LOD is K with
+// LCM = 1 (worked out the same way as the shader: exact), else log2(1 / |q|) << L + K, with q = 1 for UV coordinates and else the
+// vertices' Q blended between them: held at -1/32 or less for the smallest |Q| of the vertices (all of one sign), well clear of the
+// rounding of log2 and of the blend. PS2_MIP_TRIM=0 keeps the words on every shape (an A/B aid).
+bool mip_unused(const std::uint32_t *mip, const Vertex *v, int count, bool fst) {
+    static const bool off = std::getenv("PS2_MIP_TRIM") && std::getenv("PS2_MIP_TRIM")[0] == '0';
+    const std::uint32_t m = mip[0];
+    if (!m || off) return false;
+    const double k = static_cast<double>(static_cast<std::int32_t>(((m >> 16) & 0xFFFu) << 20) >> 20) / 16.0;
+    if (m & 1u) return k <= 0.0;
+    const std::uint32_t mxl = (m >> 1) & 7u, mmin = (m >> 5) & 7u;
+    if (mxl != 0 && mmin >= 2) return false;  // levels: mip_levels is true, and the program draws such shapes other ways too (cells, point reads)
+    double qmin = 1.0;
+    if (!fst) {
+        if (count < 1) return false;
+        const bool positive = v[0].q > 0.0f;
+        qmin = 1e300;
+        for (int i = 0; i < count; ++i) {
+            const float q = v[i].q;
+            if (!std::isfinite(q) || q == 0.0f || (q > 0.0f) != positive) return false;
+            qmin = std::min(qmin, std::fabs(static_cast<double>(q)));
+        }
+    }
+    const double l = static_cast<double>(1u << ((m >> 8) & 3u));
+    return std::log2(1.0 / qmin) * l + k <= -1.0 / 32.0;
+}
+
 // The bytes the mip levels 1 to `top` of a setup span (the base texture is cache.tex, the region of setup words 12 to 14).
 Range mip_range(const std::uint32_t *setup, const std::uint32_t *mip, std::uint32_t top) {
     Range r;
@@ -7046,6 +7190,7 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     const std::string wanted = ps2::os::env("PS2_GPU_NAME");
     const bool pick = !wanted.empty() && squash_name(wanted) != "auto";
     std::string dedicated;
+    WGPUAdapter dedicated_card = nullptr;  // the first dedicated card, for Automatic below (a reference held until then)
 #ifndef __EMSCRIPTEN__
     {
         std::vector<WGPUAdapter> cards(wgpuInstanceEnumerateAdapters(g_instance, nullptr, nullptr));
@@ -7057,7 +7202,11 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
                 const char *kind = ci.adapterType == WGPUAdapterType_DiscreteGPU ? "dedicated" : ci.adapterType == WGPUAdapterType_IntegratedGPU ? "inside the processor"
                                    : ci.adapterType == WGPUAdapterType_CPU ? "software" : "unknown kind";
                 std::fprintf(stderr, "[gpu] %s card: %s (%s)\n", name, cname.c_str(), kind);
-                if (ci.adapterType == WGPUAdapterType_DiscreteGPU && dedicated.empty()) dedicated = cname;
+                if (ci.adapterType == WGPUAdapterType_DiscreteGPU && dedicated.empty()) {
+                    dedicated = cname;
+                    wgpuAdapterAddRef(card);
+                    dedicated_card = card;
+                }
                 if (pick && !adapter && ci.adapterType != WGPUAdapterType_CPU && same_card(cname, wanted)) {
                     wgpuAdapterAddRef(card);
                     adapter = card;
@@ -7086,8 +7235,31 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     while (!adapter_done) pump();
     if (!adapter) {
         std::fprintf(stderr, "[gpu] no adapter for %s\n", name);
+        if (dedicated_card) wgpuAdapterRelease(dedicated_card);
         return give_up();
     }
+#ifdef _WIN32
+    // Automatic on a PC with a dedicated card: the game takes that card even when it was given the graphics inside the processor (23/12:
+    // a laptop's Windows Graphics setting or NVIDIA panel sends a game there; a GTX 1050 laptop crawled at 1x). A card chosen by name is
+    // kept, as are the tests' PS2_GPU_LOW_POWER (PS2_GPU_IDLE_TEST=1 tries this with it); PS2_GPU_KEEP_GIVEN=1 keeps the card given (and
+    // the note at the start, below). Only on Windows: a Linux laptop draws on its other card only through PRIME's own settings.
+    if (dedicated_card && !pick && (!std::getenv("PS2_GPU_LOW_POWER") || std::getenv("PS2_GPU_IDLE_TEST")) && !std::getenv("PS2_GPU_KEEP_GIVEN")) {
+        WGPUAdapterInfo gi = WGPU_ADAPTER_INFO_INIT;
+        bool integrated = false;
+        if (wgpuAdapterGetInfo(adapter, &gi) == WGPUStatus_Success) {
+            integrated = gi.adapterType == WGPUAdapterType_IntegratedGPU;
+            wgpuAdapterInfoFreeMembers(gi);
+        }
+        if (integrated) {
+            std::fprintf(stderr, "[gpu] Automatic: the game was given the graphics inside the processor; it takes %s instead (PS2_GPU_KEEP_GIVEN=1 keeps the one given)\n",
+                         dedicated.c_str());
+            wgpuAdapterRelease(adapter);
+            adapter = dedicated_card;
+            dedicated_card = nullptr;
+        }
+    }
+#endif
+    if (dedicated_card) wgpuAdapterRelease(dedicated_card);
     bool selected_dx12 = false;
     g_vendor_id = g_device_id = 0;
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT;
@@ -7302,6 +7474,8 @@ bool init(Mode m) {
         std::uint64_t room = g_max_binding_bytes / 4 > fixed ? g_max_binding_bytes / 4 - fixed : 0;
         room = std::min<std::uint64_t>(room, 240ull << 20);  // the offsets stay under 2^28 words
         g_override_words = static_cast<std::uint32_t>(std::max<std::uint64_t>(room, kDecodedOverrideWords));
+        if (const int mb = std::atoi(os::env("PS2_TEX_SPACE_MB").c_str()); mb > 0)  // (tests: the space comes round sooner)
+            g_override_words = std::min<std::uint32_t>(g_override_words, static_cast<std::uint32_t>(mb) << 18);
     } else if (g_tex_overrides_enabled) {
         g_override_words = kDecodedOverrideWords;
     }
@@ -7890,26 +8064,32 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
+    // (a shape all of whose pixels read level 0 with MMAG's filter goes without the setup's mipmap words: mip_unused)
+    static const std::uint32_t kNoMip[kMipWords] = {};
+    const bool no_mip = cache.mip[0] && mip_unused(cache.mip, v, count, fst);
+    const std::uint32_t *const mip = no_mip ? kNoMip : cache.mip;
     std::uint32_t setup_index;
-    if (setups && b.setup_serial == cache.serial) {
+    if (setups && b.setup_serial == cache.serial && b.setup_no_mip == no_mip) {
         // the setup words did not change since the shape that wrote the last entry (the cache is only rebuilt in the block at the top)
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
         if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0 &&
-            std::memcmp(b.mips.data() + (setups - 1) * kMipWords, cache.mip, kMipWords * 4) == 0) {
+            std::memcmp(b.mips.data() + (setups - 1) * kMipWords, mip, kMipWords * 4) == 0) {
             setup_index = static_cast<std::uint32_t>(setups - 1);
         } else {
             setup_index = static_cast<std::uint32_t>(setups);
             b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
-            b.mips.insert(b.mips.end(), cache.mip, cache.mip + kMipWords);
-            if (cache.mip[0]) {
+            b.mips.insert(b.mips.end(), mip, mip + kMipWords);
+            if (mip[0]) {
                 b.any_mip = true;
                 ++(cache.mip_top ? g_mip_setups : g_filter_setups);
             }
         }
         b.setup_serial = cache.serial;
+        b.setup_no_mip = no_mip;
     }
-    if (cache.mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
+    if (mip[0]) ++(cache.mip_top ? g_mip_shapes : g_filter_shapes);
+    if (no_mip) ++g_trimmed_shapes;
     if (flags & 2u) {
         if (g_batch_reads.empty() || g_batch_reads.back().lo != tex.lo || g_batch_reads.back().hi != tex.hi) {
             bool known = false;
@@ -8626,9 +8806,13 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
-    std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
+    if (g_uploads_skipped) std::fprintf(stderr, "[gpu] uploads left out (their bytes were in place already): %llu\n", static_cast<unsigned long long>(g_uploads_skipped));
+    if (g_override_rounds || g_override_refused)
+        std::fprintf(stderr, "[gpu] HD space: came round %llu times, %llu pictures let go there, %llu times no room the pending picture did not use\n",
+                     static_cast<unsigned long long>(g_override_rounds), static_cast<unsigned long long>(g_override_let_go), static_cast<unsigned long long>(g_override_refused));
+    std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel; %llu shapes without them (level 0 and MMAG's filter at every pixel)\n",
                  static_cast<unsigned long long>(g_mip_setups), static_cast<unsigned long long>(g_mip_shapes), static_cast<unsigned long long>(g_filter_setups),
-                 static_cast<unsigned long long>(g_filter_shapes));
+                 static_cast<unsigned long long>(g_filter_shapes), static_cast<unsigned long long>(g_trimmed_shapes));
 }
 
 bool g_surface_opaque = false;  // the surface offers WGPUCompositeAlphaMode_Opaque (configure_surface)
