@@ -1,7 +1,8 @@
 # FFX Recomp
 
-A native PC version of **Final Fantasy X** (PS2, European release SCES-50490, with the International content: Dark Aeons,
-Penance, Expert Sphere Grid). The game's code is translated to native x86-64 code and its graphics are drawn by your GPU,
+A native PC version of **Final Fantasy X** (PS2, European release, with the International content: Dark Aeons, Penance,
+Expert Sphere Grid), **in any of its five languages: English, French, German, Italian or Spanish**. The game's code is
+translated to native x86-64 code and its graphics are drawn by your GPU,
 aiming at a 1:1 experience of the original PS2 game, with fixes and options on top.
 
 **No game files are included.** You need your own disc image of the European release. The game is built for your PC from
@@ -10,7 +11,8 @@ your disc the first time you set it up.
 ## How to play
 
 **What you need**
-- Your own `.iso` of *Final Fantasy X* (Europe, Australia), serial **SCES-50490**. Other versions (USA SLUS-20312, Japan) do not work.
+- Your own `.iso` of the European *Final Fantasy X*, in any of its five languages: English **SCES-50490**, French **SCES-50491**,
+  German **SCES-50492**, Italian **SCES-50493** or Spanish **SCES-50494**. Other versions (USA SLUS-20312, Japan) do not work.
 - Windows 10 or 11, 64-bit, a processor with AVX2 (about 2015 or later), a graphics card with Vulkan or Direct3D 12,
   and about 3 GB of free space for the build.
 - **Linux / Steam Deck:** works through Proton (tested with RecompLauncher on Linux). The first setup and the first Play take
@@ -35,6 +37,9 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 
 ## Highlights
 
+- **Five languages:** play with the English, French, German, Italian or Spanish disc, with the game's dialogue, subtitles
+  and menus in your disc's language. The launcher sees which disc it is and builds the game for it. Each language keeps its own
+  saves, as on the PS2.
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, sharp text and menus.
 - Picture shapes: the original 4:3, or stretched to fill the screen (F3).
 - 50 Hz (original PAL speed) or 60 Hz.
@@ -43,7 +48,7 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - PCSX2 HD texture packs work as they are (see below).
 - Xbox or PlayStation button icons (automatic by controller).
 - Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), restart the game from the quick menu.
-- Launcher and quick menu in English, Portuguese, French, Spanish, German and Italian (the game's dialogue stays in English).
+- Launcher and quick menu in English, Portuguese, French, Spanish, German and Italian.
 - Presets (Light 2x, Balanced 3x, Quality 4x) with a recommendation for your graphics card; Texture detail; Show FPS / Show VRAM.
 - Game speed (fast forward) 2x to 4x from the quick menu, or F6 / L3 on a controller to go round 1x, 2x, 4x.
 - Quick load in the quick menu: choose any of your quick saves, with a picture of each.

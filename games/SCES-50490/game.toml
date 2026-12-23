@@ -13,3 +13,10 @@ launcher_define = "FFX_PAL"
 # SHA-1 do ISO aceite, confirmado no Redump (redump.org/disc/192: Final Fantasy X, Europe, SCES-50490, 4 598 169 600 bytes, CRC32 6d78a9ff;
 # um só dump para Original, Platinum, Promo e Bundled with PS2), 2026-12-14
 iso_sha1  = ["fdb6ca34f8402569234b1679896280b85a535bce"]
+# O build de desenvolvimento (build.sh) só aceita o disco inglês: os pontos de entrada (recomp/entries.txt) são os do SCES_504.90.
+# O jogador pode usar qualquer um dos 5 discos europeus (1.0.11): o launcher lê o programa do disco escolhido e usa sdk/game
+# (inglês, francês, italiano: o mesmo código) ou sdk/game/de-es (alemão, espanhol: recomp/de-es.shift). Os outros 4 (os CRC32 batem com as listas do Redump):
+#   France  SCES-50491  4 598 792 192 bytes  CRC32 5a0b02bc  SHA-1 8ece95076c66d6d14de1acd7c2867264ce52838b
+#   Germany SCES-50492  4 600 725 504 bytes  CRC32 0391ee03  SHA-1 e66b72b777e6e816d594f11bc8457bc493979f4a
+#   Italy   SCES-50493  4 598 693 888 bytes  CRC32 c2c61f23  SHA-1 b3d50dbf014af7036426b725465111abb20f4cc0
+#   Spain   SCES-50494  4 600 692 736 bytes  CRC32 f0077f3d  SHA-1 6f69e3a99204fbcf236829e9ceafade33e5bf6e4

@@ -1,8 +1,9 @@
 FFX Recomp
 ==========
 
-A native PC version of Final Fantasy X (PS2, Europe: SCES-50490, with the International content: Dark Aeons,
-Penance, Expert Sphere Grid) made with ps2-native-recomp: the game's code is translated to
+A native PC version of Final Fantasy X (PS2, Europe, with the International content: Dark Aeons, Penance,
+Expert Sphere Grid; in English, French, German, Italian or Spanish, the language of your disc) made with
+ps2-native-recomp: the game's code is translated to
 native x86-64 code and its graphics are drawn by the GPU, with the fixes and additions listed below.
 
 My idea was to make a 1:1 FFX Recomp as close as possible to the original PS2 version.
@@ -10,8 +11,10 @@ My idea was to make a 1:1 FFX Recomp as close as possible to the original PS2 ve
 This download contains no part of the game. The game's code is translated and compiled on your PC, from your own disc,
 the first time you play (and again after an update).
 
-You must have your own European .iso version SCES 50490 (Final Fantasy X, Europe/Australia).
-Put it in games\ffx (any file name: the launcher finds the .iso that is Final Fantasy X Europe, SCES-50490),
+You must have your own European .iso of Final Fantasy X, in any of its five languages: English SCES-50490,
+French SCES-50491, German SCES-50492, Italian SCES-50493 or Spanish SCES-50494. The game's dialogue, subtitles and
+menus are those of your disc.
+Put it in games\ffx (any file name: the launcher finds the .iso that is a European Final Fantasy X),
 or keep it anywhere else and choose it in the launcher ("Disc image (.iso)").
 Other versions (for example the USA SLUS-20312) do not work with this build.
 
@@ -166,6 +169,15 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.11
+- All five European discs work: English (SCES-50490), French (SCES-50491), German (SCES-50492), Italian (SCES-50493)
+  and Spanish (SCES-50494). The game is in your disc's language; the launcher sees which disc it is and builds the game for it.
+  Each language keeps its own saves, as on the PS2 (a save shows up only with the disc it was made with). The Xbox controller of
+  the help pages is drawn in every language.
+- The skip hint no longer shows at the Al Bhed Compilation Spheres (they are not tutorials).
+- Achievements: "A Bigger Board" unlocks right after you confirm the Expert Sphere Grid, and "Listen to My Story" when
+  the FINAL FANTASY X logo appears after New Game (both used to wait for the first battle).
+
 1.0.10 (the full list is in the release notes on GitHub)
 - Battles and heavy effects need less from the graphics card on AMD graphics like the Steam Deck's (a battle about 24% less,
   Zanarkand's effects about 17% less in our tests), with the same picture to the pixel.

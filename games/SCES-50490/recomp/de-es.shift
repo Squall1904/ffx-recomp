@@ -1,0 +1,8 @@
+# FFX PAL, German and Spanish programs (SCES_504.92, SCES_504.94; the two are the same code): where their code is longer than the
+# English program's (SCES_504.90). Each line: an English address and how many bytes the other program inserts there (hex; the
+# inserts add up: an address past both lines moves by both). The French and Italian programs have the English code exactly. Found by
+# aligning the two programs' code instruction by instruction (2026-12-22, _claude/go1/lang_text.py): 2 instructions more at
+# 0x1CEAE8, 14 more at 0x2F7FC0; every English entry point and patched instruction has its twin there (the patched ones hold the
+# same original word).
+1CEAE8 8
+2F7FC0 38

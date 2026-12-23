@@ -1,7 +1,7 @@
 // ---- building the game on the player's PC (the release carries no game code: Recomp Launcher's rule, and the engine's own)
 // "FFX Recomp.exe --prepare --game=<disc image> [--data <folder>]" runs with no window and prints "progress <0..1> <text>" lines, as
 // Recomp Launcher's prepare step asks; the launcher's own window runs the same command and shows those lines. Steps:
-//   1  the program SCES_504.90 from the player's disc            -> <data>\build\work
+//   1  the program from the player's disc (SCES_504.90 to .94: launcher.cpp kDiscs) -> <data>\build\work
 //   2  the vector unit programs, rebuilt from pieces of that program (sdk\game\vu1.txt says where they are; no game bytes in it)
 //   3  the translator (bin\eerecomp.exe, bin\vurecomp.exe)       -> <data>\build\gen (C++)
 //   4  the C++ compiler that comes with the game (compiler\)     -> <data>\build\obj, then <data>\build\ps2run.exe with sdk\lib + sdk\obj
@@ -332,11 +332,14 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
     g_build_log = _wfopen((B + L"\\build.log").c_str(), L"w");
     log_only("FFX Recomp: building the game. Disc: " + to_utf8(iso) + ", data: " + to_utf8(g_data));
     progress(0.0, T(L"Checking your disc", L"A verificar o disco"));
-    if (!right_disc(iso)) {
-        say(std::string("error ") + to_utf8(T(L"This disc image is not Final Fantasy X (Europe, SCES-50490).",
-                                                L"Esta imagem não é do Final Fantasy X (Europa, SCES-50490).")));
+    const Disc *disc = disc_of(iso);
+    if (!disc) {
+        say(std::string("error ") + to_utf8(T(L"This disc image is not Final Fantasy X (Europe, SCES-50490 to SCES-50494).",
+                                                L"Esta imagem não é do Final Fantasy X (Europa, SCES-50490 a SCES-50494).")));
         return kBuildWrongDisc;
     }
+    const std::wstring sdk_game = g_dir + L"\\sdk\\game" + disc->sdk;   // the entry points and patched instructions of this disc's program
+    log_only(std::string("disc program: ") + disc->program);
     for (const wchar_t *need : {L"\\bin\\eerecomp.exe", L"\\bin\\vurecomp.exe", L"\\compiler\\bin\\clang++.exe", L"\\sdk\\build_id", L"\\sdk\\game\\entries.txt",
                                 L"\\sdk\\game\\vu1.txt", L"\\sdk\\lib\\libps2runtime.a", L"\\bin\\SDL2.dll"})
         if (!exists(g_dir + need)) {
@@ -356,7 +359,7 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
         return kBuildDisk;
     }
     std::vector<unsigned char> elf;
-    if (!read_disc_file(iso, kSerial, elf)) {
+    if (!read_disc_file(iso, disc->program, elf)) {
         say("error " + to_utf8(T(L"Could not read the game's program from the disc image.", L"Não foi possível ler o programa do jogo da imagem do disco.")));
         return kBuildWrongDisc;
     }
@@ -379,7 +382,7 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
         progress(0.01, T(L"Reading the game's program from your disc", L"A ler o programa do jogo do teu disco"));
         remove_tree(W);
         make_dirs(W);
-        const std::wstring elf_path = W + L"\\" + from_utf8(kSerial);
+        const std::wstring elf_path = W + L"\\" + from_utf8(disc->program);
         if (!write_bytes(elf_path, elf.data(), elf.size())) { say("error cannot write " + to_utf8(elf_path)); return kBuildDisk; }
         // 2 the vector unit programs
         progress(0.02, T(L"Vector unit programs", L"Programas das unidades vetoriais"));
@@ -398,9 +401,9 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
         make_dirs(GEN);
         std::string out;
         // sdk\game\toggles.txt: instructions switched at run time (the 16:9 patch, on while the picture is 16:9)
-        const std::wstring toggles = g_dir + L"\\sdk\\game\\toggles.txt";
+        const std::wstring toggles = sdk_game + L"\\toggles.txt";
         const std::wstring toggle_arg = GetFileAttributesW(toggles.c_str()) != INVALID_FILE_ATTRIBUTES ? L" --toggles " + q(toggles) : L"";
-        DWORD code = run(g_dir + L"\\bin\\eerecomp.exe", q(elf_path) + L" --entries " + q(g_dir + L"\\sdk\\game\\entries.txt") + toggle_arg + L" --out " + q(GEN), out, {tool_path});
+        DWORD code = run(g_dir + L"\\bin\\eerecomp.exe", q(elf_path) + L" --entries " + q(sdk_game + L"\\entries.txt") + toggle_arg + L" --out " + q(GEN), out, {tool_path});
         log_only("eerecomp: " + trim_tail(out, 4000));
         if (code != 0) { say("error eerecomp " + std::to_string(code) + ": " + trim_tail(out, 600)); return kBuildTranslate; }
         progress(0.08, T(L"Translating the vector unit programs", L"A traduzir os programas das unidades vetoriais"));

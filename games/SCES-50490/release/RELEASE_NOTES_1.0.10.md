@@ -22,7 +22,7 @@
 - The first start after updating builds the game again from your disc (a few minutes, once).
 - Recomp Achievements: nothing changes; the list works with this version as before.
 - Still being looked at (next versions): heavy battle effects on the Steam Deck and weak cards (more to come), the 2D crowd of
-  Luca's stadium at high resolution, and the lines an AMD tester on Linux sees in Zanarkand.
+  Zanarkand's stadium at high resolution, and the lines an AMD tester on Linux sees in Zanarkand.
 
 **Special thanks**
 - **TigaxPT**, for his help since the very beginning and for all the testing on Linux.

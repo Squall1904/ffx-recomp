@@ -2,11 +2,19 @@
 # The save data starts at 0x3194D0 (the PC version's 0xD2CA90); offsets from Karifean's ffxdataparser (ScriptConstants)
 # and the FFX TAS (story values of its saves). Story progress ("GameMoment") is the u16 at 0x3194D0+0xBEC.
 
-gate u16 0x31A0BC >= 13           # a new game still holds the last save's data until the first scenes
+# The gate: the area the party is in (save data +0x0E, u16), 0 at the title and while a new game is set up (New Game, the Sphere
+# Grid choice), 7 from the opening scene on and never 0 in a game. It is 7 too in the short logo scene after power-on (frames
+# ~1049-1328 of a power-on run), whose data no rule holds (checked 2026-12-22 with the replay of a new game). Until 1.0.10 the
+# gate was the story >= 13 (the first battle), which held the first two achievements back until then.
+gate u16 0x3194DE != 0
 jump u16 0x31A0BC 100             # story moving by more than 100 at once: a save was loaded
 
 # story (values from the TAS saves: Kilika 312, Luca 514, Mushroom Rock 845, Macalania lake 1600, Calm Lands 2385, airship 2900, Sin 3205)
-event story_start     u16 0x31A0BC >= 13
+# Listen to My Story: the FINAL FANTASY X logo after New Game (frame ~10150 of the replay; 0x58E9E8 is 1 while a FINAL FANTASY X
+# logo is up, the story is still 0). The power-on logo scene sets the same flag, but there save data +0x03 and +0x2B still hold the
+# 1 of the power-on data, which New Game clears. The story reaches 2 when the dock scene begins (and any loaded save has more).
+event story_start     u16 0x31A0BC == 0 and u8 0x58E9E8 == 1 and u8 0x3194D3 == 0 and u8 0x3194FB == 0
+event story_start     u16 0x31A0BC >= 2
 event reach_luca      u16 0x31A0BC >= 395
 event highroad_end    u16 0x31A0BC >= 845
 event boss_seymour    u16 0x31A0BC >= 1600
@@ -45,6 +53,7 @@ event dark_anima      u8 0x31A15F &0x80 != 0
 event dark_magus      u8 0x31A160 &0x80 != 0
 
 # Expert Sphere Grid: the Expert grid has 828 nodes (2 bytes each from save data +0x21EC), the Standard one 857: node 856 is empty
+# (written when the choice is confirmed; with the gate above it fires at the next check, about 2 s after "Yes")
 event expert_grid     u8 0x31B6BC != 0 and u16 0x31BD6C == 0
 
 # key items: bitfield at save data +0x448C (ids from the game's key item table: 36 Sun Sigil, 45 Jupiter Sigil, 49 Mercury Sigil)

@@ -1,4 +1,5 @@
-# The film skip (Triangle / Y twice while a film plays; engine iop/cdvdfsv.cpp, PS2_FILM_FILE), Final Fantasy X (SCES-50490):
+# The film skip (Triangle / Y twice while a film plays; engine iop/cdvdfsv.cpp, PS2_FILM_FILE), Final Fantasy X (SCES-50490 to 50494:
+# the data addresses below are the same in the five European programs):
 # index: the number of the film frame shown (u32). The skip ends the film two frames after the one shown.
 # (0x307DC4 held the frame count of the airship film but not of the ending film: not used.)
 index u32 0x30D40C
@@ -32,6 +33,19 @@ tutorial_title_without 0x03 0x10
 # not a tutorial, though alike: the Sphere Grid choice of a new game ("Character Advancement System Selection", then Standard or
 # Expert), whose title and text are made as a tutorial's (the user, 21/12: no skip hint there). Its title holds "Advancement".
 tutorial_title_not 0x50 0x73 0x85 0x70 0x7D 0x72 0x74 0x7C 0x74 0x7D 0x83
+# the same screen on the other European discs (2026-12-22, read from the game's window in each): "CHOIX DU SPHERIER" (French),
+# "SVILUPPO" (Italian), "Charakteraufbau" (German: "Auswahl des Charakteraufbaus"), "sistema de desarrollo" (Spanish:
+# "Selección del sistema de desarrollo")
+tutorial_title_not 0x52 0x57 0x5E 0x58 0x67 0x3A 0x53 0x64 0x3A 0x62 0x5F 0x57 0x54 0x61 0x58 0x54 0x61
+tutorial_title_not 0x62 0x65 0x58 0x5B 0x64 0x5F 0x5F 0x5E
+tutorial_title_not 0x52 0x77 0x70 0x81 0x70 0x7A 0x83 0x74 0x81 0x70 0x84 0x75 0x71 0x70 0x84
+tutorial_title_not 0x82 0x78 0x82 0x83 0x74 0x7C 0x70 0x3A 0x73 0x74 0x3A 0x73 0x74 0x82 0x70 0x81 0x81 0x7E 0x7B 0x7B 0x7E
+# not a tutorial either: the Al Bhed Compilation Sphere's window (it looks for Al Bhed primers on the memory card; the user, 23/12: no
+# skip hint there). Its title names the Al Bhed by the game's word code 19 7D in all the languages read from the discs (packed text,
+# 2026-12-23, _claude/go1/lang_text_find3.py): "{19}n Compilation Sphere", German "{19}n-Lexikon Kombi-Sphäroid", Spanish "Esfera
+# lexicográfica {19}n"; and "Bhed" in case the window holds the word written out
+tutorial_title_not 0x19 0x7D
+tutorial_title_not 0x51 0x77 0x74 0x73
 tutorial_text 0x09 0x30
 tutorial_text_without 0x10
 # the tutorial's later pages (the Sphere Grid on the boat: 75 windows in the menu after the title, each a text starting 09 30, with

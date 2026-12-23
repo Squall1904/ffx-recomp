@@ -1695,11 +1695,21 @@ std::unordered_map<PcsxName, PcsxEntry, PcsxNameHash> g_pcsx_index;
 //    wherever the picture's alpha is above 0 (FFX's turn-list boxes: the same indices in every battle, other palettes), or
 //  - "area X0 Y0 X1 Y1" (the texels of .ref that count) and the pages to make .ref from the player's own disc the first time it is needed:
 //    "lz SECTOR..." (FFX LZ files: 16-byte header, 256-entry palette, W*H indices) or "raw INDICES_BYTE PALETTE_BYTE" (as on the disc).
+//    "lz PROGRAM SECTOR..." gives the pages of another version of the disc, used when the disc boots that program (FFX's five
+//    European discs, SCES_504.90 to .94: each language has its own help pages, elsewhere on the disc); the line without a name is
+//    for every other disc. "SECTOR@DX" (or @DX,DY): on that page the picture is DX texels to the right of where the area has it
+//    (FFX's German, Italian and Spanish help pages move the controller to make room for longer labels): the page is read there for
+//    the reference, and for such a page the reference and the icons go there too (ButtonOverlay::moved).
 //    Palettes are in the GS's CSM1 order. With more than one page each texel is the darkest page's (a clear texel first): the picture
 //    without the lines and texts each page draws over it (FFX's help pages).
+struct LzPage {
+    std::uint32_t sector = 0;
+    int dx = 0, dy = 0;  // where the page has the picture, from where the area has it ("SECTOR@DX,DY")
+};
 struct DiscRef {
     std::uint32_t w = 0, h = 0, x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-    std::vector<std::uint32_t> lz;
+    std::vector<LzPage> lz;
+    std::vector<std::pair<std::string, std::vector<LzPage>>> lz_by_program;  // "lz PROGRAM SECTOR...": the pages on that disc
     std::vector<std::pair<std::uint64_t, std::uint64_t>> raw;
     bool tried = false;
     bool by_indices = false;
@@ -1709,6 +1719,8 @@ struct ButtonOverlay {
     std::vector<std::uint32_t> hd, lo, ref;
     std::uint32_t hd_w = 0, hd_h = 0, lo_w = 0, lo_h = 0, ref_w = 0, ref_h = 0;
     DiscRef disc;
+    std::vector<std::shared_ptr<ButtonOverlay>> moved;  // for pages with the picture elsewhere (DiscRef "SECTOR@DX"): reference and icons moved
+    int moved_dx = 0, moved_dy = 0;
 };
 constexpr int kRefTolerance = 24;  // how far a texel's red, green or blue may be from .ref's (the help pages' palettes differ a little)
 bool near_ref(std::uint32_t a, std::uint32_t b) {
@@ -3299,8 +3311,25 @@ bool read_disc_ref_recipe(const std::string &path, DiscRef &d) {
             if (std::sscanf(rest, "%u %u %u %u %llx", &d.x0, &d.y0, &d.x1, &d.y1, &h) == 5) d.by_indices = true, d.index_hash = h;
         }
         else if (std::strcmp(word, "lz") == 0) {
-            unsigned v = 0;
-            for (int n = 0; std::sscanf(rest, "%u%n", &v, &n) == 1; rest += n) d.lz.push_back(v);
+            std::vector<LzPage> *into = &d.lz;
+            char token[32] = {};
+            bool first = true;
+            for (int skip = 0; std::sscanf(rest, "%31s%n", token, &skip) == 1; rest += skip, first = false) {
+                if (first && !std::isdigit(static_cast<unsigned char>(token[0]))) {
+                    d.lz_by_program.emplace_back(token, std::vector<LzPage>{});
+                    into = &d.lz_by_program.back().second;
+                    continue;
+                }
+                char *end = nullptr;
+                LzPage page;
+                page.sector = static_cast<std::uint32_t>(std::strtoul(token, &end, 10));
+                if (end == token) break;
+                if (*end == '@') {
+                    page.dx = static_cast<int>(std::strtol(end + 1, &end, 10));
+                    if (*end == ',') page.dy = static_cast<int>(std::strtol(end + 1, &end, 10));
+                }
+                into->push_back(page);
+            }
         } else if (std::strcmp(word, "raw") == 0) {
             unsigned long long a = 0, b = 0;
             if (std::sscanf(rest, "%llu %llu", &a, &b) == 2) d.raw.emplace_back(a, b);
@@ -3373,11 +3402,22 @@ bool make_disc_ref(ButtonOverlay &ov, std::string &why) {
         }
         pages.push_back(std::move(page));
     };
-    for (std::uint32_t sector : d.lz) {
+    // the pages of the disc's own version: the program it boots (FFX: SCES_504.92 for the German disc), else the line without a name
+    const std::vector<LzPage> *sectors = &d.lz;
+    std::string program = os::utf8(os::path(g_options.program_path).filename());
+    for (char &c : program) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (const auto &[name, list] : d.lz_by_program) {
+        std::string upper = name;
+        for (char &c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+        if (upper == program) sectors = &list;
+    }
+    std::vector<std::pair<int, int>> where;  // each page's picture, from where the area has it
+    for (const LzPage &lz : *sectors) {
         std::vector<std::uint8_t> packed, data;
-        if (!read_disc_bytes(static_cast<std::uint64_t>(sector) * 2048u, 1024 * 1024, packed)) { why = "could not read the disc"; return false; }
+        if (!read_disc_bytes(static_cast<std::uint64_t>(lz.sector) * 2048u, 1024 * 1024, packed)) { why = "could not read the disc"; return false; }
         if (!unpack_ffx_lz(packed.data(), packed.size(), data) || data.size() != 16 + 1024 + n) { why = "not the page this recipe was made for (another version of the disc?)"; return false; }
         add_page(data.data() + 16, data.data() + 1040);
+        where.emplace_back(lz.dx, lz.dy);
     }
     for (const auto &[at_indices, at_palette] : d.raw) {
         std::vector<std::uint8_t> indices, palette;
@@ -3386,6 +3426,7 @@ bool make_disc_ref(ButtonOverlay &ov, std::string &why) {
             return false;
         }
         add_page(palette.data(), indices.data());
+        where.emplace_back(0, 0);
     }
     if (pages.empty()) { why = "no pages"; return false; }
     ov.ref.assign(n, 0u);
@@ -3394,8 +3435,10 @@ bool make_disc_ref(ButtonOverlay &ov, std::string &why) {
             const std::size_t i = static_cast<std::size_t>(y) * d.w + x;
             std::uint32_t best = pages[0][i];
             long best_key = 1L << 20;
-            for (const auto &page : pages) {
-                const std::uint32_t c = page[i];
+            for (std::size_t k = 0; k < pages.size(); ++k) {
+                const long px = static_cast<long>(x) + where[k].first, py = static_cast<long>(y) + where[k].second;
+                if (px < 0 || py < 0 || px >= static_cast<long>(d.w) || py >= static_cast<long>(d.h)) continue;
+                const std::uint32_t c = pages[k][static_cast<std::size_t>(py) * d.w + static_cast<std::size_t>(px)];
                 const long key = (c >> 24) == 0 ? -1L : static_cast<long>((c & 255u) + ((c >> 8) & 255u) + ((c >> 16) & 255u));
                 if (key < best_key) best_key = key, best = c;
             }
@@ -3403,6 +3446,36 @@ bool make_disc_ref(ButtonOverlay &ov, std::string &why) {
         }
     ov.ref_w = d.w;
     ov.ref_h = d.h;
+    // a page with its picture elsewhere gets a copy of the overlay with the reference and the icons moved there
+    ov.moved.clear();
+    const auto move_picture = [](const std::vector<std::uint32_t> &from, std::uint32_t w, std::uint32_t h, long dx, long dy) {
+        std::vector<std::uint32_t> to(from.size(), 0u);
+        if (from.size() != static_cast<std::size_t>(w) * h) return to;
+        for (long y = 0; y < static_cast<long>(h); ++y)
+            for (long x = 0; x < static_cast<long>(w); ++x) {
+                const long sx = x - dx, sy = y - dy;
+                if (sx >= 0 && sy >= 0 && sx < static_cast<long>(w) && sy < static_cast<long>(h))
+                    to[static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)] = from[static_cast<std::size_t>(sy) * w + static_cast<std::size_t>(sx)];
+            }
+        return to;
+    };
+    for (std::size_t k = 0; k < where.size(); ++k) {
+        const auto [dx, dy] = where[k];
+        if (dx == 0 && dy == 0) continue;
+        bool known = false;
+        for (const auto &m : ov.moved) known |= m->moved_dx == dx && m->moved_dy == dy;
+        if (known) continue;
+        auto m = std::make_shared<ButtonOverlay>();
+        m->moved_dx = dx, m->moved_dy = dy;
+        m->ref = move_picture(ov.ref, d.w, d.h, dx, dy);
+        m->ref_w = d.w, m->ref_h = d.h;
+        m->lo = move_picture(ov.lo, ov.lo_w, ov.lo_h, ov.lo_w ? static_cast<long>(dx) * ov.lo_w / static_cast<long>(d.w) : 0, ov.lo_h ? static_cast<long>(dy) * ov.lo_h / static_cast<long>(d.h) : 0);
+        m->lo_w = ov.lo_w, m->lo_h = ov.lo_h;
+        m->hd = move_picture(ov.hd, ov.hd_w, ov.hd_h, ov.hd_w ? static_cast<long>(dx) * ov.hd_w / static_cast<long>(d.w) : 0, ov.hd_h ? static_cast<long>(dy) * ov.hd_h / static_cast<long>(d.h) : 0);
+        m->hd_w = ov.hd_w, m->hd_h = ov.hd_h;
+        m->disc.tried = true;
+        ov.moved.push_back(std::move(m));
+    }
     return true;
 }
 
@@ -3926,26 +3999,35 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
                         }
                         // the texture must be the picture, whole: at least 93% of .ref's texels, and 97% of its texels that are not black (a dark
                         // picture of the screen, 73%, passed a looser test on 2026-12-13 and the pad was drawn over the game)
-                        std::uint64_t in_ref = 0, same = 0, lit = 0, lit_same = 0;
-                        if (ov.ref_w == base_w && ov.ref_h == base_h && x0 == 0 && y0 == 0 && x1 == base_w && y1 == base_h) {
-                            const std::uint32_t *tf = w + 25;
-                            for (std::uint32_t y = 0; y < base_h; ++y)
-                                for (std::uint32_t x = 0; x < base_w; ++x) {
-                                    const std::uint32_t r = ov.ref[static_cast<std::size_t>(y) * base_w + x];
-                                    if (!(r >> 24)) continue;
-                                    ++in_ref;
-                                    const bool alike = near_ref(convert_texel_1x(w, read_pixel_1x(tf, x, y)), r);
-                                    same += alike;
-                                    const std::uint32_t top = std::max({r & 255u, (r >> 8) & 255u, (r >> 16) & 255u});
-                                    if (top > kRefTolerance) ++lit, lit_same += alike;
-                                }
-                        }
-                        const bool yes = in_ref && lit >= in_ref / 8 && same * 100 >= in_ref * 93 && lit_same * 100 >= lit * 97;  // (the help pages: 97% and 99%)
-                        if (g_pcsx_log >= 2)
-                            std::fprintf(stderr, "[gpu] button icons any-%08x %s %llx (%llu of %llu texels as drawn for them, %llu of %llu not black)\n", name.bits,
-                                         yes ? "go on" : "do not go on", static_cast<unsigned long long>(name.tex), static_cast<unsigned long long>(same),
-                                         static_cast<unsigned long long>(in_ref), static_cast<unsigned long long>(lit_same), static_cast<unsigned long long>(lit));
-                        m = g_any_match.emplace(name, yes ? &ov : nullptr).first;
+                        const auto test = [&](const ButtonOverlay &o) {
+                            std::uint64_t in_ref = 0, same = 0, lit = 0, lit_same = 0;
+                            if (o.ref_w == base_w && o.ref_h == base_h && x0 == 0 && y0 == 0 && x1 == base_w && y1 == base_h) {
+                                const std::uint32_t *tf = w + 25;
+                                for (std::uint32_t y = 0; y < base_h; ++y)
+                                    for (std::uint32_t x = 0; x < base_w; ++x) {
+                                        const std::uint32_t r = o.ref[static_cast<std::size_t>(y) * base_w + x];
+                                        if (!(r >> 24)) continue;
+                                        ++in_ref;
+                                        const bool alike = near_ref(convert_texel_1x(w, read_pixel_1x(tf, x, y)), r);
+                                        same += alike;
+                                        const std::uint32_t top = std::max({r & 255u, (r >> 8) & 255u, (r >> 16) & 255u});
+                                        if (top > kRefTolerance) ++lit, lit_same += alike;
+                                    }
+                            }
+                            const bool yes = in_ref && lit >= in_ref / 8 && same * 100 >= in_ref * 93 && lit_same * 100 >= lit * 97;  // (the help pages: 97% and 99%)
+                            if (g_pcsx_log >= 2) {
+                                char moved[48] = "";
+                                if (o.moved_dx || o.moved_dy) std::snprintf(moved, sizeof moved, " with the picture moved %+d,%+d", o.moved_dx, o.moved_dy);
+                                std::fprintf(stderr, "[gpu] button icons any-%08x %s %llx%s (%llu of %llu texels as drawn for them, %llu of %llu not black)\n", name.bits,
+                                             yes ? "go on" : "do not go on", static_cast<unsigned long long>(name.tex), moved, static_cast<unsigned long long>(same),
+                                             static_cast<unsigned long long>(in_ref), static_cast<unsigned long long>(lit_same), static_cast<unsigned long long>(lit));
+                            }
+                            return yes;
+                        };
+                        const ButtonOverlay *hit = test(ov) ? &ov : nullptr;
+                        for (const auto &moved : ov.moved)
+                            if (!hit && test(*moved)) hit = moved.get();
+                        m = g_any_match.emplace(name, hit).first;
                     }
                 }
                 overlay = m->second;

@@ -6,7 +6,7 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your disc image (.iso) of Final Fantasy X, European release (Europe, Australia), serial SCES-50490.",
+      "label": "Your disc image (.iso) of Final Fantasy X, European release (PAL), in any of its five languages: English SCES-50490, French SCES-50491, German SCES-50492, Italian SCES-50493 or Spanish SCES-50494.",
       "formats": [
         {
           "type": "file",
@@ -16,13 +16,33 @@
         }
       ],
       "check": {
-        "iso9660": "SCES_504.90"
+        "ids": ["SCES-50490", "SCES-50491", "SCES-50492", "SCES-50493", "SCES-50494"]
       },
       "dumps": [
         {
           "name": "Europe, Australia",
           "size": 4598169600,
           "crc32": "6d78a9ff"
+        },
+        {
+          "name": "France",
+          "size": 4598792192,
+          "crc32": "5a0b02bc"
+        },
+        {
+          "name": "Germany",
+          "size": 4600725504,
+          "crc32": "0391ee03"
+        },
+        {
+          "name": "Italy",
+          "size": 4598693888,
+          "crc32": "c2c61f23"
+        },
+        {
+          "name": "Spain",
+          "size": 4600692736,
+          "crc32": "f0077f3d"
         }
       ]
     }
@@ -557,7 +577,7 @@
     }
   ],
   "exit_codes": {
-    "2": "This disc image is not Final Fantasy X (Europe, SCES-50490). Pick your European copy on the game's page.",
+    "2": "This disc image is not Final Fantasy X (Europe, SCES-50490 to SCES-50494). Pick your European copy on the game's page.",
     "3": "A file of the game is missing. Install it again.",
     "8": "Your processor has no AVX2: FFX Recomp needs a processor from about 2015 or later.",
     "9": "Not enough free space: building the game needs about 2 GB on the game's drive.",

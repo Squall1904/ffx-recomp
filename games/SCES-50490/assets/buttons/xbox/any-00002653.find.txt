@@ -3,3 +3,10 @@
 size 512 512
 area 58 76 314 254
 lz 327321 327234 327337
+# the same three pages on the other European discs (in their language, elsewhere on the disc; found 2026-12-23, _claude/go1/lang_help.py).
+# @DX: on that page the controller is DX texels to the right (left when negative) of the English pages' (room for longer labels;
+# measured with _claude/go1/lang_help6.py: 0.999-1.000 of the English controller's texels alike there)
+lz SCES_504.91 327323 327234 327340
+lz SCES_504.92 327321 327235 327338@-5
+lz SCES_504.93 327319@-6 327234 327336@-2
+lz SCES_504.94 327324@-18 327235 327341@-7

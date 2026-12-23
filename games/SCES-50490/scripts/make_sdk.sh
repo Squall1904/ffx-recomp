@@ -3,7 +3,8 @@
 #   build/sdk/include      the engine's runtime headers (the generated C++ includes them)
 #   build/sdk/lib          libps2runtime.a (the runtime this build linked), libwgpu_native.a, libSDL2.dll.a
 #   build/sdk/obj          the window/host objects of ps2run (host/*.cpp)
-#   build/sdk/game         entries.txt (addresses only) and vu1.txt (where each vector program is in the disc's program: no game bytes)
+#   build/sdk/game         entries.txt (addresses only) and vu1.txt (where each vector program is in the disc's program: no game bytes);
+#                          de-es/ the entries and toggles moved for the German and Spanish programs
 #   build/sdk/build_id     "ffx-recomp <version> sdk:<hash>": a new id makes the player's PC build again
 #   build/release_tools    eerecomp.exe and vurecomp.exe (the translator)
 # Called by gerar_recomp.sh after port.sh (the native build is there: same runtime, same flags).
@@ -27,6 +28,10 @@ cp "$E/third_party/sdl2/lib/libSDL2.dll.a" "$S/lib/"
 for o in main crash switch_file profile_win window keymap quickmenu stretch fps_meter; do cp "$N/CMakeFiles/ps2run.dir/host/$o.cpp.obj" "$S/obj/$o.obj"; done
 cp "$G/recomp/entries.txt" "$S/game/entries.txt"
 cp "$G/patches/widescreen.toggles" "$S/game/toggles.txt"   # endereços e palavras de instruções (não são bytes do jogo: valores do patch 16:9)
+# os discos alemão e espanhol (SCES_504.92/.94): o mesmo código com 16 instruções a mais em dois sítios (recomp/de-es.shift); o launcher
+# usa sdk/game/de-es para eles (launcher.cpp kDiscs). Francês e italiano usam os do inglês.
+mkdir -p "$S/game/de-es"
+"${py[@]}" -I "$G/scripts/shift_addresses.py" "$G/recomp/de-es.shift" "$S/game/entries.txt" "$S/game/de-es/entries.txt" "$S/game/toggles.txt" "$S/game/de-es/toggles.txt"
 V=$G/recomp/vu1; [ -d "$V" ] || V=$G/build/work/vu1   # no repositório público só há a receita: os programas refeitos no gerar_recomp.sh
 "${py[@]}" -I "$G/scripts/make_vu_recipe.py" "$G/build/work/disc/SCES_504.90" "$V" "$S/game/vu1.txt"
 cp "$S/game/vu1.txt" "$G/recomp/vu1.txt"   # a receita fica no projecto: é o que o repositório público leva em vez dos programas

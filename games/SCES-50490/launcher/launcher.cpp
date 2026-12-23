@@ -76,15 +76,22 @@ static int lang_of(std::string v) {
     return -1;
 }
 
+// The discs this program works with: the program the disc's SYSTEM.CNF boots, and the folder of sdk\game with its entry points and
+// patched instructions ("" is sdk\game itself).
+struct Disc { const char *program; const wchar_t *sdk; };
 #ifdef FFX_PAL
-static const char *kSerial = "SCES_504.90";
+// The five European discs (2026-12-22): the same game, menus and subtitles in one language each (the voices are English on all of
+// them). The French and Italian programs are the English one but for one word of data; the German and Spanish ones have 16 more
+// instructions (2 at 0x1CEAE8 and 14 at 0x2F7FC0, English addresses), so their entry points and patched instructions are moved to
+// match (sdk\game\de-es, made by scripts/shift_addresses.py). Their data and memory are where the English ones are.
+static const Disc kDiscs[] = {{"SCES_504.90", L""}, {"SCES_504.91", L""}, {"SCES_504.92", L"\\de-es"}, {"SCES_504.93", L""}, {"SCES_504.94", L"\\de-es"}};
 static const wchar_t *edition() {
     return T(L"European edition (PAL)  ·  International content: Dark Aeons, Penance, Expert Sphere Grid",
              L"Edição europeia (PAL)  ·  conteúdo da versão International: Dark Aeons, Penance, Expert Sphere Grid");
 }
-static const wchar_t *kWrongDisc = L"Final Fantasy X (Europe, SCES-50490)";
+static const wchar_t *kWrongDisc = L"Final Fantasy X (Europe, SCES-50490 to SCES-50494)";
 #else
-static const char *kSerial = "SLUS_203.12";
+static const Disc kDiscs[] = {{"SLUS_203.12", L""}};
 static const wchar_t *edition() { return T(L"North American edition (NTSC)", L"Edição norte-americana (NTSC)"); }
 static const wchar_t *kWrongDisc = L"Final Fantasy X (USA, SLUS-20312)";
 #endif
@@ -144,7 +151,13 @@ static std::string boot_line(const std::wstring &path) {
     CloseHandle(f);
     return result;
 }
-static bool right_disc(const std::wstring &path) { return boot_line(path).find(kSerial) != std::string::npos; }
+static const Disc *disc_of(const std::wstring &path) {
+    const std::string boot = boot_line(path);
+    for (const Disc &d : kDiscs)
+        if (boot.find(d.program) != std::string::npos) return &d;
+    return nullptr;
+}
+static bool right_disc(const std::wstring &path) { return disc_of(path) != nullptr; }
 
 static std::wstring find_disc(std::wstring &others) {
     const std::wstring folder = g_dir + L"\\games\\ffx\\";
@@ -803,8 +816,8 @@ static void info_for(const Row *r) {
             fact(T(L"Balanced", L"Equilibrado"), L"3x · SMAA");
             fact(T(L"Quality", L"Qualidade"), L"4x · SMAA");
         } else if (r->iso) {
-            say(L"The game's disc: the image in games\\ffx, or one you choose anywhere. Only this version (PAL, SCES-50490) works.",
-                L"O disco do jogo: a imagem em games\\ffx, ou uma que escolhas noutro sítio. Só esta versão (PAL, SCES-50490) funciona.");
+            say(L"The game's disc: the image in games\\ffx, or one you choose anywhere. Any of the five European discs works (PAL, SCES-50490 to SCES-50494: English, French, German, Italian or Spanish).",
+                L"O disco do jogo: a imagem em games\\ffx, ou uma que escolhas noutro sítio. Funciona qualquer um dos cinco discos europeus (PAL, SCES-50490 a SCES-50494: inglês, francês, alemão, italiano ou espanhol).");
         } else if (r->cheats) {
             say(L"Double AP, AP for the whole party, double gil and all the Al Bhed Primers. With any of them on, the achievements count as casual.",
                 L"AP a dobrar, AP para toda a equipa, gil a dobrar e todos os Al Bhed Primers. Com algum ligado, as conquistas contam como casuais.");
