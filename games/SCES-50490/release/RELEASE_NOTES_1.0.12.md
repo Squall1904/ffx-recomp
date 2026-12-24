@@ -33,7 +33,3 @@
 - Recomp Achievements: nothing changes.
 - Still being looked at (next versions): heavy battle effects on the Steam Deck and weak cards (more to come), the 2D crowd of
   Zanarkand's stadium at high resolution, and the lines an AMD tester on Linux sees in Zanarkand.
-
-**Special thanks**
-- **TigaxPT**, for his help since the very beginning and for all the testing on Linux.
-- **VCKing**, for all the testing on the Steam Deck.
