@@ -44,6 +44,27 @@ It runs these steps:
 
 The result is in `games/SCES-50490/output/FFX Recomp`, with the zip next to it. The logs are in `games/SCES-50490/registos`.
 
+## Build on GitHub (no disc)
+
+GitHub Actions can build the release zip from the code in this repository (`.github/workflows/release.yml`). It needs no disc:
+nothing from the game goes into the zip.
+
+- By hand: open **Actions**, **Release zip**, **Run workflow**, and write the tag or branch to build, for example `v1.0.12`.
+  The zip is at the bottom of the run's page, with `build.txt` (its SHA-256 and the commit it was built from).
+- For a new version: push the tag (`v` and the text in `games/SCES-50490/release/VERSION`) before making the release. The
+  zip is then also put on a **draft** release, which only people who can change this repository see. The workflow never
+  publishes. When the tag already has a release, it leaves that release alone.
+
+To check that a zip was built by GitHub: `gh attestation verify <zip> --repo Squall1904/ffx-recomp`. For a build started by
+hand, the attestation names the commit of the workflow. `build.txt` names the commit of the source.
+
+It does not translate, build or test the game. That needs the disc and stays on the developer's PC: steps 1, 2 and 6 above.
+Test the draft's zip with your disc before you publish it.
+
+The same build on your own PC, without a disc. Leave out `deps/llvm-mingw`: when it is missing, the script makes it.
+
+    bash games/SCES-50490/scripts/gerar_recomp.sh --no-disc
+
 ## Where things are
 
 | Folder | What it is |
