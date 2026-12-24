@@ -1,0 +1,178 @@
+# Builds the release zip from the code in this repository, without the game disc (BUILDING.md, "Build on GitHub").
+# By hand (Actions > Release zip > Run workflow) for a tag or a branch, and by itself for a new version tag, where it also
+# puts the zip on a draft release. It never publishes a release and never changes one that exists.
+name: Release zip
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to build, for example v1.0.12
+        required: true
+        type: string
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build the zip
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      commit: ${{ steps.source.outputs.commit }}
+      artifact: ${{ steps.build.outputs.artifact }}
+    steps:
+      - name: Keep the line endings of the repository
+        run: git config --global core.autocrlf false
+
+      - name: Get this workflow's commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: workflow
+          persist-credentials: false
+
+      - name: Find the commit to build
+        id: source
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+        run: |
+          [[ "$REF" =~ ^[A-Za-z0-9._/-]+$ ]] || { echo "::error::not a tag or branch name"; exit 1; }
+          refs=$(git -C workflow ls-remote origin "refs/tags/$REF" "refs/tags/$REF^{}" "refs/heads/$REF")
+          commit=
+          for name in "refs/tags/$REF^{}" "refs/tags/$REF" "refs/heads/$REF"; do
+            [ -n "$commit" ] || commit=$(awk -v name="$name" '$2 == name { print $1 }' <<< "$refs")
+          done
+          [ -n "$commit" ] || { echo "::error::no tag or branch named $REF"; exit 1; }
+          echo "Building $REF, source commit $commit"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Get the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+          path: src
+          persist-credentials: false
+
+      # v1.0.12 is older than the build without a disc: its source is built with the build scripts of this workflow's commit
+      - name: Add the build scripts to an older source
+        id: scripts
+        run: |
+          s=games/SCES-50490/scripts
+          from=$(git -C src rev-parse HEAD)
+          if [ ! -f "src/$s/build_engine.sh" ]; then
+            cp "workflow/$s/build_engine.sh" "workflow/$s/gerar_recomp.sh" "workflow/$s/make_sdk.sh" "src/$s/"
+            from=$(git -C workflow rev-parse HEAD)
+            echo "This source has no build without a disc yet. These files come from commit $from:"
+            git -C src status --short
+          fi
+          echo "commit=$from" >> "$GITHUB_OUTPUT"
+
+      # The engine's own scripts download SDL2, wgpu-native and DXC, with their versions and SHA-256.
+      # Python comes with the runner: it only copies files, moves addresses and makes the zip.
+      - name: Get LLVM-MinGW, CMake and Ninja
+        run: |
+          mkdir -p "$RUNNER_TEMP/tools"
+          cd "$RUNNER_TEMP/tools"
+          get() { # <url> <sha256>
+            local file=${1##*/}
+            curl -fsSL --retry 5 --retry-all-errors -o "$file" "$1"
+            echo "$2 *$file" | sha256sum -c -
+            unzip -q "$file"
+            rm "$file"
+          }
+          # LLVM 23.1.6, the compiler in the 1.0.12 release. It also goes into the zip.
+          get https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip 4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412
+          get https://github.com/Kitware/CMake/releases/download/v4.5.2/cmake-4.5.2-windows-x86_64.zip 146cb18047db605762c0ac1297fc52236d6d03ac0b866a40bbd680534d96d01d
+          get https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-win.zip 07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65
+          echo "LLVM_MINGW=$(cygpath -m "$PWD/llvm-mingw-20261117-ucrt-x86_64")" >> "$GITHUB_ENV"
+          cygpath -w "$PWD" "$PWD/cmake-4.5.2-windows-x86_64/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        id: build
+        env:
+          REF: ${{ inputs.ref || github.ref_name }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SCRIPTS_COMMIT: ${{ steps.scripts.outputs.commit }}
+        run: |
+          version=$(tr -d '\r\n ' < src/games/SCES-50490/release/VERSION)
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$REF" != "v$version" ]; then
+            echo "::error::the tag is $REF, but games/SCES-50490/release/VERSION says $version"; exit 1
+          fi
+          cmake --version; ninja --version; python --version; "$LLVM_MINGW/bin/clang++.exe" --version
+          bash src/games/SCES-50490/scripts/gerar_recomp.sh --no-disc
+          mkdir out
+          mv src/games/SCES-50490/output/*.zip out/
+          cd out
+          zip=$(ls -- *.zip)
+          {
+            echo "file: $zip"
+            echo "sha256: $(sha256sum "$zip" | cut -d' ' -f1)"
+            echo "source: $REF, commit $SOURCE_COMMIT"
+            echo "build scripts: commit $SCRIPTS_COMMIT"
+            echo "built by: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "not tested with the game disc"
+          } | tee build.txt
+          { echo '```'; cat build.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          echo "artifact=${zip%.zip}" >> "$GITHUB_OUTPUT"
+
+      - name: Show the build logs
+        if: failure()
+        run: tail -n 200 src/games/SCES-50490/registos/*.txt
+
+      - name: Upload the zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: out/
+          if-no-files-found: error
+          compression-level: 0
+
+  attest:
+    name: Attest the zip
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: out
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: out/*
+
+  draft:
+    name: Draft release
+    if: github.event_name == 'push'
+    needs: [build, attest]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.artifact }}
+          path: out
+      - name: Make a draft release, when the tag has no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.build.outputs.commit }}
+        run: |
+          found=$(gh api --paginate "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name == env.TAG) | .html_url')
+          if [ -n "$found" ]; then
+            echo "::notice::$TAG already has a release, left as it is: $found"
+            exit 0
+          fi
+          gh release create "$TAG" out/*.zip --draft --verify-tag --title "FFX Recomp ${TAG#v}" \
+            --notes "Built by GitHub Actions from commit $COMMIT."
+          echo "::notice::Draft release made for $TAG. Test the zip with the game disc, then publish it."
