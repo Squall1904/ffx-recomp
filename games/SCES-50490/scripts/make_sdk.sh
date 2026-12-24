@@ -8,6 +8,7 @@
 #   build/sdk/build_id     "ffx-recomp <version> sdk:<hash>": a new id makes the player's PC build again
 #   build/release_tools    eerecomp.exe and vurecomp.exe (the translator)
 # Called by gerar_recomp.sh after port.sh (the native build is there: same runtime, same flags).
+# --no-disc (gerar_recomp.sh --no-disc): the host objects come from build_engine.sh, and vu1.txt is the one in recomp/, as it is.
 set -eu
 G=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)   # games/SCES-50490
 P=$(cd "$G/../.." && pwd)
@@ -15,7 +16,8 @@ F=${FFX_FRAMEWORK:-}   # como no gerar_recomp.sh: ao lado de games/ ou duas past
 if [ -z "$F" ]; then for c in "$P/framework" "$P/../../framework"; do if [ -d "$c/engines/ps2-native-recomp" ]; then F=$(cd "$c" && pwd); break; fi; done; fi
 [ -n "$F" ] || { echo "no framework/ folder (FFX_FRAMEWORK=<folder>)"; exit 1; }
 E=$F/engines/ps2-native-recomp
-N=$G/build/native
+NODISC=; [ "${1:-}" != --no-disc ] || NODISC=1
+N=$G/build/native${NODISC:+-no-disc}
 S=$G/build/sdk
 py=(); for c in python py python3; do $c -c 'import sys; sys.exit(sys.version_info < (3,8))' >/dev/null 2>&1 && { py=($c); break; }; done
 rm -rf "$S"; mkdir -p "$S/lib" "$S/obj" "$S/game" "$G/build/release_tools"
@@ -32,9 +34,11 @@ cp "$G/patches/widescreen.toggles" "$S/game/toggles.txt"   # endereços e palavr
 # usa sdk/game/de-es para eles (launcher.cpp kDiscs). Francês e italiano usam os do inglês.
 mkdir -p "$S/game/de-es"
 "${py[@]}" -I "$G/scripts/shift_addresses.py" "$G/recomp/de-es.shift" "$S/game/entries.txt" "$S/game/de-es/entries.txt" "$S/game/toggles.txt" "$S/game/de-es/toggles.txt"
+if [ -n "$NODISC" ]; then cp "$G/recomp/vu1.txt" "$S/game/vu1.txt"; else
 V=$G/recomp/vu1; [ -d "$V" ] || V=$G/build/work/vu1   # no repositório público só há a receita: os programas refeitos no gerar_recomp.sh
 "${py[@]}" -I "$G/scripts/make_vu_recipe.py" "$G/build/work/disc/SCES_504.90" "$V" "$S/game/vu1.txt"
 cp "$S/game/vu1.txt" "$G/recomp/vu1.txt"   # a receita fica no projecto: é o que o repositório público leva em vez dos programas
+fi
 cp "$E/build/tools/eerecomp.exe" "$E/build/tools/vurecomp.exe" "$G/build/release_tools/"
 ver=$(tr -d '\r\n ' < "$G/release/VERSION")
 hash=$( (cd "$S" && find . -type f | sort | xargs sha1sum; sha1sum "$G/build/release_tools/"*.exe | cut -c1-40) | sha1sum | cut -c1-12)
