@@ -107,6 +107,24 @@ else()
         runtime/src/iop/cdvdfsv.cpp)
     target_compile_options(ps2runtime PRIVATE -Wall -Wextra)
     if(NOT EMSCRIPTEN)
+        # (twin) The second sound side (runtime/src/twin.cpp): the IOP's sources once more, with every name of the engine in ps2b instead of ps2
+        add_library(ps2twin OBJECT
+            runtime/src/twin_b.cpp
+            runtime/src/iop/cpu.cpp
+            runtime/src/iop/kernel.cpp
+            runtime/src/iop/libs.cpp
+            runtime/src/iop/hw.cpp
+            runtime/src/iop/spu2.cpp
+            runtime/src/iop/sio2.cpp
+            runtime/src/iop/io.cpp
+            runtime/src/iop/cdvd.cpp
+            runtime/src/iop/sif.cpp
+            runtime/src/iop/romdir.cpp
+            runtime/src/iop/cdvdfsv.cpp)
+        target_compile_definitions(ps2twin PRIVATE ps2=ps2b PS2_TWIN_SIDE=1)
+        target_include_directories(ps2twin PRIVATE runtime/include runtime/src)
+        target_compile_options(ps2twin PRIVATE -Wall -Wextra)
+        target_sources(ps2runtime PRIVATE runtime/src/twin.cpp $<TARGET_OBJECTS:ps2twin>)
         # Vector programs the build does not know are compiled while the game runs (runtime/src/vu_live.cpp, docs/vu-live.md): the
         # generator is the one of the vurecomp tool, and the headers its output includes are embedded in the runner.
         target_sources(ps2runtime PRIVATE recomp/vurecomp_gen.cpp)
@@ -229,7 +247,7 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
         list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" "${PS2_HW_SYNC_WGSL}" "${PS2_CACHE_WGSL}")
     endif()
     if(NOT PS2_PREBUILT)
-        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
+        target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/film_mf.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
     endif()
     target_compile_definitions(ps2runtime ${PS2_API} PS2_GPU)
     if(EMSCRIPTEN)

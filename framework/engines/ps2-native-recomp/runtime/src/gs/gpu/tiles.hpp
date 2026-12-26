@@ -107,8 +107,9 @@ struct Lists {
 // Where build_now writes: the callback returns room for that many words (the arena, in gpu.cpp).
 using Room = std::uint32_t *(*)(void *context, std::size_t words);
 
-// Builds the lists now, on the calling thread (the window thread's own scratch).
-Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *context);
+// Builds the lists now, on the calling thread (the window thread's own scratch). `split`: a tile with more entries than that gets several rows in the
+// table, each with the next `split` entries of its list, for a batch whose shapes may be drawn in any order (gpu.cpp only_adds); 0: never.
+Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *context, std::uint32_t split = 0);
 
 // ---- the helper thread --------------------------------------------------------------------------------------------------------------------
 
@@ -119,6 +120,7 @@ struct Job {
     std::atomic<std::uint32_t> count{0};                // shapes handed over so far (all of them once `state` is kClosed)
     std::atomic<std::uint32_t> state{0};                // kClosed, kOpen (more shapes may come) or kCancelled (the lists are not wanted)
     std::atomic<std::uint32_t> done{0};
+    std::uint32_t split = 0;                     // as build_now's (set before `state` is kClosed)
     std::uint64_t ticket = 0;                    // its place in the helper's queue
     std::atomic<std::uint64_t> claim{~0ull};     // `ticket` while nobody builds it; kTaken once the helper or the window thread (build_waiting) took it
     // written by the helper, read by the window thread after `done`
@@ -134,7 +136,7 @@ bool threaded();
 
 // Hands the records of a batch to the helper. The records must stay where they are, unchanged, until the job is released (gpu.cpp keeps them in the
 // frame's shape array, g_shapes, and an old block of it until the submit that waits for every job).
-Job *start(const std::uint32_t *prims, std::uint32_t count);
+Job *start(const std::uint32_t *prims, std::uint32_t count, std::uint32_t split = 0);
 // True on the thread that starts and places the jobs, or when there are none. Others (the emulation thread at the end of a run, while the window thread
 // may still be drawing) must not place them.
 bool owner();
@@ -149,7 +151,7 @@ void build_waiting();
 // of it and releases it; the batch's lists are then built in another way.
 Job *open(const std::uint32_t *prims, std::uint32_t count);
 void feed(Job *job, const std::uint32_t *prims, std::uint32_t count);
-void close(Job *job, const std::uint32_t *prims, std::uint32_t count);
+void close(Job *job, const std::uint32_t *prims, std::uint32_t count, std::uint32_t split = 0);
 void cancel(Job *job);
 // The oldest job when its lists are built; when `wait`, waits until they are. nullptr when there is none (or, without `wait`, it is not ready).
 Job *next_finished(bool wait);

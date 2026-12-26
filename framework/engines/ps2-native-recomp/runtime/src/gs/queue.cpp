@@ -452,7 +452,151 @@ std::size_t guard_page() { return 4096; }
 
 #include "ps2/hitch.hpp"
 
+#ifdef _WIN32
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+#endif
+
 namespace ps2::hitch {
+
+#ifdef _WIN32
+namespace {
+struct StackSample {
+    std::int64_t at = 0;
+    std::uint32_t depth = 0;
+    std::uintptr_t pc[22] = {};
+};
+constexpr std::uint32_t kStackSamples = 4096;  // the last 4 to 8 seconds
+struct Watched {
+    std::atomic<HANDLE> thread{nullptr};
+    std::unique_ptr<StackSample[]> ring{new StackSample[kStackSamples]};
+    std::atomic<std::uint32_t> taken{0};
+};
+Watched *watched() {
+    static Watched *const both = new Watched[2];
+    return both;
+}
+bool stacks_on() {
+    static const bool value = [] {
+        const char *text = std::getenv("PS2_HITCH_STACKS");
+        return on() && text && *text && *text != '0';
+    }();
+    return value;
+}
+bool g_looks_over = false;  // (under looking())
+std::mutex &looking() {
+    static std::mutex *const m = new std::mutex;
+    return *m;
+}
+// nothing here may take a lock another thread can hold (malloc, stdio): the thread is stopped meanwhile
+void look_at(Watched &w) {
+    const HANDLE thread = w.thread.load(std::memory_order_acquire);
+    if (!thread) return;
+    const std::uint32_t n = w.taken.load(std::memory_order_relaxed);
+    StackSample &s = w.ring[n % kStackSamples];
+    s.depth = 0;
+    if (SuspendThread(thread) == static_cast<DWORD>(-1)) return;
+    CONTEXT c{};
+    c.ContextFlags = CONTEXT_FULL;
+    if (GetThreadContext(thread, &c)) {
+        while (s.depth < 22 && c.Rip) {
+            s.pc[s.depth++] = static_cast<std::uintptr_t>(c.Rip);
+            DWORD64 image = 0;
+            PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(c.Rip, &image, nullptr);
+            if (!entry) {
+                DWORD64 top = 0;
+                SIZE_T read = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<LPCVOID>(c.Rsp), &top, sizeof top, &read) || read != sizeof top) break;
+                c.Rip = top;
+                c.Rsp += 8;
+            } else {
+                PVOID handler = nullptr;
+                DWORD64 frame = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, c.Rip, entry, &c, &handler, &frame, nullptr);
+            }
+        }
+    }
+    ResumeThread(thread);
+    s.at = now_ns();
+    w.taken.store(n + 1, std::memory_order_release);
+}
+std::string place_name(std::uintptr_t pc) {
+    HMODULE module = nullptr;
+    char full[MAX_PATH] = {}, part[MAX_PATH + 40];
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCSTR>(pc), &module)) GetModuleFileNameA(module, full, MAX_PATH);
+    const char *base = std::strrchr(full, '\\');
+    std::snprintf(part, sizeof part, " %s+0x%llx", module ? (base ? base + 1 : full) : "?", static_cast<unsigned long long>(pc - reinterpret_cast<std::uintptr_t>(module)));
+    return part;
+}
+}  // namespace
+
+void stacks_watch(unsigned thread) {
+    if (thread > 1 || !stacks_on() || watched()[thread].thread.load(std::memory_order_relaxed)) return;
+    HANDLE own = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &own, THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0)) return;
+    watched()[thread].thread.store(own, std::memory_order_release);
+    static std::atomic<bool> started{false};
+    if (started.exchange(true)) return;
+    std::fprintf(stderr, "[hitch-stack] the window thread and the emulation thread are looked at every millisecond (PS2_HITCH_STACKS)\n");
+    std::thread([] {
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> l(looking());
+                if (g_looks_over) return;
+                look_at(watched()[0]);
+                look_at(watched()[1]);
+            }
+            Sleep(1);
+        }
+    }).detach();
+}
+
+// Reading a stack asks Windows which library an address belongs to, under a lock that loading and unloading a library also takes. A thread
+// stopped inside such a load is never let go again: the program stood still for good while its window closed (24/12, SDL_Quit). For the same
+// reason a look can hold a thread for as long as another one loads a library: confirm a hitch with the looks off.
+void stacks_end() {
+    std::lock_guard<std::mutex> l(looking());
+    g_looks_over = true;
+}
+
+void stacks_tell(unsigned thread, double last_ms) {
+    if (thread > 1 || !stacks_on() || !watched()[thread].thread.load(std::memory_order_relaxed)) return;
+    Watched &w = watched()[thread];
+    const std::int64_t from = now_ns() - static_cast<std::int64_t>(last_ms * 1e6);
+    const std::uint32_t end = w.taken.load(std::memory_order_acquire);
+    std::map<std::vector<std::uintptr_t>, unsigned> places;  // (two places in one function are one)
+    unsigned seen = 0;
+    for (std::uint32_t n = end; n && end - n < kStackSamples - 64; --n) {
+        const StackSample &s = w.ring[(n - 1) % kStackSamples];
+        if (s.at < from) break;
+        std::vector<std::uintptr_t> key(s.pc, s.pc + std::min<std::uint32_t>(s.depth, 22));
+        if (!key.empty()) {
+            DWORD64 image = 0;
+            if (PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(key[0], &image, nullptr)) key[0] = static_cast<std::uintptr_t>(image + f->BeginAddress);
+        }
+        ++places[key];
+        ++seen;
+    }
+    std::vector<std::pair<unsigned, const std::vector<std::uintptr_t> *>> by_count;
+    for (const auto &p : places) by_count.emplace_back(p.second, &p.first);
+    std::sort(by_count.begin(), by_count.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    for (std::size_t i = 0; i < by_count.size() && i < 12; ++i) {
+        std::string line;
+        for (const std::uintptr_t pc : *by_count[i].second) line += place_name(pc);
+        std::fprintf(stderr, "[hitch-stack] %s thread, %u of %u looks in %.0f ms:%s\n", thread ? "emulation" : "window", by_count[i].first, seen, last_ms, line.c_str());
+    }
+}
+#else
+void stacks_watch(unsigned) {}
+void stacks_tell(unsigned, double) {}
+void stacks_end() {}
+#endif
 
 double thread_cpu_ms() {
 #ifdef _WIN32

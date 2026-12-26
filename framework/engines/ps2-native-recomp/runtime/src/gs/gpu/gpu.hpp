@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2/state.hpp"
+#include <memory>
 #include "../gs.hpp"
 
 #include <cstdint>
@@ -36,6 +38,10 @@ void flush();
 // The frame of the vblank the GS side has reached (the window thread runs behind the game with the queue): the clock of the film
 // smoothing (g_upload_frame), so that an upload and the picture that shows it are timed alike.
 void vblank_seen(std::uint64_t frame);
+void mid_mark(std::uint32_t reg, std::uint64_t value);
+void mid_rate(int hz);     // 60 FPS on (60) or off (0) while the game runs: from the next picture
+void mid_tick();            // PS2_MID=<pictures a second> (prototype): shows a picture when the screen is due one
+int mid_wait(int timeout_ms);
 void texflush();
 void wait_idle();
 void download(std::uint8_t *memory, std::uint32_t offset = 0, std::uint32_t bytes = kMemorySize);
@@ -54,6 +60,10 @@ void trip_save(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes);
 bool trip_restore(std::uint32_t slot, std::uint32_t offset, std::uint32_t bytes);
 void trip_read(std::uint32_t slot, std::uint32_t bytes, std::uint8_t *out);
 void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vector<std::uint32_t> &clut);
+// The same without waiting (ps2/state.hpp, Later): false when it cannot be done now (read_state then). state_copy_poll: the drawing
+// thread, often: hands the copy over once the chip has made it, and lets it go once it was read.
+bool copy_state(const std::shared_ptr<ps2::state::Later> &later);
+void state_copy_poll();
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut);
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);

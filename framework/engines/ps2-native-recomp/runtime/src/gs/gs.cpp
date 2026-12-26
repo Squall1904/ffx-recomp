@@ -1146,6 +1146,9 @@ void write(std::uint32_t reg, std::uint64_t value) {
         feed_image(reinterpret_cast<const std::uint8_t *>(&value), 8);
         break;
     case 0x60: case 0x61: case 0x62:
+#ifdef PS2_GPU
+        if (gpu_on()) gpu::mid_mark(reg, value);
+#endif
         if (!queue::active() && !g_path1_drawing) signal(reg, value);
         break;
     default:
@@ -2031,7 +2034,16 @@ void post_present() {
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
 }
 
+int mid_wait(int timeout_ms) {
+#ifdef PS2_GPU
+    if (gpu_on()) return gpu::mid_wait(timeout_ms);
+#endif
+    return timeout_ms;
+}
 Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_present, double budget_ms) {
+#ifdef PS2_GPU
+    if (gpu_on()) gpu::mid_tick();
+#endif
     queue::role() = queue::Role::Render;
     queue::Header h;
     const std::uint8_t *payload = nullptr;
@@ -2042,9 +2054,16 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     static std::uint32_t messages[16] = {}, last_frame = 0;
     static double cpu_at_start = 0;
     const bool hitch_on = hitch::on();
+    if (hitch_on) hitch::stacks_watch(0);
     trip::serve_all();
+#ifdef PS2_GPU
+    if (gpu_on()) gpu::state_copy_poll();
+#endif
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
         trip::serve_all();  // a thread that touched a depth download's memory waits for its bytes
+#ifdef PS2_GPU
+        if (gpu_on()) gpu::mid_tick();
+#endif
         if (!(n & 7u) && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() > budget_ms) return Rendered::busy;
         bool presented = false;
         hitch::Clock::time_point step_start{};
@@ -2135,6 +2154,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
                     for (unsigned k = 0; k < 16; ++k)
                         if (messages[k]) std::fprintf(stderr, " %s %u msgs %.1f ms;", k < sizeof names / sizeof *names ? names[k] : "other", messages[k], busy[k]);
                     std::fprintf(stderr, "\n");
+                    hitch::stacks_tell(0, total + 5);
                 }
                 for (unsigned k = 0; k < 16; ++k) busy[k] = 0, messages[k] = 0;
                 cpu_at_start = 0;
@@ -2252,6 +2272,20 @@ void render_state(ps2::state::Stream &s) {
     std::uint32_t scale = 1;
 #ifdef PS2_GPU
     if (s.saving() && gpu_on()) {
+        if (ps2::state::Writer *w = s.writer(); w && w->can_wait) {
+            auto later = std::make_shared<ps2::state::Later>();
+            if (gpu::copy_state(later)) {  // the pieces left out here go in on the writing thread
+                later->memory_at = w->out.size();
+                scale = later->scale;
+                s.pod(scale);
+                s.count(later->vram_words);
+                later->vram_at = w->out.size();
+                s.count(later->clut_words);
+                later->clut_at = w->out.size();
+                w->later = later;
+                return;
+            }
+        }
         gpu::download(g_memory);
         gpu::read_state(vram, scale, clut);
     }

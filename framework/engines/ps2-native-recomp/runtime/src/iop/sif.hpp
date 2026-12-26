@@ -31,6 +31,12 @@ std::string iop_thread_rpc_wait(int thread, int queue);
 // How many SIF commands with this id came from the EE with no IOP handler for them this run (dropped, as the console does).
 std::uint64_t unhandled_commands(std::uint32_t cid);
 
+// (twin) For the second sound side (twin.cpp): the server behind a call's endpoint (guest: a module of the game's own has it), and whether a call of the
+// main processor still has no answer.
+std::uint32_t call_server(std::uint32_t endpoint, bool &guest);
+bool open_calls();
+void forget_calls();
+
 void register_hle_server(std::uint32_t id, HleServer server);
 void complete_call(std::uint32_t id);
 

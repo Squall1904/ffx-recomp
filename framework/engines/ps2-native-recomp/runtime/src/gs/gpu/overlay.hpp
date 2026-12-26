@@ -5,6 +5,7 @@
 // Called on the thread that presents (the window thread in a run with threads, the emulation thread in a run with one).
 
 #include <cstdint>
+#include <vector>
 
 namespace ps2::gs::gpu {
 
@@ -19,5 +20,10 @@ std::uint64_t present_gaps_seen();
 float present_gap(std::uint64_t i);
 // Fast forward (the quick menu's Game speed): presents leave as they come, not on the refresh's grid (pace_present).
 void set_fast(bool on);
+
+// The keyboard's keys as button icons (ps2::button_icons() 4), drawn by the window (quickmenu::Menu::draw_keys) with the names of the keys the player chose: the game's sheet
+// of buttons at four times its size and at its size, straight alpha as in the icons' files (0 keeps the texel, 1 clears it); r1, r2: small letters for the turn list's boxes,
+// 8 rows of 5 (bit 4 the left one), or null.
+void set_key_icons(std::vector<std::uint32_t> hd, std::vector<std::uint32_t> lo, const std::uint8_t *r1, const std::uint8_t *r2);
 
 }  // namespace ps2::gs::gpu

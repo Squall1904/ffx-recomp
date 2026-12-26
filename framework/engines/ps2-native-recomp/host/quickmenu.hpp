@@ -6,6 +6,7 @@
 // the system's Segoe UI through GDI on Windows, else a built-in 5 x 8 pixel font, our own), which the window lays over the game's picture: the WebGPU present pass (runtime/src/gs/gpu/overlay.hpp) or the SDL renderer. The game itself,
 // its saved pictures and its save states never see it.
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -18,7 +19,8 @@ enum class Command {
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
     key_defaults,  // keys page: put back the default keys (asked once, like Quit)
-    icons,         // the button icons of the game's prompts: Auto, PlayStation, Xbox
+    nintendo,      // a Nintendo controller's buttons as in the game's Switch version (A confirms): on or off
+    icons,         // the button icons of the game's prompts: Auto, PlayStation, Xbox, Nintendo
     fps,           // the FPS box in the corner (host/fps_meter.cpp): on or off
     speed,         // fast forward: 1x (the game's own speed) to 4x, for this run only (F6 switches between 1x and the last speed)
     game_options,  // the main menu's entry that opens the Game options page (the game's own options: what its launcher also shows)
@@ -28,6 +30,11 @@ enum class Command {
     back_page,     // a sub page's Back line
     preset,        // Picture page: resolution, anti-aliasing, look and text at once (Light, Balanced, Quality; Custom when none fits)
     detail,        // Picture page: texture detail (the last step brings out the textures' own detail), on or off, at once
+    hd_scenery,    // Picture page: the painted scenery made HD on this PC, on or off, from the next start
+    hd_world,      // Picture page: the textures of the 3D world made HD on this PC, on or off, from the next start
+    film_hd,       // Picture page: the films made HD on this PC, on or off, from the next start
+    fps60,         // Display page: pictures in between the game's own, up to 60 a second, on or off, at once
+    display_page,  // the main menu's entry that opens the Display page (shape, full screen, 60 FPS, FPS box, video memory), as the launcher's tab
     distant,       // Picture page: distant textures smooth or normal (four reads of a texture seen small), from the next start
     restart,       // the game starts again as at power-on (asked once, like Quit; the memory card stays as it is)
     vram           // Picture page: the video memory line in the corner, on or off (apart from the FPS box, 21/12)
@@ -46,6 +53,13 @@ struct Values {
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
     bool detail = false;        // texture detail on
+    bool hd_now = false, hd_next = false;  // the painted scenery made HD: this run's, and what keys.ini gives at the next start
+    bool hd_locked = false;  // PS2_HD_SCENERY is set
+    bool world_now = false, world_next = false;  // the 3D world made HD: this run's, and keys.ini's for the next start
+    bool world_locked = false; // PS2_HD_TEXTURES is set
+    bool film_now = false, film_next = false;  // the films made HD: this run's, and keys.ini's for the next start
+    bool film_locked = false;  // PS2_FILM_HD is set
+    bool fps60 = false;        // pictures in between, on
     bool distant_now = false, distant_next = false;  // distant textures smooth: this run's, and keys.ini's for the next start
     bool distant_locked = false;  // PS2_MIN_FILTER is set
     bool fullscreen = false;
@@ -56,8 +70,10 @@ struct Values {
     std::string load_choice;  // Quick load: which quick save Enter loads ("1/5 · 17/12 17:46"), chosen with left and right
     std::vector<std::uint32_t> load_thumb;  // that save's small picture (RGBA, red in the low byte), shown while Quick load is highlighted
     int load_thumb_w = 0, load_thumb_h = 0;
-    int icons_choice = -1;  // the button icons: -1 auto, 0 PlayStation, 1 Xbox
-    int icons_now = 1;      // the ones in use (auto: by the controller)
+    bool nintendo = true;   // a Nintendo controller: A confirms
+    int icons_choice = -1;  // the button icons: -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys
+    int icons_now = 1;      // the ones in use (as ps2::button_icons; auto: by what is being used)
+    int icons_pad = 1;      // the controller's, for the menu's own hints
     bool pad = false;       // the menu is used with a controller (opened by L3 + R3, or its buttons used last): the hints show its buttons
     // the keys page: one row per button (label and its keys, in the order of keys.ini) and a message line (what the last change did)
     struct KeyRow {
@@ -115,14 +131,18 @@ public:
     static void draw_status(int window_width, int window_height, const std::string &text, Picture &out);
     static void draw_line(int window_width, int window_height, int x, int y, const std::string &text, Picture &out);   // small text at x, y (under the FPS box)
     // The film skip prompt in the bottom right corner: "Press [triangle / Y] to skip" at the start of a film, "Press [triangle / Y]
-    // again to skip" after the first press (`again`; xbox: the Y button's drawing)
-    static void draw_skip(int window_width, int window_height, bool xbox, bool again, const std::string &key, Picture &out);   // key: a keyboard key's name in place of the button
+    // again to skip" after the first press (`again`; layout: the button's drawing, as icons_choice)
+    static void draw_skip(int window_width, int window_height, int layout, bool again, const std::string &key, Picture &out);   // key: a keyboard key's name in place of the button
+    // The keyboard's keys in the places of the game's sheet of buttons (gpu.cpp set_key_icons). labels: keymap::key_label of triangle, cross, circle, square, L1, L2, R1, R2, Select,
+    // Start, up, down, left and right. hd is four times the size of the game's sheet, lo as large as it.
+    static void draw_keys(const std::array<std::string, 14> &labels, Picture &hd, Picture &lo);
+    static bool small_letter(const std::string &label, std::uint8_t (&rows)[8]);   // one letter, 5 x 8 pixels (bit 4 the left one); false: not one letter
 
 private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, keys, options, picture, controls } page_ = Page::main;
+    enum class Page { main, keys, options, picture, controls, display } page_ = Page::main;
     int sub_selected_ = 0;     // the Controls page's highlight while the keys page (opened from it) is shown
     int option_rows_ = 0;
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown

@@ -1,3 +1,4 @@
+#include "../ipu/film_reader.hpp"
 #include "kernel.hpp"
 #include "sif.hpp"
 
@@ -78,6 +79,7 @@ std::atomic<std::uint64_t> g_film_frame{0};   // the frame of the last read of a
 std::uint32_t g_film_next = 0;                // the sector after the last read of the film
 std::uint32_t g_film_header = 0;              // where the game read the film's header (EE address)
 std::atomic<std::uint32_t> g_film_serial{0}; // films started (header reads) so far
+std::atomic<std::uint64_t> g_film_name{0};    // of the film that plays: made from the sizes of its pictures, which its header says (ipu/film_reader.hpp)
 std::uint64_t g_film_started = 0;              // the frame of the last header read
 bool g_film_find = false;                      // a state was loaded: look for a film's header in memory at the next large read
 std::uint32_t g_film_index_then = 0;           // the game's film frame counter at that read (a count left from before)
@@ -86,12 +88,21 @@ constexpr std::uint64_t kFilmGap = 200;       // frames without a read of the fi
 constexpr std::uint32_t kFilmSizes = 0x80;
 std::uint32_t g_film_max_frames = 0;           // room for frame sizes in the header the game read (one sector or more: long films have up to ~41)
 constexpr std::uint32_t kFilmHeaderMost = 64;  // sectors
-std::uint64_t skip_at() {
-    static const std::uint64_t at = [] {
+// (tests: a frame, or several with commas; a film skipped in play is not in the pad recording)
+std::uint64_t skip_at(std::size_t which) {
+    static const std::vector<std::uint64_t> at = [] {
+        std::vector<std::uint64_t> list;
         const char *v = std::getenv("PS2_FILM_SKIP_AT");
-        return v ? std::strtoull(v, nullptr, 10) : 0ull;
+        while (v && *v) {
+            char *end = nullptr;
+            const std::uint64_t one = std::strtoull(v, &end, 10);
+            if (end == v) break;
+            if (one) list.push_back(one);
+            v = *end == ',' ? end + 1 : end;
+        }
+        return list;
     }();
-    return at;
+    return which < at.size() ? at[which] : 0;
 }
 // PS2_FILM_FILE: "index u32 <address>" (the frame of the film shown) and "total u32 <address>" (the film's number of frames, which
 // the game's player counts to); 0 when not given
@@ -188,6 +199,18 @@ void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
 }
 
 std::uint32_t film_serial() { return g_film_serial.load(); }   // changes when a film starts
+std::uint64_t film_name() { return g_film_name.load(); }       // 0: none so far
+namespace {
+void name_film(std::uint32_t header) {   // (EE address)
+    std::vector<std::uint32_t> sizes;
+    for (std::uint32_t i = 0, n = 0; i < g_film_max_frames && header + kFilmSizes + i * 4 + 4 <= ps2::kRamSize; ++i) {
+        std::memcpy(&n, ps2::g_ram + header + kFilmSizes + i * 4, 4);
+        if (!n) { g_film_name = ps2::ipu::film_name(sizes.data(), sizes.size()); return; }
+        sizes.push_back(n);
+    }
+    g_film_name = 0;
+}
+}
 std::uint64_t film_skip_until() { return g_film_skip_until.exchange(0); }   // (see g_film_skip_until) taken once, 0: none
 bool film_streaming();
 // the film's pictures are on the screen: its frame counter (PS2_FILM_FILE index) has started, or ~1.5 s after its header without one
@@ -318,9 +341,9 @@ void film_tick() {
             film_hold_still((g_film_end_tries & 1u) != 0);
         }
     }
-    static bool done = false;
-    if (done || !skip_at() || ps2::frames_run() < skip_at() || !film_streaming()) return;
-    done = true;
+    static std::size_t done = 0;
+    if (!skip_at(done) || ps2::frames_run() < skip_at(done) || !film_streaming()) return;
+    ++done;
     skip_film();
 }
 
@@ -343,10 +366,11 @@ void install_cdvdfsv() {
         if (j.b >= 1 && j.b <= kFilmHeaderMost && at + j.b * disc::kSector <= ps2::kRamSize && film_header(ps2::g_ram + at)) {   // a film starts
             g_film_header = at;
             g_film_max_frames = (j.b * disc::kSector - kFilmSizes) / 4;
+            name_film(at);
             g_film_serial.fetch_add(1);
             g_film_started = ps2::frames_run();
             if (const std::uint32_t index = film_places().index; index && index + 4 <= ps2::kRamSize) std::memcpy(&g_film_index_then, ps2::g_ram + index, 4);
-            std::fprintf(stderr, "[film] a film starts at frame %llu (header at 0x%08X)\n", static_cast<unsigned long long>(g_film_started), at);
+            std::fprintf(stderr, "[film] a film starts at frame %llu (header at 0x%08X, film %016llx)\n", static_cast<unsigned long long>(g_film_started), at, static_cast<unsigned long long>(g_film_name.load()));
             g_film_next = j.a + j.b;
             g_film_read = 0;
             g_film_frame = std::max<std::uint64_t>(1, ps2::frames_run());
@@ -363,6 +387,7 @@ void install_cdvdfsv() {
             }
             if (found) {
                 g_film_header = found;
+                name_film(found);
                 g_film_next = j.a + j.b;
                 g_film_read = 0;
                 g_film_started = ps2::frames_run();

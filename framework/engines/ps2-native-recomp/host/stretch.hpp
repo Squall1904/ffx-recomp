@@ -72,6 +72,7 @@ struct PipeConfig {
     double pace_ms = 80.0;        // the emulation waits while more than this is waiting
     double pace_stretch_ms = 120.0;  // minimum recovery headroom; a long recent gap may require more
     double restart_ms = 50.0;     // after running dry: play again once this much is waiting
+    double refill_ms = 80.0;      // after flush(): this much silence goes before the game's next sound
 };
 
 struct PipeStats {
@@ -104,6 +105,8 @@ public:
 
     // ---- emulation thread. `now` is seconds on one steady clock, the same one render() gets.
     void push(const std::int16_t *lr, std::size_t frames, double now);
+    // This much more may wait before new sound is dropped (sound that was made before its time: twin.cpp).
+    void allow_more(double ms) { more_ms_ = ms; }
     // Once per video frame, before the wait for the sound: how fast the game runs is measured between these.
     void frame(double now);
     // Seconds the emulation spent waiting for the sound (that is not slowness of the game).
@@ -114,8 +117,13 @@ public:
     bool full() const { return queued_ms() > pace_limit_ms_; }
     // The tempo now: 1 plays as made, 0.5 twice as slow.
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
-    // Drop what is waiting (a state was loaded); the device thread does it before its next block.
-    void flush() { flush_.store(true, std::memory_order_relaxed); }
+    // Drop what is waiting (a state was loaded); the device thread does it before its next block. The sound then goes on behind refill_ms of
+    // silence: from an empty queue it ran dry and was stretched for seconds, and the clock-paced game ran its frames 1% short until enough
+    // waited again (back to 1x from 4x, 24/12).
+    void flush() {
+        flush_.store(true, std::memory_order_relaxed);
+        refill_.store(true, std::memory_order_release);
+    }
 
     // ---- device thread. Fills `frames` frames. `overlay` (may be null) is applied to the whole block, before the taps see it.
     void render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t) = nullptr);
@@ -136,7 +144,7 @@ private:
 
     PipeConfig config_;
     Stretcher stretcher_;
-    std::atomic<bool> flush_{false};
+    std::atomic<bool> flush_{false}, refill_{false};
     std::atomic<double> position_{0.0}, tempo_{1.0}, last_push_{-1.0};
     std::atomic<double> device_block_ms_{0.0};  // callback granularity, for recovery headroom
     std::atomic<double> rate_{1.0}, frame_gap_{0.0};  // from the emulation thread: speed of the game, longest recent frame (seconds)
@@ -149,7 +157,7 @@ private:
     std::vector<Mark> marks_;
     std::size_t marks_next_ = 0, marks_count_ = 0;
     double alive_ = 0.0, last_push_t_ = -1.0, wait_since_ = 0.0;
-    double pace_limit_ms_, pace_frame_time_ = -1.0;
+    double pace_limit_ms_, pace_frame_time_ = -1.0, more_ms_ = 0.0;
     std::uint64_t pushed_ = 0, dropped_ = 0;
 
     // device thread only

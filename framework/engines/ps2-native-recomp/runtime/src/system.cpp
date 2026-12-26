@@ -20,6 +20,7 @@
 #include "ps2/os.hpp"
 #include "ps2/pace.hpp"
 #include "ps2/state.hpp"
+#include "ps2/twin.hpp"
 #include "ps2/state_request.hpp"
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
@@ -199,7 +200,45 @@ void dump_frame() {
     std::fclose(f);
 }
 
+// (tests) PS2_TEST_TOUR=<file>: the game itself taken from place to place: at each line's frame, its room, entrance and moment of the story, as the game's own
+// scripts ask for them (PAL: the save data at 0x3194D0, the request at 0x580E44). walk: the stick in circles and the confirm button now and then (0: the button alone; 2: nothing)
+void test_tour() {
+    struct Stop { std::uint64_t frame; unsigned room, entrance; int story, walk; };
+    static const std::vector<Stop> stops = [] {
+        std::vector<Stop> v;
+        if (const std::string path = os::env("PS2_TEST_TOUR"); !path.empty())
+            if (std::ifstream in(os::path(path)); in) {
+                std::string line;
+                while (std::getline(in, line)) {
+                    Stop s{};
+                    unsigned long long f = 0;
+                    if (std::sscanf(line.c_str(), "%llu %u %u %d %d", &f, &s.room, &s.entrance, &s.story, &s.walk) == 5) s.frame = f, v.push_back(s);
+                }
+            }
+        return v;
+    }();
+    if (stops.empty()) return;
+    static std::size_t at = 0;
+    const auto u16 = [](std::uint32_t a) { return static_cast<unsigned>(g_ram[a] | (g_ram[a + 1] << 8)); };
+    while (at < stops.size() && stops[at].frame <= g_frames) {
+        const Stop &s = stops[at++];
+        std::fprintf(stderr, "[tour] %llu: leaving room %u (story %u, battle %u) for %u/%u, story %d\n", static_cast<unsigned long long>(g_frames), u16(0x3194D0), u16(0x31A0BC), g_ram[0x3151B0], s.room, s.entrance, s.story);
+        g_ram[0x3194DD] = g_ram[0x3194DC], g_ram[0x3194D2] = g_ram[0x3194D0], g_ram[0x3194D3] = g_ram[0x3194D1];
+        g_ram[0x3194D0] = static_cast<std::uint8_t>(s.room), g_ram[0x3194D1] = static_cast<std::uint8_t>(s.room >> 8), g_ram[0x3194DC] = static_cast<std::uint8_t>(s.entrance);
+        if (s.story >= 0) g_ram[0x31A0BC] = static_cast<std::uint8_t>(s.story), g_ram[0x31A0BD] = static_cast<std::uint8_t>(s.story >> 8);
+        g_ram[0x580E44] = 1, g_ram[0x580E45] = g_ram[0x580E46] = g_ram[0x580E47] = 0;
+    }
+    if (!at) return;
+    const Stop &s = stops[at - 1];
+    const std::uint64_t t = g_frames - s.frame;
+    const int side = static_cast<int>(t / 60 % 4);
+    const bool go = s.walk == 1 && t > 150;
+    set_pad_axis(2, go && side == 1 ? 0xFF : go && side == 3 ? 0x00 : 0x80, 0), set_pad_axis(3, go && side == 0 ? 0x00 : go && side == 2 ? 0xFF : 0x80, 0);
+    set_pad_buttons(s.walk != 2 && t > 100 && t % 100 < 4 ? 0x4000 : 0, 0);
+}
+
 void apply_presses() {
+    test_tour();
     // Once the last press is over the pad is left alone, so the web page's live input works after a scripted start.
     std::uint64_t last = 0;
     for (const Press &p : g_options.presses) last = std::max<std::uint64_t>(last, p.frame + p.frames);
@@ -279,8 +318,8 @@ void time_frames() {
 // and every frame, so an option changed in the menu takes effect on the next picture. Flag 0: the picture is 16:9 or stretched (a
 // game's widescreen patch, switched by the picture shape).
 constexpr std::uint32_t kHostFlags = 0x00010000u;
-std::atomic<bool> g_host_flags[4] = {false, [] { const char *v = std::getenv("PS2_HOST_FLAG1"); return v && *v && *v != '0'; }(), false, false};
-std::atomic<bool> g_host_flag_used[4] = {false, true, false, false};  // flags 2 and 3 are written only once something switched them
+std::atomic<bool> g_host_flags[4] = {false, [] { const char *v = std::getenv("PS2_HOST_FLAG1"); return v && *v && *v != '0'; }(), [] { const char *v = std::getenv("PS2_HOST_FLAG2"); return v && *v && *v != '0'; }(), false};
+std::atomic<bool> g_host_flag_used[4] = {false, true, false, false};  // flags 2 and 3 are written only once something switched them (2, PS2_HOST_FLAG2: Skip films, for the window only)
 void write_host_flags() {
     st16(kHostFlags, g_options.widescreen && !g_options.stretch ? 1u : 0u);   // stretch: the console's own picture, stretched
     // flag 1, PS2_HOST_FLAG1=1: a game option switched in the translation (Final Fantasy X: Al Bhed subtitles translated, the launcher's
@@ -558,10 +597,17 @@ void ram_find() {
 //         a rise of the value (in each of the c places) is made k times as big; the word at +offset rises by the same extra
 //   share <name> <size> <addr> stride <n> count <c> [pair <offset>] [if <size> <offset> &<mask>]
 //         when some of the c places rise, the others (those whose word at +offset has a bit of the mask) rise by the biggest rise too
-//   set   <name> <size> <addr> |= <mask>     or     set <name> <size> <addr> = <value>     (kept so)
+//   set   <name> <size> <addr> [stride <n> count <c>] |= <mask>     or     ... = <value>     (kept so)
+//   copy  <name> <size> <addr> from <addr> stride <n> count <c>     (the places kept the same as those of the second list)
+//         gain: [paid <size> <addr>]: what that other place gathered (a rule above already multiplied it) is not multiplied again when it arrives here; what is still
+//         on its way when that place starts again from less is forgotten
+//         set and copy: [who <size> <addr> <stride> &<mask>]: only the places whose number has a bit of the mask in that third list
 namespace cheats {
 struct Cheat {
-    int kind = 0;  // 0 gain, 1 share, 2 set
+    int kind = 0;  // 0 gain, 1 share, 2 set, 3 copy
+    std::uint32_t from = 0, who_size = 0, who_addr = 0, who_stride = 0, who_mask = 0;
+    std::uint32_t paid_size = 0, paid_addr = 0, paid_last = 0;
+    std::uint64_t owed = 0;   // of what "paid" gathered: not here yet
     std::uint32_t size = 4, addr = 0, stride = 0, count = 1, pair = 0, times = 1, max = 0xFFFFFFFFu, value = 0;
     bool has_pair = false, or_mask = false, has_if = false;
     bool display = false;  // "display": changes only what is shown (a game option, not a cheat): the run's achievements stay normal
@@ -612,8 +658,8 @@ void load() {
         if (list.find("," + w[1] + ",") == std::string::npos) continue;
         Cheat c;
         c.name = w[1];
-        bool ok = (w[0] == "gain" || w[0] == "share" || w[0] == "set") && size_of(w[2], c.size) && number(w[3], c.addr);
-        c.kind = w[0] == "gain" ? 0 : w[0] == "share" ? 1 : 2;
+        bool ok = (w[0] == "gain" || w[0] == "share" || w[0] == "set" || w[0] == "copy") && size_of(w[2], c.size) && number(w[3], c.addr);
+        c.kind = w[0] == "gain" ? 0 : w[0] == "share" ? 1 : w[0] == "copy" ? 3 : 2;
         for (std::size_t i = 4; ok && i < w.size(); ++i) {
             const std::string &k = w[i];
             const bool more = i + 1 < w.size();
@@ -624,6 +670,10 @@ void load() {
             else if (k == "max" && more) ok = number(w[++i], c.max);
             else if (k == "if" && i + 3 < w.size() && w[i + 3].size() > 1 && w[i + 3][0] == '&')
                 ok = size_of(w[i + 1], c.if_size) && number(w[i + 2], c.if_off) && number(w[i + 3].substr(1), c.if_mask), c.has_if = true, i += 3;
+            else if (k == "from" && more) ok = number(w[++i], c.from);
+            else if (k == "paid" && i + 2 < w.size()) ok = size_of(w[i + 1], c.paid_size) && number(w[i + 2], c.paid_addr), i += 2;
+            else if (k == "who" && i + 4 < w.size() && w[i + 4].size() > 1 && w[i + 4][0] == '&')
+                ok = size_of(w[i + 1], c.who_size) && number(w[i + 2], c.who_addr) && number(w[i + 3], c.who_stride) && number(w[i + 4].substr(1), c.who_mask), i += 4;
             else if (k == "|=" && more) ok = number(w[++i], c.value), c.or_mask = true;
             else if (k == "=" && more) ok = number(w[++i], c.value);
             else if (k == "display") c.display = true;
@@ -644,8 +694,22 @@ void load() {
 }
 // the gate of the events failed (a new game, the title screen): the next check only takes the values in
 const bool g_cheat_log = [] { const char *v = std::getenv("PS2_CHEATS_LOG"); return v && *v && *v != '0'; }();
+bool g_open = false;
 void forget() {
     for (Cheat &c : g_cheats) c.seen = false;
+    g_open = false;
+}
+// what has to stay as it is, or to follow another list: in every frame, because the game may use it right after it changes
+void hold() {
+    if (!g_open) return;
+    for (Cheat &c : g_cheats) {
+        if (c.kind < 2) continue;
+        for (std::uint32_t i = 0; i < c.count; ++i) {
+            if (c.who_size && !(get(c.who_size, c.who_addr + i * c.who_stride) & c.who_mask)) continue;
+            const std::uint32_t a = c.addr + i * c.stride, v = get(c.size, a), want = c.kind == 3 ? get(c.size, c.from + i * c.stride) : c.or_mask ? (v | c.value) : c.value;
+            if (v != want) put(c.size, a, want);
+        }
+    }
 }
 void tick(bool loaded) {
     static bool ready = false;
@@ -655,21 +719,23 @@ void tick(bool loaded) {
         load();
         if (g_cheats.empty()) std::fprintf(stderr, "[cheats] none on\n");
     }
+    g_open = true;
     for (Cheat &c : g_cheats) {
-        if (c.kind == 2) {
-            const std::uint32_t v = get(c.size, c.addr);
-            const std::uint32_t want = c.or_mask ? (v | c.value) : c.value;
-            if (v != want) put(c.size, c.addr, want);
-            continue;
-        }
+        if (c.kind >= 2) continue;
         c.last.resize(c.count);
         std::vector<std::uint32_t> now(c.count);
         for (std::uint32_t i = 0; i < c.count; ++i) now[i] = get(c.size, c.addr + i * c.stride);
+        const std::uint32_t paid = c.paid_size ? get(c.paid_size, c.paid_addr) : 0;
+        if (!c.seen || loaded) c.owed = paid;
+        else if (paid > c.paid_last) c.owed += paid - c.paid_last;
         if (c.seen && !loaded) {
             if (c.kind == 0) {
                 for (std::uint32_t i = 0; i < c.count; ++i) {
                     if (now[i] <= c.last[i] || c.times <= 1) continue;
-                    const std::uint64_t rise = now[i] - c.last[i];
+                    std::uint64_t rise = now[i] - c.last[i];
+                    const std::uint64_t arrived = std::min(rise, c.owed);
+                    c.owed -= arrived, rise -= arrived;
+                    if (!rise) continue;
                     const std::uint64_t extra = std::min<std::uint64_t>(rise * (c.times - 1), c.max - std::min(c.max, now[i]));
                     const std::uint32_t a = c.addr + i * c.stride;
                     put(c.size, a, now[i] + static_cast<std::uint32_t>(extra));
@@ -693,11 +759,13 @@ void tick(bool loaded) {
                     }
             }
         }
+        if (c.seen && paid < c.paid_last) c.owed = paid;   // (only now: its last part may have arrived since the check before)
+        c.paid_last = paid;
         c.seen = true;
     }
     // the values after every cheat of this check (one cheat's extra is not another's rise at the next check)
     for (Cheat &c : g_cheats) {
-        if (c.kind == 2) continue;
+        if (c.kind >= 2) continue;
         c.last.resize(c.count);
         for (std::uint32_t i = 0; i < c.count; ++i) c.last[i] = get(c.size, c.addr + i * c.stride);
     }
@@ -730,7 +798,10 @@ void check() {
         load();
     }
     ram_find();
-    if (g_frames % 30 != 0) return;
+    if (g_frames % 30 != 0) {
+        cheats::hold();
+        return;
+    }
     bool earlier = g_earlier_next;
     if (g_has_jump) {
         const std::uint32_t now = read(g_jump);
@@ -746,6 +817,7 @@ void check() {
         return;
     }
     cheats::tick(earlier);
+    cheats::hold();
     if (g_rules.empty()) {
         g_earlier_next = false;
         return;
@@ -1124,6 +1196,7 @@ void vblank() {
     if (g_options.save_state_frame && g_frames == g_options.save_state_frame) g_state_request = g_file_state_request = true;
     if (quick::vblank_tick()) g_state_request = true;  // F5, F8 or F9 was pressed: served at the same safe point
     watch_film();
+    twin::vblank();
     schedule(hw::kEventVblank, now() + frame_cycles(), vblank);
 }
 
@@ -1227,7 +1300,7 @@ std::uint32_t video_scale() { return g_video_scale.load(std::memory_order_relaxe
 namespace {
 
 constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
-constexpr std::uint32_t kStateVersion = 10;
+constexpr std::uint32_t kStateVersion = 11;
 
 std::function<void()> event_action(int id, std::uint64_t at) {
     if (id == hw::kEventVblank) return vblank;
@@ -1298,7 +1371,7 @@ void machine_state(state::Stream &s) {
     // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
     // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
     // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp).
-    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 9))) throw std::runtime_error("state file from another version");
+    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 10))) throw std::runtime_error("state file from another version");
     s.set_version(version);
     s.tag("ee");
     s.pod(g_cpu);
@@ -1355,6 +1428,7 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
     try {
         state::Reader r(data, size);
         machine_state(r);
+        twin::forget();
         g_resumed = true;
 #ifndef __EMSCRIPTEN__
         rl_ach_save_loaded();          // unlocks right after this are not Ranked
@@ -1475,13 +1549,14 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
 
 void sync_iop() {
     const cost::Timer whole(cost::kSync);
-    const std::uint64_t t = now();
+    const std::uint64_t t = now(), before = std::min(t, g_iop_synced);
     if (t > g_iop_synced) {
         iop::run(t - g_iop_synced);
         g_iop_synced = t;
     }
     const cost::Timer pump_time(cost::kSifPump);
     sif::pump();
+    twin::run(t - before);   // (twin)
 }
 
 void request_iop_sync() {
@@ -1592,7 +1667,7 @@ void thread_tune(Who who) {
         unsigned long version, control, state;
     };
     if (!os::env("PS2_QOS").empty()) {
-        Throttling t{1, 1, 0};  // control EXECUTION_SPEED, state 0: never throttle
+        Throttling t{1, 5, 0};  // control EXECUTION_SPEED and IGNORE_TIMER_RESOLUTION, state 0: never throttle, and short waits stay short in a window that nobody sees
         static const bool process = SetProcessInformation(GetCurrentProcess(), 4, &t, sizeof t) != 0;  // ProcessPowerThrottling
         (void)process;
         SetThreadInformation(GetCurrentThread(), 4, &t, sizeof t);  // ThreadPowerThrottling
@@ -1822,7 +1897,12 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     }, budget_ms);
 }
 
-void wait_render_work(int timeout_ms) { gs::queue::render().wait_for_work(timeout_ms); }
+}
+namespace ps2::gs { int mid_wait(int timeout_ms); }
+namespace ps2 {
+void wait_render_work(int timeout_ms) {
+    if (const int ms = gs::mid_wait(timeout_ms); ms > 0) gs::queue::render().wait_for_work(ms);
+}
 void wake_render_thread() { gs::queue::render().wake(); }
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::copy_frame(rgba, width, height); }
 
@@ -1969,7 +2049,7 @@ void set_pad_connected(int pad, bool connected) {
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
-void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
+void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { twin::set_sink(std::move(sink)); }
 
 
 // ---------------------------------------------------------------------------------------------------------------- crash information

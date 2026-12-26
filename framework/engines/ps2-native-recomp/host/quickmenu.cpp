@@ -326,18 +326,19 @@ struct Entry {
     const char *key;
     const char *group_en, *group_pt;
 };
-const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls
+const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display
     static const std::vector<Entry> kMain = {
         {Command::resume, "F1", "GAME", "JOGO"}, {Command::save, "F5", "", ""}, {Command::load, "F8", "", ""}, {Command::speed, "F6", "", ""},
-        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""},
+        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""},
         {Command::controls_page, "", "", ""}, {Command::defaults, "", "", ""}, {Command::restart, "", "", ""}, {Command::quit, "", "", ""}};
     static const std::vector<Entry> kPicture = {
-        {Command::preset, "", "", ""}, {Command::look, "F2", "", ""}, {Command::aa, "", "", ""}, {Command::shape, "F3", "", ""}, {Command::scale, "", "", ""},
-        {Command::sharp_2d, "", "", ""}, {Command::detail, "", "", ""}, {Command::distant, "", "", ""}, {Command::fullscreen, "F11", "", ""},
-        {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
+        {Command::preset, "", "", ""}, {Command::scale, "", "", ""}, {Command::look, "F2", "", ""}, {Command::aa, "", "", ""}, {Command::sharp_2d, "", "", ""}, {Command::detail, "", "", ""},
+        {Command::distant, "", "", ""}, {Command::hd_scenery, "", "HD", "HD"}, {Command::hd_world, "", "", ""}, {Command::film_hd, "", "", ""}, {Command::back_page, "", "", ""}};   // (in the launcher's order: its Picture tab, then its HD tab)
+    static const std::vector<Entry> kDisplay = {
+        {Command::fps60, "", "", ""}, {Command::fullscreen, "F11", "", ""}, {Command::shape, "F3", "", ""}, {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
     static const std::vector<Entry> kControls = {
-        {Command::icons, "", "", ""}, {Command::keys, "", "", ""}, {Command::change_keys, "", "", ""}, {Command::back_page, "", "", ""}};
-    return page == 1 ? kPicture : page == 2 ? kControls : kMain;
+        {Command::icons, "", "", ""}, {Command::nintendo, "", "", ""}, {Command::keys, "", "", ""}, {Command::change_keys, "", "", ""}, {Command::back_page, "", "", ""}};
+    return page == 1 ? kPicture : page == 2 ? kControls : page == 3 ? kDisplay : kMain;
 }
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 
@@ -357,11 +358,17 @@ std::string label_of(Command c) {
     case Command::scale: return tr("Resolution", "Resolu\xC3\xA7\xC3\xA3o");
     case Command::sharp_2d: return tr("Text and menus", "Texto e menus");
     case Command::detail: return tr("Texture detail", "Detalhe das texturas");
+    case Command::hd_scenery: return tr("HD scenery", "Cen\xC3\xA1rios em HD");
+    case Command::hd_world: return tr("HD 3D world", "Mundo 3D em HD");
+    case Command::film_hd: return tr("HD films", "Filmes em HD");
+    case Command::fps60: return "60 FPS";
+    case Command::display_page: return tr("Display", "Ecr\xC3\xA3");
     case Command::distant: return tr("Distant textures", "Texturas ao longe");
     case Command::fullscreen: return tr("Full screen", "Ecr\xC3\xA3 inteiro");
     case Command::fps: return tr("Show FPS", "Mostrar FPS");
     case Command::vram: return tr("Show VRAM", "Mostrar VRAM");
     case Command::speed: return tr("Game speed", "Velocidade do jogo");
+    case Command::nintendo: return tr("Nintendo layout (A confirms)", "Disposi\xC3\xA7\xC3\xA3o Nintendo (A confirma)");
     case Command::icons: return tr("Button icons", "\xC3\x8D" "cones dos bot\xC3\xB5" "es");
     case Command::keys: return tr("Show keys", "Ver teclas");
     case Command::change_keys: return tr("Change keys", "Mudar teclas");
@@ -387,7 +394,7 @@ std::string value_of(Command c, const Values &v) {
     case Command::aa: return v.aa;
     case Command::shape: return v.shape;
     case Command::icons: {
-        const char *now = v.icons_now ? "Xbox" : "PlayStation";
+        const char *now = v.icons_now == 4 ? keymap::tr("Keyboard", "Teclado") : v.icons_now >= 2 ? "Nintendo" : v.icons_now ? "Xbox" : "PlayStation";
         return v.icons_choice < 0 ? std::string("Auto") + kDot + now : std::string(now);
     }
     case Command::scale:
@@ -399,6 +406,21 @@ std::string value_of(Command c, const Values &v) {
         const auto name = [](int n) { const int i = n >= 0 && n <= 2 ? n : 1; return std::string(keymap::tr(kNames[i], kNomes[i])); };
         if (v.sharp_locked) return name(v.sharp_now) + " (PS2_SHARP_2D)";
         return name(v.sharp_next) + (v.sharp_next != v.sharp_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
+    case Command::hd_scenery: {
+        const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligados") : keymap::tr("Off", "Desligados")); };
+        if (v.hd_locked) return name(v.hd_now) + " (PS2_HD_SCENERY)";
+        return name(v.hd_next) + (v.hd_next != v.hd_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
+    case Command::hd_world: {
+        const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligado") : keymap::tr("Off", "Desligado")); };
+        if (v.world_locked) return name(v.world_now) + " (PS2_HD_TEXTURES)";
+        return name(v.world_next) + (v.world_next != v.world_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
+    case Command::film_hd: {
+        const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligados") : keymap::tr("Off", "Desligados")); };
+        if (v.film_locked) return name(v.film_now) + " (PS2_FILM_HD)";
+        return name(v.film_next) + (v.film_next != v.film_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
     }
     case Command::distant: {
         const auto name = [](bool smooth) { return std::string(smooth ? keymap::tr("Smooth", "Suaves") : keymap::tr("Normal", "Normais")); };
@@ -434,19 +456,19 @@ void frame(Canvas &c, const Scale &u, int w, int h) {
 // The hints follow the controller when the menu is used with one (Values::pad, set at each drawing): a key written "@0" to "@3" is a
 // face button of the layout in use (top, right, bottom, left: Y B A X on an Xbox pad, triangle circle cross square on a PlayStation one),
 // drawn as the button itself; the others are written out ("L3 + R3", "LB / RB").
-bool g_hint_xbox = true;
-float pad_glyph_distance(bool xbox, int which, float px, float py, float d);
-std::uint32_t pad_glyph_colour(bool xbox, int which);
+int g_hint_layout = 1;   // (as ps2::button_icons)
+float pad_glyph_distance(int layout, int which, float px, float py, float d);
+std::uint32_t pad_glyph_colour(int layout, int which);
 int face_width(const Scale &u) { return u(22); }
 void face_button(Canvas &c, const Scale &u, int x, int mid_y, int which) {
     const int d = face_width(u), y = mid_y - d / 2;
     c.round_rect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, rgba(24, 26, 31, 255));
     c.outline(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, std::max(1.0f, u.k), rgba(110, 116, 126, 255));
     const float cx = x + d * 0.5f, cy = y + d * 0.5f;
-    const std::uint32_t col = pad_glyph_colour(g_hint_xbox, which);
+    const std::uint32_t col = pad_glyph_colour(g_hint_layout, which);
     for (int j = y; j < y + d; ++j)
         for (int i = x; i < x + d; ++i) {
-            const float cover = std::clamp(0.5f - pad_glyph_distance(g_hint_xbox, which, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d)), 0.0f, 1.0f);
+            const float cover = std::clamp(0.5f - pad_glyph_distance(g_hint_layout, which, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d)), 0.0f, 1.0f);
             if (cover > 0.0f) c.blend(i, j, col, cover);
         }
 }
@@ -524,16 +546,19 @@ void draw_flag(Canvas &c, const Scale &u, int lang, int x, int y, int w, int h, 
 }
 
 // The four face buttons of a layout, as small round buttons in a row ending at `right` (PlayStation: the green triangle, red circle, blue
-// cross and pink square; Xbox: Y, B, A, X in their colours), for the entry of the button icons and the launcher's choice. Returns the left end.
-std::uint32_t pad_glyph_colour(bool xbox, int which) {
+// cross and pink square; Xbox: Y, B, A, X in their colours; Nintendo: X, A, B, Y in white, as in the game's Switch version:
+// A, at the right, confirms), for the entry of the button icons and the launcher's choice. Returns the left end.
+std::uint32_t pad_glyph_colour(int layout, int which) {
     static const std::uint32_t kPs[4] = {rgba(64, 226, 160, 255), rgba(255, 102, 102, 255), rgba(124, 178, 232, 255), rgba(255, 105, 248, 255)};
     static const std::uint32_t kXb[4] = {rgba(242, 194, 27, 255), rgba(225, 55, 47, 255), rgba(96, 190, 43, 255), rgba(47, 127, 214, 255)};
-    return (xbox ? kXb : kPs)[which & 3];
+    return layout >= 2 ? rgba(236, 238, 242, 255) : (layout ? kXb : kPs)[which & 3];
 }
 // how far the point (in a button of diameter d, centre at 0, 0) is outside the glyph's stroke (negative inside)
-float pad_glyph_distance(bool xbox, int which, float px, float py, float d) {
-    const float s = d * 0.27f, stroke = d * (xbox ? 0.085f : 0.07f);
-    if (xbox) {  // the letters Y, B, A, X drawn from strokes
+float pad_glyph_distance(int layout, int which, float px, float py, float d) {
+    const float s = d * 0.27f, stroke = d * (layout ? 0.085f : 0.07f);
+    if (layout) {
+        if (layout >= 2 && which % 3 == 0) which = 3 - which;   // (X for the triangle, Y for the square)
+        else if (layout == 3) which = 3 - which;                // (by places: A for the circle, B for the cross)  // the letters Y, B, A, X drawn from strokes
         switch (which & 3) {
         case 0: return std::min({segment_distance(px, py, -s * 0.8f, -s, 0, 0), segment_distance(px, py, s * 0.8f, -s, 0, 0), segment_distance(px, py, 0, 0, 0, s)}) - stroke;
         case 1: {  // B: the upright and two bowls
@@ -556,18 +581,32 @@ float pad_glyph_distance(bool xbox, int which, float px, float py, float d) {
     default: return std::fabs(std::max(std::fabs(px), std::fabs(py)) - s * 0.85f) - stroke;  // square
     }
 }
-int pad_glyphs(Canvas &c, const Scale &u, int right, int mid_y, bool xbox, bool lit) {
+// a small keyboard, for the same entry when the icons are its keys
+int keyboard_glyph(Canvas &c, const Scale &u, int right, int mid_y, bool lit) {
+    const int w = u(44), h = u(24), x = right - w, y = mid_y - h / 2;
+    const std::uint32_t line = lit ? rgba(190, 196, 208, 255) : rgba(128, 134, 146, 255);
+    c.round_rect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h), static_cast<float>(u(5)), rgba(24, 26, 31, 255));
+    c.outline(static_cast<float>(x), static_cast<float>(y), static_cast<float>(w), static_cast<float>(h), static_cast<float>(u(5)), std::max(1.0f, u.k), line);
+    const float k = static_cast<float>(u(4)), step = (static_cast<float>(w) - static_cast<float>(u(12)) - k) / 5.0f;
+    for (int row = 0; row < 2; ++row)
+        for (int i = 0; i < 6; ++i) c.round_rect(static_cast<float>(x + u(6)) + step * static_cast<float>(i), static_cast<float>(y + u(5) + row * u(5)), k, static_cast<float>(u(3)), 1.0f, line);
+    c.round_rect(static_cast<float>(x + u(13)), static_cast<float>(y + u(16)), static_cast<float>(w - 2 * u(13)), static_cast<float>(u(3)), 1.0f, line);
+    return x;
+}
+int pad_glyphs(Canvas &c, const Scale &u, int right, int mid_y, int layout, bool lit) {
     const int d = u(22), gap = u(5);
-    // Xbox in its diamond order read left to right as Y B A X; PlayStation as triangle, circle, cross, square
-    for (int k = 3; k >= 0; --k) {
+    // Xbox in its diamond order read left to right as Y B A X; PlayStation as triangle, circle, cross, square; Nintendo as X A B Y (top, right, bottom, left)
+    for (int place = 3; place >= 0; --place) {
+        static constexpr int kNintendo[4] = {0, 2, 1, 3};
+        const int k = layout == 2 ? kNintendo[place] : place;   // (3: by places, as the PlayStation's)
         const int x = right - d, y = mid_y - d / 2;
         c.round_rect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, rgba(24, 26, 31, 255));
         c.outline(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, std::max(1.0f, u.k), lit ? rgba(150, 156, 168, 255) : rgba(92, 97, 106, 255));
         const float cx = x + d * 0.5f, cy = y + d * 0.5f;
-        const std::uint32_t col = pad_glyph_colour(xbox, k);
+        const std::uint32_t col = pad_glyph_colour(layout, k);
         for (int j = y; j < y + d; ++j)
             for (int i = x; i < x + d; ++i) {
-                const float dist = pad_glyph_distance(xbox, k, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d));
+                const float dist = pad_glyph_distance(layout, k, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d));
                 const float cover = std::clamp(0.5f - dist, 0.0f, 1.0f);
                 if (cover > 0.0f) c.blend(i, j, col, cover);
             }
@@ -587,7 +626,7 @@ int Menu::flag_at(int x, int y) const {
 }
 
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : 0).size());
+    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0).size());
 }
 
 void Menu::fit() {
@@ -657,14 +696,14 @@ Command Menu::choose() {
         back();
         return Command::none;
     }
-    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : 0)[static_cast<std::size_t>(selected_)].cmd;
+    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
     if (c == Command::back_page) {
         back();
         return c;
     }
-    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page) {
+    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page || c == Command::display_page) {
         main_selected_ = selected_;
-        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : Page::controls;
+        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : c == Command::display_page ? Page::display : Page::controls;
         selected_ = 0;
         return c;
     }
@@ -703,8 +742,8 @@ Command Menu::choose() {
 Command Menu::side() const {
     if (page_ == Page::options) return selected_ < option_rows_ ? Command::option_toggle : Command::none;
     if (page_ == Page::keys) return Command::none;
-    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : 0)[static_cast<std::size_t>(selected_)].cmd;
-    return c == Command::preset || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::icons ? c
+    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
+    return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::icons ? c
                                                                                                                                               : Command::none;
 }
 
@@ -840,7 +879,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
             if (c) t.draw(*c, margin + pad, y, fit_width(values.key_note, u(14), true, inner_w - 2 * pad), u(14), true, kAccent);
             y += t.line_height(u(14)) + u(8);
         }
-        g_hint_xbox = values.icons_now == 1;
+        g_hint_layout = values.icons_pad;
         hints(c, u, margin + pad, y, {{values.pad ? "@2" : "Enter", keymap::tr("Change a key", "Mudar uma tecla")}, {values.pad ? "@1" : "Esc", keymap::tr("Back", "Voltar")}});
         y += u(30);
         if (c) t.draw(*c, margin + pad, y, keymap::tr("F1, F2, F3, F5, F8, F9 and F11 belong to the program and cannot be used", "F1, F2, F3, F5, F8, F9 e F11 pertencem ao programa e n\xC3\xA3o podem ser usadas"), u(13), false, kCaption);
@@ -916,7 +955,7 @@ void Menu::draw_options(int window_width, int window_height, const Values &value
             if (c) t.draw(*c, margin + pad, y, fit_width(note, u(14), true, inner_w - 2 * pad), u(14), true, !values.option_note.empty() ? kAccent : kDim);
             y += t.line_height(u(14)) + u(8);
         }
-        g_hint_xbox = values.icons_now == 1;
+        g_hint_layout = values.icons_pad;
         hints(c, u, margin + pad, y, {{values.pad ? "@2" : "Enter", keymap::tr("Switch", "Ligar / desligar")}, {values.pad ? "@1" : "Esc", keymap::tr("Back", "Voltar")}});
         y += u(26) + pad + margin;
         return y;
@@ -964,22 +1003,22 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int margin = u(18), pad = u(26), row_h = u(40), label_px = u(17), value_px = u(16), caption_px = u(12);
     // the widest label and value decide the width (at least 620 units)
     int label_w = 0, value_w = 0;
-    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : 0;
+    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0;
     const std::vector<Entry> &list = entries_of(page);
-    for (int pg = 0; pg < 3; ++pg)   // over all three pages, so that the panel keeps its width from page to page
+    for (int pg = 0; pg < 4; ++pg)   // over all four pages, so that the panel keeps its width from page to page
         for (const Entry &e : entries_of(pg)) {
         label_w = std::max(label_w, t.width(label_of(e.cmd), label_px, true));
         value_w = std::max(value_w, t.width(value_of(e.cmd, values), value_px, true) + (e.cmd == Command::volume ? u(162) : e.cmd == Command::icons ? u(122) : 0));
     }
     label_w = std::max(label_w, t.width(keymap::tr("Press again to reset all settings", "Carrega outra vez para repor tudo"), label_px, true));
     const int chevrons = t.width(kLeft, value_px, false) + t.width(kRight, value_px, false) + u(24);
-    g_hint_xbox = values.icons_now == 1;
+    g_hint_layout = values.icons_pad;
     const std::vector<std::pair<std::string, std::string>> keys_footer = {{"Enter", keymap::tr("Select", "Escolher")}, {"\xE2\x86\x90 \xE2\x86\x92", keymap::tr("Change", "Mudar")},
                                                                           {"Esc", keymap::tr("Back", "Voltar")}, {"F1", keymap::tr("Resume", "Continuar")},
                                                                           {"Tab", keymap::tr("Language (L1 / R1)", "Idioma (L1 / R1)")}};
     const std::vector<std::pair<std::string, std::string>> pad_footer = {{"@2", keymap::tr("Select", "Escolher")}, {"\xE2\x86\x90 \xE2\x86\x92", keymap::tr("Change", "Mudar")},
                                                                          {"@1", keymap::tr("Back", "Voltar")}, {"L3 + R3", keymap::tr("Resume", "Continuar")},
-                                                                         {g_hint_xbox ? "LB / RB" : "L1 / R1", keymap::tr("Language", "Idioma")}};
+                                                                         {g_hint_layout >= 2 ? "L / R" : g_hint_layout ? "LB / RB" : "L1 / R1", keymap::tr("Language", "Idioma")}};
     const auto &footer = values.pad ? pad_footer : keys_footer;
     // (both footers count, so the panel keeps its width when the hints change from the keys to the buttons)
     const int inner_w = std::max({u(620), 2 * pad + u(16) + label_w + u(40) + value_w + chevrons + u(70), 2 * pad + hints_width(u, keys_footer), 2 * pad + hints_width(u, pad_footer)});
@@ -1002,7 +1041,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         } else {
             flag_w_ = 0;
         }
-        const std::string title = page == 1 ? keymap::tr("Picture", "Imagem") : page == 2 ? keymap::tr("Controls", "Controlos") : keymap::tr("Quick menu", "Menu r\xC3\xA1pido");
+        const std::string title = page == 1 ? keymap::tr("Picture", "Imagem") : page == 2 ? keymap::tr("Controls", "Controlos") : page == 3 ? keymap::tr("Display", "Ecr\xC3\xA3") : keymap::tr("Quick menu", "Menu r\xC3\xA1pido");
         y += title_line(c, u, margin + pad, page == 0 ? fx_en - u(18) : out.width - margin - pad, y, title, keymap::tr("PAUSED", "EM PAUSA"), true);
         divider(c, u, margin + pad, inner_w - 2 * pad, y);
         y += u(6);
@@ -1042,9 +1081,9 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 }
                 if (!key.empty()) chip(*c, u, x0 + row_w - u(14), mid, key);
                 int right = x0 + row_w - u(14) - u(46) - u(14);
-                if (cmd == Command::fullscreen || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail) {
-                    toggle(*c, u, right, mid, cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : values.fullscreen);
-                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page) {
+                if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
+                    toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
+                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page) {
                     const int rw = t.width(kRight, value_px, true);   // opens a page
                     t.draw(*c, right - rw, mid - t.line_height(value_px) / 2, kRight, value_px, true, lit ? kAccent : kDim);
                 } else if (const std::string value = value_of(cmd, values); !value.empty()) {
@@ -1064,7 +1103,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                             c->round_rect(static_cast<float>(right), static_cast<float>(mid - bh / 2), std::max(static_cast<float>(bh), bw * fill), static_cast<float>(bh), bh * 0.5f, lit ? kAccent : kValue);
                         right -= u(12);
                     }
-                    if (cmd == Command::icons) right = pad_glyphs(*c, u, right, mid, values.icons_now == 1, lit) - u(12);  // the drawings of the buttons
+                    if (cmd == Command::icons) right = (values.icons_now == 4 ? keyboard_glyph(*c, u, right, mid, lit) : pad_glyphs(*c, u, right, mid, values.icons_now, lit)) - u(12);  // the drawings of the buttons
                     const int lw = t.width(kLeft, value_px, false);
                     t.draw(*c, right - lw, mid - t.line_height(value_px) / 2, kLeft, value_px, false, arrow);
                 }
@@ -1126,7 +1165,7 @@ void Menu::draw_badge(int window_width, int window_height, const std::string &ba
     t.draw(c, edge + 2, edge + 2, badge, px, true, yellow);
 }
 
-void Menu::draw_skip(int window_width, int window_height, bool xbox, bool again, const std::string &key, Picture &out) {
+void Menu::draw_skip(int window_width, int window_height, int layout, bool again, const std::string &key, Picture &out) {
     const Scale u = scale_for(window_width, window_height);
     Text &t = text();
     const std::string before = keymap::tr("Press", "Prima"), after = again ? keymap::tr("again to skip", "outra vez para saltar") : keymap::tr("to skip", "para saltar");
@@ -1157,16 +1196,195 @@ void Menu::draw_skip(int window_width, int window_height, bool xbox, bool again,
         c.round_rect(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, rgba(24, 26, 31, 255));
         c.outline(static_cast<float>(x), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, std::max(1.0f, u.k), rgba(150, 156, 168, 255));
         const float cx = x + d * 0.5f, cy = y + d * 0.5f;
-        const std::uint32_t col = pad_glyph_colour(xbox, 0);
+        const std::uint32_t col = pad_glyph_colour(layout, 0);
         for (int j = y; j < y + d; ++j)
             for (int i = x; i < x + d; ++i) {
-                const float dist = pad_glyph_distance(xbox, 0, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d));
+                const float dist = pad_glyph_distance(layout, 0, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d));
                 const float cover = std::clamp(0.5f - dist, 0.0f, 1.0f);
                 if (cover > 0.0f) c.blend(i, j, col, cover);
             }
     }
     x += kw + gap;
     t.draw(c, x, ty, after, px, true, kTitle);
+}
+
+namespace {
+// ---- the keyboard's keys, for the game's prompts ----
+// Measures in the game's own texels (its sheet of buttons is 256 x 128), drawn U pixels to a texel: a light cap on a dark base, its name or its sign on it.
+constexpr float kKeyU = 4.0f;
+constexpr std::uint32_t kKeyInk = rgba(24, 27, 33, 255), kKeyBase = rgba(30, 33, 39, 255), kKeySide = rgba(150, 156, 168, 255), kKeyTop = rgba(240, 242, 246, 255);
+using Points = std::vector<std::pair<float, float>>;
+void key_line(Canvas &c, const Points &p, float thick, std::uint32_t color) {   // a line with round ends through the points
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+    for (const auto &[x, y] : p) x0 = std::min(x0, x), y0 = std::min(y0, y), x1 = std::max(x1, x), y1 = std::max(y1, y);
+    const float r = thick * 0.5f * kKeyU;
+    for (int j = static_cast<int>(y0 * kKeyU - r) - 1; j <= static_cast<int>(y1 * kKeyU + r) + 1; ++j)
+        for (int i = static_cast<int>(x0 * kKeyU - r) - 1; i <= static_cast<int>(x1 * kKeyU + r) + 1; ++i) {
+            float d = 1e9f;
+            for (std::size_t k = 0; k + 1 < p.size(); ++k)
+                d = std::min(d, segment_distance(static_cast<float>(i) + 0.5f, static_cast<float>(j) + 0.5f, p[k].first * kKeyU, p[k].second * kKeyU, p[k + 1].first * kKeyU, p[k + 1].second * kKeyU));
+            c.blend(i, j, color, std::clamp(r - d + 0.5f, 0.0f, 1.0f));
+        }
+}
+void key_shape(Canvas &c, const Points &p, std::uint32_t color) {   // a filled shape without hollows
+    float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f, area = 0;
+    for (std::size_t k = 0; k < p.size(); ++k) {
+        const auto &a = p[k], &b = p[(k + 1) % p.size()];
+        x0 = std::min(x0, a.first), y0 = std::min(y0, a.second), x1 = std::max(x1, a.first), y1 = std::max(y1, a.second), area += a.first * b.second - b.first * a.second;
+    }
+    for (int j = static_cast<int>(y0 * kKeyU) - 1; j <= static_cast<int>(y1 * kKeyU) + 1; ++j)
+        for (int i = static_cast<int>(x0 * kKeyU) - 1; i <= static_cast<int>(x1 * kKeyU) + 1; ++i) {
+            float out = -1e9f;
+            for (std::size_t k = 0; k < p.size(); ++k) {
+                const auto &a = p[k], &b = p[(k + 1) % p.size()];
+                const float ex = b.first - a.first, ey = b.second - a.second, len = std::sqrt(ex * ex + ey * ey);
+                const float d = ((static_cast<float>(j) + 0.5f - a.second * kKeyU) * ex - (static_cast<float>(i) + 0.5f - a.first * kKeyU) * ey) / len;   // (to the left of the edge)
+                out = std::max(out, area > 0 ? -d : d);
+            }
+            c.blend(i, j, color, std::clamp(0.5f - out, 0.0f, 1.0f));
+        }
+}
+void key_rect(Canvas &c, float x0, float y0, float x1, float y1, float r, std::uint32_t color) { c.round_rect(x0 * kKeyU, y0 * kKeyU, (x1 - x0) * kKeyU, (y1 - y0) * kKeyU, r * kKeyU, color); }
+// a word in the middle of cx, cy, as large as `size` at most and no wider than `room`; upright letters stand in the middle by the height of an H
+void key_word(Canvas &c, float cx, float cy, float room, float size, const std::string &t, std::uint32_t color) {
+    if (t.empty()) return;
+    Text &f = text();
+    int px = std::max(6, static_cast<int>(std::lround(size * kKeyU)));
+    while (px > 6 && static_cast<float>(f.width(t, px, true)) > room * kKeyU) --px;
+    const auto drawn = [&](const std::string &s, Picture &p, int box[4]) {   // the word alone, and where its ink is
+        p.width = f.width(s, px, true) + 2 * px, p.height = 2 * px + 4;
+        p.rgba.assign(static_cast<std::size_t>(p.width) * static_cast<std::size_t>(p.height), 0u);
+        Canvas pc{p};
+        f.draw(pc, px / 2, 2, s, px, true, color);
+        box[0] = p.width, box[1] = p.height, box[2] = box[3] = 0;
+        for (int y = 0; y < p.height; ++y)
+            for (int x = 0; x < p.width; ++x)
+                if ((p.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(p.width) + static_cast<std::size_t>(x)] >> 24) > 96) box[0] = std::min(box[0], x), box[1] = std::min(box[1], y), box[2] = std::max(box[2], x + 1), box[3] = std::max(box[3], y + 1);
+    };
+    Picture word, tall;
+    int ink[4], h[4];
+    drawn(t, word, ink), drawn("H", tall, h);
+    if (ink[2] <= ink[0]) return;
+    const int left = static_cast<int>(std::lround(cx * kKeyU - static_cast<float>(ink[0] + ink[2]) * 0.5f)), top = static_cast<int>(std::lround(cy * kKeyU - static_cast<float>(h[1] + h[3]) * 0.5f));
+    for (int y = 0; y < word.height; ++y)
+        for (int x = 0; x < word.width; ++x)
+            if (const std::uint32_t p = word.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(word.width) + static_cast<std::size_t>(x)]; p >> 24) c.blend(left + x, top + y, color, static_cast<float>(p >> 24) / 255.0f);
+}
+void key_sign(Canvas &c, float cx, float cy, float s, const std::string &sign, std::uint32_t ink, std::uint32_t paper) {
+    const auto at = [&](float x, float y) { return std::pair<float, float>(cx + x * s, cy + y * s); };
+    if (sign == "@enter") {
+        key_line(c, {at(4.2f, -3.4f), at(4.2f, 1.2f), at(-2.2f, 1.2f)}, 1.7f * s, ink);
+        key_shape(c, {at(-5.2f, 1.2f), at(-1.6f, -1.9f), at(-1.6f, 4.3f)}, ink);
+    } else if (sign == "@back") {   // a tag that points left with a cross in it
+        key_shape(c, {at(-6.0f, 0), at(-2.5f, -3.7f), at(5.4f, -3.7f), at(5.4f, 3.7f), at(-2.5f, 3.7f)}, ink);
+        key_line(c, {at(-0.3f, -1.7f), at(3.1f, 1.7f)}, 1.15f * s, paper), key_line(c, {at(-0.3f, 1.7f), at(3.1f, -1.7f)}, 1.15f * s, paper);
+    } else if (sign == "@space") {
+        key_line(c, {at(-5.0f, -0.4f), at(-5.0f, 2.2f), at(5.0f, 2.2f), at(5.0f, -0.4f)}, 1.7f * s, ink);
+    } else if (sign == "@shift") {   // the hollow arrow of a shift key
+        key_line(c, {at(0, -4.6f), at(4.9f, 0.4f), at(2.2f, 0.4f), at(2.2f, 3.9f), at(-2.2f, 3.9f), at(-2.2f, 0.4f), at(-4.9f, 0.4f), at(0, -4.6f)}, 1.25f * s, ink);
+    } else if (sign == "@up" || sign == "@down" || sign == "@left" || sign == "@right") {
+        const float dx = sign == "@left" ? -1.0f : sign == "@right" ? 1.0f : 0.0f, dy = sign == "@up" ? -1.0f : sign == "@down" ? 1.0f : 0.0f;
+        const auto to = [&](float along, float across) { return at(dx * along - dy * across, dy * along + dx * across); };
+        key_line(c, {to(-3.8f, 0), to(1.6f, 0)}, 1.7f * s, ink);
+        key_shape(c, {to(4.4f, 0), to(0.6f, 3.3f), to(0.6f, -3.3f)}, ink);
+    } else {   // a mouse, with the button in question dark
+        const float w = 4.0f * s, h = 5.6f * s;
+        key_rect(c, cx - w, cy - h, cx + w, cy + h, w, ink);
+        key_rect(c, cx - w + s, cy - h + s, cx + w - s, cy + h - s, w - s, paper);
+        if (sign == "@lmb" || sign == "@rmb") {
+            const float x = sign == "@lmb" ? -1.0f : 1.0f;
+            key_shape(c, {at(x * 0.5f, -5.0f), at(x * 2.2f, -4.4f), at(x * 3.4f, -2.6f), at(x * 3.4f, -0.4f), at(x * 0.5f, -0.4f)}, ink);
+        } else {
+            key_rect(c, cx - 0.9f * s, cy - 4.0f * s, cx + 0.9f * s, cy - 0.6f * s, 0.9f * s, ink);
+            if (sign == "@wup") key_shape(c, {at(0, 0.6f), at(2.0f, 3.2f), at(-2.0f, 3.2f)}, ink);
+            if (sign == "@wdn") key_shape(c, {at(0, 3.2f), at(2.0f, 0.6f), at(-2.0f, 0.6f)}, ink);
+        }
+        key_line(c, {at(0, -4.6f), at(0, -0.4f)}, 0.5f * s, ink);
+    }
+}
+void key_cap(Canvas &c, float x, float y, float w, float h, std::string label) {
+    const float x0 = x + 0.25f, y0 = y + 0.25f, x1 = x + w - 0.25f, y1 = y + h - 0.25f;
+    key_rect(c, x0, y0, x1, y1, 3.4f, kKeyBase);
+    key_rect(c, x0 + 0.8f, y0 + 0.6f, x1 - 0.8f, y1 - 0.8f, 2.8f, kKeySide);
+    key_rect(c, x0 + 1.5f, y0 + 1.0f, x1 - 1.5f, y1 - 2.9f, 2.2f, kKeyTop);
+    const float cx = (x0 + x1) * 0.5f, cy = (y0 + 1.0f + y1 - 2.9f) * 0.5f, room = w - 4.4f;
+    if (w > 30.0f && label == "@space") label = "Space";
+    if (w > 30.0f && label == "@shift") label = "Shift";
+    if (label.empty()) return;
+    if (label[0] == '@' && label.size() > 1) return key_sign(c, cx, cy, h < 17.5f ? 0.88f : 1.0f, label, kKeyInk, kKeyTop);
+    if (const std::size_t cut = label.find('\n'); cut != std::string::npos) {
+        if (w > 30.0f) return key_word(c, cx, cy, room, 8.0f, label.substr(0, cut) + " " + label.substr(cut + 1), kKeyInk);
+        const bool one = label.size() - cut == 2;   // (Num and its digit: the digit is what counts)
+        key_word(c, cx, cy - (one ? 3.9f : 3.0f), room, one ? 4.4f : 5.6f, label.substr(0, cut), kKeyInk);
+        return key_word(c, cx, cy + (one ? 2.1f : 3.0f), room, one ? 8.6f : 5.6f, label.substr(cut + 1), kKeyInk);
+    }
+    std::size_t letters = 0;
+    for (const char ch : label) letters += (static_cast<unsigned char>(ch) & 0xC0u) != 0x80u;
+    key_word(c, cx, cy, room, letters == 1 ? (h < 17.5f ? 10.2f : 11.2f) : letters == 2 ? 9.0f : 8.6f, label, kKeyInk);
+}
+// The game puts the direction pad together from four arms, each of them dark or lit: small keys, the lit one with its name in black
+void key_arm(Canvas &c, float x, float y, int dx, int dy, bool lit, const std::string &label) {
+    constexpr float q = 6.35f;
+    const float x0 = x + (dx < 0 ? 0.1f : dx > 0 ? 7.75f - q : (7.8f - q) * 0.5f), y0 = y + (dy < 0 ? 0.1f : dy > 0 ? 7.95f - q : (7.9f - q) * 0.5f), x1 = x0 + q, y1 = y0 + q;
+    key_rect(c, x0, y0, x1, y1, 1.5f, kKeyBase);
+    key_rect(c, x0 + 0.4f, y0 + 0.3f, x1 - 0.4f, y1 - 0.4f, 1.2f, lit ? kKeySide : rgba(74, 79, 88, 255));
+    key_rect(c, x0 + 0.65f, y0 + 0.45f, x1 - 0.65f, y1 - 1.1f, 1.0f, lit ? kKeyTop : rgba(108, 114, 124, 255));
+    const float cx = (x0 + x1) * 0.5f, cy = (y0 + 0.45f + y1 - 1.1f) * 0.5f;
+    const std::uint32_t ink = lit ? kKeyInk : rgba(62, 67, 76, 255);
+    std::string t = label;
+    if (const std::size_t cut = t.find('\n'); cut != std::string::npos) t = t.substr(cut + 1);   // (Num 8: the 8)
+    std::size_t letters = 0;
+    for (const char ch : t) letters += (static_cast<unsigned char>(ch) & 0xC0u) != 0x80u;
+    if (letters == 1) return key_word(c, cx, cy, q - 1.6f, 5.2f, t, ink);
+    const float a = 1.6f, b = 1.6f, fx = static_cast<float>(dx), fy = static_cast<float>(dy);
+    key_shape(c, {{cx + fx * a, cy + fy * a}, {cx - fx * 1.15f + fy * b, cy - fy * 1.15f + fx * b}, {cx - fx * 1.15f - fy * b, cy - fy * 1.15f - fx * b}}, ink);
+}
+}  // namespace
+
+void Menu::draw_keys(const std::array<std::string, 14> &labels, Picture &hd, Picture &lo) {
+    constexpr int S = 4, W = 256, H = 128;
+    static_assert(static_cast<float>(S) == kKeyU);
+    static constexpr int kCells[10][4] = {{0, 56, 18, 18}, {24, 56, 18, 18}, {48, 56, 18, 18}, {72, 56, 18, 18}, {128, 56, 21, 17}, {152, 56, 21, 17}, {176, 56, 21, 17}, {200, 56, 21, 17}, {0, 80, 42, 16}, {48, 80, 42, 16}};
+    hd.width = W * S, hd.height = H * S, lo.width = W, lo.height = H;
+    hd.rgba.assign(static_cast<std::size_t>(W * S) * static_cast<std::size_t>(H * S), 0u), lo.rgba.assign(static_cast<std::size_t>(W) * static_cast<std::size_t>(H), 0u);
+    Canvas c{hd};
+    for (std::size_t i = 0; i < 10; ++i)   // (a shoulder's place is a texel wider and taller than its button)
+        key_cap(c, static_cast<float>(kCells[i][0]), static_cast<float>(kCells[i][1]), static_cast<float>(kCells[i][2] - (kCells[i][2] == 21)), static_cast<float>(kCells[i][3] - (kCells[i][2] == 21)), labels[i]);
+    static constexpr int kArms[4][4] = {{96, 56, 0, -1}, {112, 56, 0, 1}, {96, 72, -1, 0}, {96, 64, 1, 0}};   // up, down, left, right: the dark one, and eight texels on the lit one
+    for (std::size_t i = 0; i < 4; ++i)
+        for (int lit = 0; lit < 2; ++lit) key_arm(c, static_cast<float>(kArms[i][0] + 8 * lit), static_cast<float>(kArms[i][1]), kArms[i][2], kArms[i][3], lit != 0, labels[10 + i]);
+    const auto clear = [&](int x, int y, int w, int h) {   // (what is not a key in its place: cleared, alpha 1)
+        for (int j = y * S; j < (y + h) * S; ++j)
+            for (int i = x * S; i < (x + w) * S; ++i)
+                if (std::uint32_t &p = hd.rgba[static_cast<std::size_t>(j) * static_cast<std::size_t>(W * S) + static_cast<std::size_t>(i)]; !(p >> 24)) p = 1u << 24;
+    };
+    for (const auto &r : kCells) clear(r[0], r[1], r[2], r[3]);
+    clear(96, 56, 31, 9), clear(96, 64, 16, 16);
+    for (int y = 0; y < H; ++y)
+        for (int x = 0; x < W; ++x) {
+            float sum[3] = {}, a = 0;
+            bool any = false;
+            for (int j = 0; j < S; ++j)
+                for (int i = 0; i < S; ++i) {
+                    const std::uint32_t p = hd.rgba[static_cast<std::size_t>(y * S + j) * static_cast<std::size_t>(W * S) + static_cast<std::size_t>(x * S + i)];
+                    const float pa = static_cast<float>(p >> 24);
+                    any |= (p >> 24) != 0, a += pa;
+                    for (int k = 0; k < 3; ++k) sum[k] += static_cast<float>((p >> (8 * k)) & 255u) * pa;
+                }
+            if (!any) continue;
+            std::uint32_t out = std::max(1u, static_cast<std::uint32_t>(a / static_cast<float>(S * S) + 0.5f)) << 24;
+            for (int k = 0; k < 3; ++k) out |= static_cast<std::uint32_t>(std::clamp(sum[k] / a + 0.5f, 0.0f, 255.0f)) << (8 * k);
+            lo.rgba[static_cast<std::size_t>(y) * static_cast<std::size_t>(W) + static_cast<std::size_t>(x)] = out;
+        }
+}
+bool Menu::small_letter(const std::string &label, std::uint8_t (&rows)[8]) {
+    if (label.size() != 1 || label[0] <= 32 || label[0] > 126) return false;
+    const char *glyph = kFont[label[0] - 32];
+    for (int r = 0; r < 8; ++r) {
+        rows[r] = 0;
+        for (int x = 0; x < 5; ++x) rows[r] = static_cast<std::uint8_t>(rows[r] << 1 | (glyph[r * 6 + x] == '#'));
+    }
+    return true;
 }
 
 void Menu::draw_status(int window_width, int window_height, const std::string &status, Picture &out) {

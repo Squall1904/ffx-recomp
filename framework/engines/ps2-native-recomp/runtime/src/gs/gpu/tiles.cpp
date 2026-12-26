@@ -115,7 +115,7 @@ struct Builder {
         counted = 0;
     }
     void add(const std::uint32_t *prims, std::uint32_t from, std::uint32_t to);
-    Lists finish(Room room, void *context);
+    Lists finish(Room room, void *context, std::uint32_t split = 0);
     void abandon() {  // a batch given up half way: the counts back to zero for the next one
         for (std::uint32_t n = 0; n < touched_n; ++n) {
             count[touched[n]] = 0;
@@ -123,10 +123,10 @@ struct Builder {
         }
         begin();
     }
-    Lists build(const std::uint32_t *prims, std::uint32_t shapes, Room room, void *context) {
+    Lists build(const std::uint32_t *prims, std::uint32_t shapes, Room room, void *context, std::uint32_t split = 0) {
         begin();
         add(prims, 0, shapes);
-        return finish(room, context);
+        return finish(room, context, split);
     }
 };
 
@@ -273,7 +273,7 @@ void Builder::add(const std::uint32_t *prims, std::uint32_t from, std::uint32_t 
     this->touched_n = touched_n;
 }
 
-Lists Builder::finish(Room room, void *context) {
+Lists Builder::finish(Room room, void *context, std::uint32_t split) {
     std::uint32_t *const count = this->count.data();
     const std::uint32_t *const touched = this->touched.data();
     std::uint32_t total = 0;
@@ -306,7 +306,9 @@ Lists Builder::finish(Room room, void *context) {
     const std::int32_t tiles_per_row = g_geo.per_row;
     const Span *const span_list = spans.spans.get();
     const std::size_t span_count = spans.size();
-    const std::uint32_t tiles = touched_n;
+    std::uint32_t tiles = touched_n;  // (rows of the table: with `split` a long list has several)
+    if (split)
+        for (std::uint32_t n = 0; n < touched_n; ++n) tiles += (count[touched[n]] - 1) / split;
     const std::uint32_t list_words = (total + 1) / 2;
     const std::uint32_t words = tiles * 2 + 2 + list_words;
     std::uint32_t *const grown = room(context, words);
@@ -316,13 +318,17 @@ Lists Builder::finish(Room room, void *context) {
     const std::uint32_t row_width = static_cast<std::uint32_t>(tiles_per_row);
     const bool row_pow2 = (row_width & (row_width - 1)) == 0;
     const std::uint32_t row_mask = row_width - 1, row_shift = static_cast<std::uint32_t>(__builtin_ctz(row_width));
-    for (std::uint32_t i = 0; i < tiles; ++i) {
-        const std::uint32_t t = touched[i];
+    for (std::uint32_t n = 0, i = 0; n < touched_n; ++n) {
+        const std::uint32_t t = touched[n];
         const std::uint32_t tx = row_pow2 ? (t & row_mask) : (t % row_width), ty = row_pow2 ? (t >> row_shift) : (t / row_width);
-        grown[i * 2] = tx | (ty << 16);
-        grown[i * 2 + 1] = cursor;
         fill[t] = cursor;
-        cursor += count[t];
+        const std::uint32_t end = cursor + count[t];
+        do {
+            grown[i * 2] = tx | (ty << 16);
+            grown[i * 2 + 1] = cursor;
+            ++i;
+            cursor = split ? std::min(end, cursor + split) : end;
+        } while (cursor < end);
     }
     grown[tiles * 2] = 0;
     grown[tiles * 2 + 1] = cursor;
@@ -575,7 +581,7 @@ bool run_job(Shared *s, Job *job) {
         wait_for_shapes(s, job, at);
     }
     const std::uint64_t t0 = g_log ? now_ns() : 0;
-    job->result = b.finish(job_room, job);
+    job->result = b.finish(job_room, job, job->split);
     if (g_log) {
         g_busy_ns.fetch_add(now_ns() - t0, std::memory_order_relaxed);
         g_jobs.fetch_add(1, std::memory_order_relaxed);
@@ -680,7 +686,7 @@ void configure(int scale, int tile, bool strips, double strip_ratio) {
 
 int strips() { return g_geo.strips; }
 
-Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *context) { return g_own.build(prims, count, room, context); }
+Lists build_now(const std::uint32_t *prims, std::uint32_t count, Room room, void *context, std::uint32_t split) { return g_own.build(prims, count, room, context, split); }
 
 bool logging() { return g_log; }
 
@@ -708,10 +714,10 @@ void note_lists(const std::uint32_t *words, const Lists &lists) {
 #ifdef __EMSCRIPTEN__
 
 bool threaded() { return false; }
-Job *start(const std::uint32_t *, std::uint32_t) { return nullptr; }
+Job *start(const std::uint32_t *, std::uint32_t, std::uint32_t) { return nullptr; }
 Job *open(const std::uint32_t *, std::uint32_t) { return nullptr; }
 void feed(Job *, const std::uint32_t *, std::uint32_t) {}
-void close(Job *, const std::uint32_t *, std::uint32_t) {}
+void close(Job *, const std::uint32_t *, std::uint32_t, std::uint32_t) {}
 void cancel(Job *) {}
 bool owner() { return true; }
 std::size_t backlog() { return 0; }
@@ -738,7 +744,7 @@ bool threaded() {
 }
 
 namespace {
-Job *queue_job(const std::uint32_t *prims, std::uint32_t count, std::uint32_t state) {
+Job *queue_job(const std::uint32_t *prims, std::uint32_t count, std::uint32_t state, std::uint32_t split) {
     Shared &s = shared();
     Job *job;
     if (s.idle.empty()) {
@@ -753,6 +759,7 @@ Job *queue_job(const std::uint32_t *prims, std::uint32_t count, std::uint32_t st
     job->count.store(count, std::memory_order_relaxed);
     job->state.store(state, std::memory_order_relaxed);
     job->done.store(0, std::memory_order_relaxed);
+    job->split = split;
     const std::uint64_t h = s.head.load(std::memory_order_relaxed);
     job->ticket = h;
     job->claim.store(h, std::memory_order_release);  // after prims, count and done: whoever claims it sees them
@@ -765,9 +772,9 @@ Job *queue_job(const std::uint32_t *prims, std::uint32_t count, std::uint32_t st
 }
 }  // namespace
 
-Job *start(const std::uint32_t *prims, std::uint32_t count) { return queue_job(prims, count, kClosed); }
+Job *start(const std::uint32_t *prims, std::uint32_t count, std::uint32_t split) { return queue_job(prims, count, kClosed, split); }
 
-Job *open(const std::uint32_t *prims, std::uint32_t count) { return queue_job(prims, count, kOpen); }
+Job *open(const std::uint32_t *prims, std::uint32_t count) { return queue_job(prims, count, kOpen, 0); }
 
 void feed(Job *job, const std::uint32_t *prims, std::uint32_t count) {
     job->prims.store(prims, std::memory_order_release);
@@ -775,7 +782,8 @@ void feed(Job *job, const std::uint32_t *prims, std::uint32_t count) {
     ring_bell(*g_shared.load());
 }
 
-void close(Job *job, const std::uint32_t *prims, std::uint32_t count) {
+void close(Job *job, const std::uint32_t *prims, std::uint32_t count, std::uint32_t split) {
+    job->split = split;
     job->prims.store(prims, std::memory_order_release);
     job->count.store(count, std::memory_order_release);
     job->state.store(kClosed);  // after the count (run_job reads the state first)
@@ -813,7 +821,7 @@ void build_waiting() {
         if (job->done.load(std::memory_order_acquire)) break;  // the helper got this far
         std::uint64_t expect = job->ticket;
         if (!job->claim.compare_exchange_strong(expect, kTaken, std::memory_order_acq_rel)) break;  // the helper is on it, and done with or on every older one
-        job->result = g_own.build(job->prims.load(std::memory_order_relaxed), job->count.load(std::memory_order_relaxed), job_room, job);  // closed: this thread wrote them
+        job->result = g_own.build(job->prims.load(std::memory_order_relaxed), job->count.load(std::memory_order_relaxed), job_room, job, job->split);  // closed: this thread wrote them
         job->done.store(1, std::memory_order_release);
         ++g_stolen;
     }

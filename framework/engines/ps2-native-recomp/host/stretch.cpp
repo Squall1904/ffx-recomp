@@ -249,7 +249,16 @@ void SoundPipe::push(const std::int16_t *lr, std::size_t frames, double now) {
     wait_since_ = 0.0;
     last_push_t_ = now;
     last_push_.store(now, std::memory_order_relaxed);
-    if (static_cast<double>(stretcher_.head()) - position_.load(std::memory_order_relaxed) > kDropAbove) {
+    if (refill_.load(std::memory_order_acquire)) {
+        if (flush_.load(std::memory_order_acquire)) {  // the device thread has not dropped the old sound yet: this piece would go with it
+            dropped_ += frames;
+            return;
+        }
+        refill_.store(false, std::memory_order_relaxed);
+        const std::vector<std::int16_t> quiet(static_cast<std::size_t>(config_.refill_ms * (kRate / 1000.0)) * 2, 0);
+        stretcher_.push(quiet.data(), quiet.size() / 2);  // (not in pushed_: the game did not make it)
+    }
+    if (static_cast<double>(stretcher_.head()) - position_.load(std::memory_order_relaxed) > kDropAbove + more_ms_ * (kRate / 1000.0)) {
         dropped_ += frames;
         return;
     }
@@ -321,8 +330,9 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
-    if (flush_.exchange(false, std::memory_order_relaxed)) {
+    if (flush_.load(std::memory_order_acquire)) {
         stretcher_.flush();
+        flush_.store(false, std::memory_order_release);  // (after it: the silence push() puts in then stays)
         if (config_.stretch && playing_) {
             starved_ = true;
             fade_in_ = true;

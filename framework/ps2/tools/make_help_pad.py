@@ -1,9 +1,13 @@
-# Usage: python make_help_pad.py <output folder> <a photo of the controller, top view, on a light background> <help pages dumped at 1x (PS2_TEX_DUMP), 2 or more>
+# Usage: python make_help_pad.py [--nintendo | --nintendo_b] <output folder> <a photo of the controller, top view, on a light background> <help pages dumped at 1x (PS2_TEX_DUMP), 2 or more>
 # FFX's help pages draw a DualShock 2 (PSMT8 512x512, bits 00002653; other lines and texts on each page). This draws an Xbox-style
 # controller in its place, at the game's own 1x quality: any-00002653.1x.png (the new texels; alpha 1 = clear) and any-00002653.ref.png
 # (the pad as the pages have it without their lines: the runtime changes only the texels of a page that are as in it).
 import sys, math, numpy as np
 from PIL import Image, ImageDraw, ImageFont
+# --nintendo: the letters by what each place does in the game when A confirms (the page's lines name the places of a PlayStation pad: the one
+# at the bottom confirms, so it says A); --nintendo_b: the letters where a Nintendo pad has them. L, ZL, R, ZR, - and +.
+kind = 'xbox'
+if sys.argv[1].startswith('--'): kind = sys.argv.pop(1)[2:]
 out, PHOTO, srcs = sys.argv[1], sys.argv[2], sys.argv[3:]
 pages = np.stack([np.asarray(Image.open(p).convert('RGBA')).astype(np.int32) for p in srcs])
 # the pad without lines: per texel, the page whose texel is darkest (lines are white; the background is clear black)
@@ -85,8 +89,10 @@ circle(154, 207.5, 13, (26, 26, 29, 255), (58, 60, 64, 255))
 for dx, dy, w, h in ((-3.8, -11, 7.6, 22), (-11, -3.8, 22, 7.6)):
     rrect(154 + dx, 207.5 + dy, 154 + dx + w, 207.5 + dy + h, 1.2, (44, 45, 49, 255), (70, 72, 77, 255))
 # face buttons: glossy black, the letters in colour
-for (cx, cy), letter, col in (((261, 145), 'Y', (236, 214, 40, 255)), ((281.5, 166), 'B', (226, 62, 52, 255)),
-                              ((261, 187.5), 'A', (110, 200, 60, 255)), ((239.5, 166), 'X', (40, 150, 225, 255))):
+FACES = (((261, 145), 'Y', (236, 214, 40, 255)), ((281.5, 166), 'B', (226, 62, 52, 255)), ((261, 187.5), 'A', (110, 200, 60, 255)), ((239.5, 166), 'X', (40, 150, 225, 255)))
+if kind != 'xbox':
+    FACES = [(place, letter, (236, 238, 242, 255)) for (place, _, _), letter in zip(FACES, 'XBAY' if kind == 'nintendo' else 'XABY')]
+for (cx, cy), letter, col in FACES:
     circle(cx, cy, 9, (8, 8, 9, 255), (52, 54, 58, 255))
     circle(cx - 2.6, cy - 3.2, 2.2, (70, 72, 78, 255))
     text(cx, cy + 0.4, letter, 11, col)
@@ -96,14 +102,19 @@ circle(186, 128, 6.5, (22, 22, 25, 255))
 for cx in (164.5, 209.5):
     circle(cx, 166, 5, (16, 16, 18, 255), (70, 72, 77, 255))
 ic = (170, 172, 178, 255)
-d.rectangle((*P(162.6, 164.2), *P(165.4, 167)), outline=ic, width=S // 2)      # View: two squares
-d.rectangle((*P(163.6, 165.2), *P(166.4, 168)), outline=ic, width=S // 2)
-for yy_ in (164.6, 166, 167.4):                                                   # Menu: three lines
-    d.line((*P(207.6, yy_), *P(211.4, yy_)), fill=ic, width=S // 2)
+if kind != 'xbox':                                                                  # - and +
+    for cx in (164.5, 209.5): d.line((*P(cx - 2.4, 166), *P(cx + 2.4, 166)), fill=ic, width=S)
+    d.line((*P(209.5, 163.6), *P(209.5, 168.4)), fill=ic, width=S)
+else:
+    d.rectangle((*P(162.6, 164.2), *P(165.4, 167)), outline=ic, width=S // 2)      # View: two squares
+    d.rectangle((*P(163.6, 165.2), *P(166.4, 168)), outline=ic, width=S // 2)
+    for yy_ in (164.6, 166, 167.4):                                                   # Menu: three lines
+        d.line((*P(207.6, yy_), *P(211.4, yy_)), fill=ic, width=S // 2)
 rrect(181, 177, 191, 182, 2.5, (16, 16, 18, 255), (70, 72, 77, 255))              # Share
-for cx, label in ((164.5, 'VIEW'), (209.5, 'MENU')):
+for cx, label in ((164.5, 'VIEW'), (209.5, 'MENU')) if kind == 'xbox' else ():
     text(cx, 175, label, 4.6, (176, 178, 184, 255), FC)
-for cx, cy, s_ in ((119, 90.5, 'LT'), (114, 100.5, 'LB'), (253, 90.5, 'RT'), (258, 100.5, 'RB')):
+for cx, cy, s_ in ((119, 90.5, 'LT' if kind == 'xbox' else 'ZL'), (114, 100.5, 'LB' if kind == 'xbox' else 'L'), (253, 90.5, 'RT' if kind == 'xbox' else 'ZR'),
+                   (258, 100.5, 'RB' if kind == 'xbox' else 'R')):
     text(cx, cy, s_, 5.0, (214, 216, 222, 255), FC)
 small = np.asarray(art.resize((X1 - X0, Y1 - Y0), Image.BOX)).astype(np.int32)
 # the new texels: the drawing over the page's background (straight alpha over clear black)

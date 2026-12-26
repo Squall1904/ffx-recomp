@@ -6,6 +6,7 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
+#include "ps2/twin.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/pace.hpp"
@@ -1349,6 +1350,7 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
                 std::fprintf(stderr, "[sys]   %08X -> %08X size %u\n", ld32(list + i * 16), ld32(list + i * 16 + 4), ld32(list + i * 16 + 8));
         }
         ret(c, sif::set_dma(arg(c, 0), arg(c, 1)));
+        twin::dma(arg(c, 0), arg(c, 1));   // (twin) the second sound side gets it too, when there is one
         request_iop_sync();
         break;
     }

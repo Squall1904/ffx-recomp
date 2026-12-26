@@ -713,6 +713,25 @@ void note_batch(const std::int32_t (&peak_pre)[2], std::int32_t peak_out) {
     bump(g_totals.batches);
 }
 
+// (twin) Which sounds are music. Final Fantasy X's sound program (IOPSOUND.IRX) plays its music and its effects with the same code and out of the same voices.
+// Its table says to what a voice belongs: 0x74 bytes for each of the 48, the third word points 0x28 bytes into the track that plays on it, and the tracks of the
+// effects are the 24 of 0x13C bytes that lie right behind the table. What comes in pieces from the disc or from the main processor (speech, shouts in battle)
+// goes round in 4 KB of the sound memory with the last two voices of a core; both on the same piece: speech, on two pieces: a song.
+struct Parts {
+    Part part = Part::kAll;
+    std::uint32_t voices = 0;
+    std::uint8_t gain[2][24] = {};   // of 16
+    std::int32_t loudest = 0;
+} g_parts;
+constexpr std::uint32_t kStreams[2] = {0x2880, 0x10000}, kStreamWords = 0x1000;   // (16-bit words)
+
+bool is_music(int core, int i) {
+    const Voice *v = g_cores[core].voices;
+    if (i >= 22 && v[i].ssa - kStreams[core] < kStreamWords) return v[22].ssa != v[23].ssa;
+    const std::uint32_t effects = g_parts.voices + 48 * 0x74, track = ram32(g_parts.voices + static_cast<std::uint32_t>(core * 24 + i) * 0x74 + 8) - 0x28;
+    return track - effects >= 24 * 0x13Cu;
+}
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
@@ -733,6 +752,22 @@ void tick() {
             if (count && active_voice) {
                 ++active;
                 ++phases[v.phase];
+            }
+            if (g_parts.part != Part::kAll) {
+                const bool music = is_music(c, i), heard = music == (g_parts.part == Part::kMusic);
+                std::uint8_t &gain = g_parts.gain[c][i];
+                if (v.key_on) gain = heard ? 16 : 0;   // (a sound that starts; one that goes on fades, in 10 ms)
+                else if (heard ? gain < 16 : gain > 0) gain = static_cast<std::uint8_t>(heard ? gain + 1 : gain - 1);
+                if (gain < 16) {
+                    std::int32_t dry_alone[kBatch][2] = {}, wet_alone[kBatch][2] = {};
+                    render_voice(v, static_cast<unsigned>(i), route, dry_alone, wet_alone, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
+                    for (unsigned n = 0; n < kBatch; ++n)
+                        for (int s = 0; s < 2; ++s) {
+                            if (music) g_parts.loudest = std::max(g_parts.loudest, std::abs(dry_alone[n][s]));
+                            sum[c][n][s] += dry_alone[n][s] * gain / 16, wet[c][n][s] += wet_alone[n][s] * gain / 16;
+                        }
+                    continue;
+                }
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
@@ -1177,6 +1212,20 @@ void dump_audio(const char *) {
 }
 
 namespace ps2::iop::spu2 {
+
+// (twin)
+void set_part(Part part, std::uint32_t voices, bool at_once) {
+    g_parts.part = part, g_parts.voices = voices, g_parts.loudest = 0;
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < 24; ++i)
+            if (part == Part::kAll || !at_once) g_parts.gain[c][i] = 16;
+            else g_parts.gain[c][i] = is_music(c, i) == (part == Part::kMusic) ? 16 : 0;
+}
+int music_level() {
+    const std::int32_t v = g_parts.loudest;
+    g_parts.loudest = 0;
+    return v;
+}
 
 void state(ps2::state::Stream &s) {
     s.tag("spu2");

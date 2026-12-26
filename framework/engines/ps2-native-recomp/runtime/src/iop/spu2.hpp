@@ -26,5 +26,10 @@ void dump_voices();
 // one-line reading. Safe to call from any thread; it only reads counters the emulation thread keeps (not part of a save state).
 std::string summary();
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
+// (twin) What the chip lets out, for a game whose sound program is known (twin.cpp): everything, only the music, or everything but the music.
+// `voices`: where the program keeps its table of the chip's 48 voices, in the memory of the IOP. `at_once`: no fading (nobody hears this side now).
+enum class Part { kAll, kMusic, kRest };
+void set_part(Part part, std::uint32_t voices, bool at_once);
+int music_level();   // how loud the music that was left out was at most since the last call (kRest), of 32767
 
 }

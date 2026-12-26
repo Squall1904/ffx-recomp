@@ -198,16 +198,62 @@ int g_tries[4] = {};   // save, -, report, the power-on picture
 
 enum class Serialized { done, busy, failed };
 
+// The memory a quick save was serialized into, for the next one: 40 MB of new pages cost about 10 ms, pages that are there 3 to 4.
+std::mutex g_spare_lock;
+std::vector<std::uint8_t> g_spare;
+constexpr std::size_t kSpareBytes = 48u << 20;
+void give_spare(std::vector<std::uint8_t> &&bytes) {
+    std::lock_guard<std::mutex> hold(g_spare_lock);
+    if (bytes.capacity() >= g_spare.capacity() && bytes.capacity() <= 2 * kSpareBytes) g_spare = std::move(bytes);
+}
+// PS2_SAVE_WAIT=1 (tests): the old way, the game waits for the graphics memory
+void may_wait(state::Writer &w) {
+    static const bool wait = os::env("PS2_SAVE_WAIT") == "1";
+    if (wait || !gs::queue::active()) return;
+    w.can_wait = true;
+    std::lock_guard<std::mutex> hold(g_spare_lock);
+    w.out = std::move(g_spare);
+    g_spare = {};
+}
+// On the writing thread: the graphics memory goes into its places (gs.cpp render_state), as if it had been written with the rest.
+bool whole_state(std::vector<std::uint8_t> &bytes, const std::shared_ptr<state::Later> &later) {
+    if (!later) return true;
+    for (int waited = 0; later->stage.load(std::memory_order_acquire) == 0; ++waited) {
+        if (waited >= 10000) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (later->stage.load(std::memory_order_acquire) != 1) return false;
+    const state::Later &l = *later;
+    const std::size_t memory_words = l.vram_words / (static_cast<std::size_t>(l.scale) * l.scale), samples = static_cast<std::size_t>(l.scale) * l.scale;
+    std::vector<std::uint8_t> all;
+    all.reserve(bytes.size() + (memory_words + l.vram_words + l.clut_words) * 4);
+    const auto add = [&all](const void *from, std::size_t size) { all.insert(all.end(), static_cast<const std::uint8_t *>(from), static_cast<const std::uint8_t *>(from) + size); };
+    add(bytes.data(), l.memory_at);
+    std::vector<std::uint32_t> memory(memory_words);  // the console's own size: the first sample of each word
+    for (std::size_t w = 0; w < memory_words; ++w) memory[w] = l.words[w * samples];
+    add(memory.data(), memory_words * 4);
+    add(bytes.data() + l.memory_at, l.vram_at - l.memory_at);
+    add(l.words, l.vram_words * 4);
+    add(bytes.data() + l.vram_at, l.clut_at - l.vram_at);
+    add(l.words + l.vram_words, l.clut_words * 4);
+    add(bytes.data() + l.clut_at, bytes.size() - l.clut_at);
+    later->stage.store(2, std::memory_order_release);
+    give_spare(std::move(bytes));
+    bytes = std::move(all);
+    return true;
+}
+
 Serialized serialize(state::Writer &w, std::string &why) {
     w.out.clear();
-    w.out.reserve(g_size_hint);
+    w.later.reset();
+    w.out.reserve(w.can_wait ? kSpareBytes : g_size_hint);
     try {
         machine_state(w);
     } catch (const std::exception &e) {
         why = e.what();
         return why.find("interrupt handler") != std::string::npos ? Serialized::busy : Serialized::failed;
     }
-    g_size_hint = w.out.size() + (1u << 20);
+    if (!w.later) g_size_hint = w.out.size() + (1u << 20);
     return Serialized::done;
 }
 
@@ -694,9 +740,11 @@ void save() {
         return;
     }
     state::Writer w;
+    may_wait(w);
     std::string why;
     switch (serialize(w, why)) {
     case Serialized::busy:
+        if (w.can_wait) give_spare(std::move(w.out));
         if (retry_later(kSave, 0)) return;
         [[fallthrough]];
     case Serialized::failed:
@@ -719,8 +767,13 @@ void save() {
         g_shot_wanted = false;
         if (!gs::display(shot, shot_w, shot_h)) shot.clear();
     }
-    worker().post([file, bytes = std::move(w.out), card = std::move(card), has_card, shot = std::move(shot), shot_w, shot_h, shot_here]() mutable {
+    worker().post([file, bytes = std::move(w.out), later = std::move(w.later), card = std::move(card), has_card, shot = std::move(shot), shot_w, shot_h, shot_here]() mutable {
         std::string why;
+        if (!whole_state(bytes, later)) {
+            notice(4, "Could not save (F5): the graphics memory did not come");
+            return;
+        }
+        later.reset();
         if (!write_whole(file, bytes.data(), bytes.size(), why)) {
             notice(4, "Could not save (F5): " + why);
             return;
@@ -1146,9 +1199,11 @@ std::vector<std::uint8_t> g_boot_picture;
 
 void take_boot_picture() {
     state::Writer w;
+    may_wait(w);
     std::string why;
     switch (serialize(w, why)) {
     case Serialized::busy:
+        if (w.can_wait) give_spare(std::move(w.out));
         if (retry_later(kBoot, 3)) return;
         [[fallthrough]];
     case Serialized::failed:
@@ -1158,17 +1213,23 @@ void take_boot_picture() {
     case Serialized::done: break;
     }
     g_tries[3] = 0;
-    g_boot_picture = std::move(w.out);
-    g_boot_picture.shrink_to_fit();
-    std::fprintf(stderr, "[restart] the power-on picture is kept (frame %llu, %zu KB)\n", static_cast<unsigned long long>(g_frames), g_boot_picture.size() >> 10);
+    worker().post([bytes = std::move(w.out), later = std::move(w.later), frame = static_cast<unsigned long long>(g_frames)]() mutable {
+        if (!whole_state(bytes, later)) {
+            std::fprintf(stderr, "[restart] no power-on picture: the graphics memory did not come\n");
+            return;
+        }
+        bytes.shrink_to_fit();
+        g_boot_picture = std::move(bytes);  // read after worker().drain() only (restart)
+        std::fprintf(stderr, "[restart] the power-on picture is kept (frame %llu, %zu KB)\n", frame, g_boot_picture.size() >> 10);
+    });
 }
 
 void restart() {
+    worker().drain(10000);  // a quick save made a moment ago is finished first (and the power-on picture)
     if (g_boot_picture.empty()) {
         notice(4, "Restart is not possible here: the game was started from a save state");
         return;
     }
-    worker().drain(10000);  // a quick save made a moment ago is finished first
     state::Writer before;
     std::string why;
     if (serialize(before, why) != Serialized::done) before.out.clear();
@@ -1221,7 +1282,16 @@ void finish() {
 
 bool replay_active() { return quick::g_rep.active; }
 int replay_status() { return quick::g_rep.status; }
-void record_begin_run() { quick::record_run_start(); }
+void record_begin_run() {
+    // The memory of the first quick save (or of the power-on picture, at the first frame) is made and touched before the game starts, on the
+    // writing thread: 48 MB of new pages inside the game's frame cost 10-15 ms (24/12).
+    if (os::env("PS2_SAVE_WAIT") != "1")
+        quick::worker().post([] {
+            std::vector<std::uint8_t> warm(quick::kSpareBytes);
+            quick::give_spare(std::move(warm));
+        });
+    quick::record_run_start();
+}
 
 // Reads the file named by --replay: lines "p1|p2 <frame> <buttons hex> <rx> <ry> <lx> <ly> <l2> <r2> <connected>", "h <frame> <hash>",
 // "start state <name> frame <n>" / "start power-on frame 0", "e <frame>"; other lines are the header or comments.

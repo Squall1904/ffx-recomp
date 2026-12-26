@@ -1800,6 +1800,14 @@ static std::string call_text(const OpenCall &o) {
     return b;
 }
 
+// (twin)
+std::uint32_t call_server(std::uint32_t endpoint, bool &guest) {
+    guest = g_guest_servers.count(endpoint) != 0;
+    return server_id_of_endpoint(endpoint);
+}
+bool open_calls() { return !g_open_calls.empty(); }
+void forget_calls() { g_open_calls.clear(); }
+
 std::string rpc_call_of_ee_semaphore(int sema) {
     for (const auto &[packet, o] : g_open_calls)
         if (o.sema == sema) return call_text(o);
@@ -1976,6 +1984,18 @@ void state(ps2::state::Stream &s) {
     // waiting, and a load into a running program must not keep the replies of the time before the load.
     if (s.version() >= 5) s.deque(g_hle_replies, [&s](Call &c) { s.pod(c); });
     else if (s.loading()) g_hle_replies.clear();
+    // A server thread with a loop of its own (sceSifExecRequest): where it goes on after the function it runs, and the requests it has taken and not run yet.
+    // In the state since version 11. An older one leaves what this program knows, which is right when the thread has run a function here before: the place
+    // is always the same. In a program that had just started, a state from the middle of such a function sent its thread to address 0.
+    if (s.version() >= 11) {
+        s.map(g_exec_return);
+        s.map(g_taken, [&s](Request &r) {
+            s.pod(r.call);
+            s.pod(r.size);
+            s.vec(r.data);
+        });
+        s.pod(g_next_handle);
+    }
 }
 
 }

@@ -273,6 +273,34 @@ bool has_exact_code(std::uint32_t pc) {
     return false;
 }
 
+// has_exact_code for every place of a list, in one look: which libraries are in place is worked out once (all the checks of each, thousands
+// of words), not once for every place (a program has hundreds of places a function may begin: Final Fantasy X, 50 to 90 ms of the
+// emulation thread when a film or a scene brought a new program).
+bool has_exact_code_all(const std::vector<std::uint32_t> &places) {
+    if (places.empty()) return true;
+    const auto [lowest, highest] = std::minmax_element(places.begin(), places.end());
+    const std::uint32_t lo = *lowest, hi = *highest;
+    const auto meets = [&](std::uint32_t base, std::uint32_t size) { return base <= hi && lo - std::min(lo, base) < size; };
+    std::vector<Instance> loaded;
+    bool looked = false;
+    for (const std::uint32_t pc : places) {
+        const UnitInfo *u = unit_for(pc);
+        if (u && u->entries[(pc - u->base) >> 2] != 0) continue;
+        if (!looked) {
+            looked = true;
+            for (const Instance &i : g_instances)
+                if (meets(i.base, i.module->size) && loaded_at(*i.module, i.base)) loaded.push_back(i);
+            for (std::size_t k = 0; k < g_modules.size(); ++k) {
+                const ModuleInfo &m = g_modules[k];
+                if (m.fixed_base && meets(m.fixed_base, m.size) && loaded_at(m, m.fixed_base)) loaded.push_back(Instance{m.fixed_base, &m, 0, g_soft[k].groups.empty() ? nullptr : &g_soft[k]});
+            }
+        }
+        const UnitInfo *unit = nullptr;
+        if (std::none_of(loaded.begin(), loaded.end(), [&](const Instance &i) { return pc - i.base < i.module->size && module_entry(i, pc, unit); })) return false;
+    }
+    return true;
+}
+
 // A library of a program the game loaded, part of which the game has since taken for data (Final Fantasy X: once a battle program has run
 // its start-up functions, the game keeps blocks of its own memory there; 0x01B01340-0x01B0198C of the program of sector 553492). The
 // library checks the first words of every function of the program, so it no longer counts as in place, and the code that is still there
@@ -316,6 +344,7 @@ bool adopt_with_hole(std::uint32_t lo, std::uint32_t hi, std::uint32_t &hole_lo,
                 first = std::min(first, m.checks[2 * c]);
                 last = std::max(last, m.checks[2 * c]);
                 ++bad;
+                if (last + 4 - first > m.size / 4) break;   // (the hole only grows: hundreds of other programs end here after a few words)
             }
         if (!bad || last + 4 - first > m.size / 4) continue;   // in place as it is, or no single small hole
         std::uint32_t holding = 0;
@@ -340,13 +369,16 @@ bool adopt_with_hole(std::uint32_t lo, std::uint32_t hi, std::uint32_t &hole_lo,
     // the entries that begin in the hole or up to 16 words before it: the checked words of the hole from their first word on (up to 16)
     std::vector<std::uint32_t> &soft = g_adopted_words.emplace_back();
     std::set<std::uint32_t> merged;
+    std::vector<std::uint32_t> in_hole;   // the checks that lie in the hole, in the library's order
+    for (std::uint32_t c = 0; c < m.check_count; ++c)
+        if (m.checks[2 * c] >= best_lo && m.checks[2 * c] < best_hi) in_hole.push_back(c);
     for (std::uint32_t u = 0; u < m.count; ++u) {
         const UnitInfo &unit = m.units[u];
         for (std::uint32_t off = unit.base; off < unit.base + unit.size; off += 4) {
             if (!unit.entries[(off - unit.base) >> 2] || off + 64 <= best_lo || off >= best_hi) continue;
             std::vector<std::uint32_t> words;
-            for (std::uint32_t c = 0; c < m.check_count; ++c)
-                if (m.checks[2 * c] >= off && m.checks[2 * c] < off + 64 && m.checks[2 * c] >= best_lo && m.checks[2 * c] < best_hi) {
+            for (const std::uint32_t c : in_hole)
+                if (m.checks[2 * c] >= off && m.checks[2 * c] < off + 64) {
                     words.push_back(m.checks[2 * c]);
                     words.push_back(m.checks[2 * c + 1]);
                 }

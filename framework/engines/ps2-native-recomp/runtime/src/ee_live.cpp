@@ -52,6 +52,7 @@ namespace fs = std::filesystem;
 
 namespace ps2 {
 bool has_exact_code(std::uint32_t pc);  // dispatch.cpp: all checks of the module that serves pc hold
+bool has_exact_code_all(const std::vector<std::uint32_t> &places);  // the same for every place of a list, in one look
 // dispatch.cpp: a library of a loaded program that the game has partly taken for data, taken in again without that part
 bool adopt_with_hole(std::uint32_t lo, std::uint32_t hi, std::uint32_t &hole_lo, std::uint32_t &hole_hi, std::uint32_t &module_lo, std::uint32_t &module_hi, std::string &name);
 }
@@ -707,6 +708,10 @@ void worker_main(bool any) {
         job->error = built.why;
         job->no_code = !built.ok && built.generated.error.rfind("none of the entry points is code", 0) == 0;
         job->seconds = lb::seconds_since(began);
+        // The library is opened here: the first opening of a new file (Windows' virus scanner looks through it) took tens of milliseconds
+        // of the emulation thread, in the middle of a scene (Final Fantasy X, frame 65139 of 23/12); load_library finds it open already. Only
+        // for code translated ahead, whose library is always taken in (finish_background): one that is dropped must stay removable.
+        if (built.ok && job->prefetch && !job->pre) lb::open_library(built.library);
         if (!job->upgrade) --g->priority_work;
         {
             std::lock_guard lock(g->mutex);
@@ -1419,7 +1424,7 @@ void watch_flat() {
                 }
             }
             // served: all the checks of the library hold, not just the one word a call proves (has_code)
-            if (std::all_of(called.begin(), called.end(), [](std::uint32_t at) { return ps2::has_exact_code(at); })) {
+            if (ps2::has_exact_code_all(called)) {
                 g->bg_seen.insert(key);
                 continue;
             }
@@ -1435,7 +1440,7 @@ void watch_flat() {
                 std::vector<std::uint32_t> rest;
                 for (const std::uint32_t at : called)
                     if ((at + 64 <= hole_lo || at >= hole_hi) && at >= module_lo && at < module_hi) rest.push_back(at);
-                if (std::all_of(rest.begin(), rest.end(), [](std::uint32_t at) { return ps2::has_exact_code(at); })) {
+                if (ps2::has_exact_code_all(rest)) {
                     g->bg_seen.insert(key);
                     continue;
                 }
@@ -1787,7 +1792,7 @@ void pretranslate() {
                 }
             }
             take_finished();   // libraries made meanwhile serve the same code in later programs
-            if (std::all_of(called.begin(), called.end(), [](std::uint32_t at) { return ps2::has_exact_code(at); })) {
+            if (ps2::has_exact_code_all(called)) {
                 ++served;
                 // Served by the cache already (made before the calls were looked at): the calls of its code out of itself come from the
                 // translator, as for a build (not from words that look like a jal: the data around the code made a thousand of those).

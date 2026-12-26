@@ -256,14 +256,20 @@ std::string with_scale(const std::string &file_text, int scale) { return with_li
 std::string with_taa(const std::string &file_text, bool on) { return with_line(file_text, "taa", std::string("taa = ") + (on ? "on" : "off")); }
 std::string with_fps(const std::string &file_text, bool on) { return with_line(file_text, "fps", std::string("fps = ") + (on ? "on" : "off")); }
 std::string with_vram(const std::string &file_text, bool on) { return with_line(file_text, "vram", std::string("vram = ") + (on ? "on" : "off")); }
+std::string with_nintendo(const std::string &file_text, bool on) { return with_line(file_text, "nintendolayout", std::string("nintendo_layout = ") + (on ? "on" : "off")); }
 std::string with_detail(const std::string &file_text, bool on) { return with_line(file_text, "detail", std::string("detail = ") + (on ? "on" : "off")); }
+std::string with_hd_scenery(const std::string &file_text, int pick) { return with_line(file_text, "hdscenery", std::string("hd_scenery = ") + (pick < 0 ? "auto" : pick ? "on" : "off")); }
+std::string with_fps60(const std::string &file_text, bool on) { return with_line(file_text, "fps60", std::string("fps60 = ") + (on ? "on" : "off")); }
+std::string with_hd_world(const std::string &file_text, bool on) { return with_line(file_text, "hdworld", std::string("hd_world = ") + (on ? "on" : "off")); }
+std::string with_film_hd(const std::string &file_text, bool on) { return with_line(file_text, "filmhd", std::string("film_hd = ") + (on ? "on" : "off")); }
+std::string with_deck(const std::string &file_text, bool on) { return with_line(file_text, "preset", std::string("preset = ") + (on ? "deck" : "none")); }
 std::string with_distant(const std::string &file_text, bool smooth) {
     return with_line(file_text, "distanttextures", std::string("distant_textures = ") + (smooth ? "smooth" : "normal"));
 }
 std::string with_setting(const std::string &file_text, const std::string &name, const std::string &value) { return with_line(file_text, squash(name), name + " = " + value); }
 std::string with_fullscreen(const std::string &file_text, bool on) { return with_line(file_text, "fullscreen", std::string("fullscreen = ") + (on ? "on" : "off")); }
 std::string with_language(const std::string &file_text, int lang) { return with_line(file_text, "language", std::string("language = ") + language_code(lang)); }
-const char *icons_word(int icons) { return icons == 0 ? "playstation" : icons == 1 ? "xbox" : "auto"; }
+const char *icons_word(int icons) { return icons == 0 ? "playstation" : icons == 1 ? "xbox" : icons == 2 ? "nintendo" : icons == 3 ? "keyboard" : "auto"; }
 std::string with_icons(const std::string &file_text, int icons) { return with_line(file_text, "icons", std::string("icons = ") + icons_word(icons)); }
 
 const char *sharp_2d_word(int sharp) {
@@ -339,6 +345,62 @@ std::string input_name(int input) {
         if (name && *name) return name;
     }
     return "key " + std::to_string(input);
+}
+
+std::string key_label(int input) {
+    switch (input) {
+    case 0: return "";
+    case kMouseLeft: return "@lmb";
+    case kMouseRight: return "@rmb";
+    case kMouseMiddle: return "@mmb";
+    case kMouseX1: return "M4";
+    case kMouseX2: return "M5";
+    case kWheelUp: return "@wup";
+    case kWheelDown: return "@wdn";
+    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return "@enter";
+    case SDL_SCANCODE_BACKSPACE: return "@back";
+    case SDL_SCANCODE_SPACE: return "@space";
+    case SDL_SCANCODE_LSHIFT: case SDL_SCANCODE_RSHIFT: return "@shift";
+    case SDL_SCANCODE_UP: return "@up";
+    case SDL_SCANCODE_DOWN: return "@down";
+    case SDL_SCANCODE_LEFT: return "@left";
+    case SDL_SCANCODE_RIGHT: return "@right";
+    case SDL_SCANCODE_ESCAPE: return "Esc";
+    case SDL_SCANCODE_TAB: return "Tab";
+    case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return "Ctrl";
+    case SDL_SCANCODE_LALT: return "Alt";
+    case SDL_SCANCODE_RALT: return "Alt\nGr";
+    case SDL_SCANCODE_LGUI: case SDL_SCANCODE_RGUI: return "Win";
+    case SDL_SCANCODE_CAPSLOCK: return "Caps";
+    case SDL_SCANCODE_DELETE: return "Del";
+    case SDL_SCANCODE_INSERT: return "Ins";
+    case SDL_SCANCODE_PAGEUP: return "Page\nUp";
+    case SDL_SCANCODE_PAGEDOWN: return "Page\nDn";
+    case SDL_SCANCODE_PRINTSCREEN: return "Prt";
+    case SDL_SCANCODE_SCROLLLOCK: return "Scrl";
+    case SDL_SCANCODE_NUMLOCKCLEAR: return "Num";
+    case SDL_SCANCODE_APPLICATION: return "Menu";
+    case SDL_SCANCODE_KP_DIVIDE: return "Num\n/";
+    case SDL_SCANCODE_KP_MULTIPLY: return "Num\n*";
+    case SDL_SCANCODE_KP_MINUS: return "Num\n-";
+    case SDL_SCANCODE_KP_PLUS: return "Num\n+";
+    case SDL_SCANCODE_KP_0: return "Num\n0";
+    case SDL_SCANCODE_KP_PERIOD: return "Num\n.";
+    default: break;
+    }
+    if (input >= SDL_SCANCODE_KP_1 && input <= SDL_SCANCODE_KP_9) return "Num\n" + std::to_string(input - SDL_SCANCODE_KP_1 + 1);
+    if (input < 0 || input >= kScancodes) return "";
+    const char *name = SDL_GetScancodeName(static_cast<SDL_Scancode>(input));
+    if ((input >= SDL_SCANCODE_A && input <= SDL_SCANCODE_Z) || (input >= SDL_SCANCODE_MINUS && input <= SDL_SCANCODE_SLASH) || input == SDL_SCANCODE_NONUSBACKSLASH) {
+        const SDL_Keycode key = SDL_GetKeyFromScancode(static_cast<SDL_Scancode>(input));   // (by the keyboard's own layout)
+#ifdef _WIN32
+        const bool drawn = key > 32 && key < 0x2000;
+#else
+        const bool drawn = key > 32 && key < 127;   // (the pixel font has no others)
+#endif
+        if (const char *own = drawn ? SDL_GetKeyName(key) : nullptr; own && *own) name = own;
+    }
+    return name ? name : "";
 }
 
 void parse(const std::string &text, Config &config, std::vector<std::string> &problems) {
@@ -421,12 +483,21 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("scale is auto, 1, 2, 3 or 4, ignored");
             continue;
         }
+        if (name == "nintendolayout") {
+            const std::string v = squash(value);
+            if (v == "on" || v == "1" || v == "yes") config.nintendo = 1;
+            else if (v == "off" || v == "0" || v == "no") config.nintendo = 0;
+            else bad("nintendo_layout is on or off, ignored");
+            continue;
+        }
         if (name == "icons") {
             const std::string v = squash(value);
             if (v == "auto") config.icons = -1;
             else if (v == "playstation" || v == "ps" || v == "ps2") config.icons = 0;
             else if (v == "xbox") config.icons = 1;
-            else bad("icons is auto, playstation or xbox, ignored");
+            else if (v == "nintendo" || v == "switch") config.icons = 2;
+            else if (v == "keyboard" || v == "keys") config.icons = 3;
+            else bad("icons is auto, playstation, xbox, nintendo or keyboard, ignored");
             continue;
         }
         if (name == "language") {
@@ -461,6 +532,26 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "on" || v == "1" || v == "yes") config.detail = 1;
             else if (v == "off" || v == "0" || v == "no") config.detail = 0;
             else bad("detail is on or off, ignored");
+            continue;
+        }
+        if (name == "fps60" || name == "filmhd" || name == "hdworld") {
+            const std::string v = squash(value);
+            int &to = name == "fps60" ? config.fps60 : name == "filmhd" ? config.film_hd : config.hd_world;
+            if (v == "on" || v == "1" || v == "yes") to = 1;
+            else if (v == "off" || v == "0" || v == "no") to = 0;
+            else bad(name == "fps60" ? "fps60 is on or off, ignored" : name == "filmhd" ? "film_hd is on or off, ignored" : "hd_world is on or off, ignored");
+            continue;
+        }
+        if (name == "preset") {
+            config.deck = squash(value) == "deck" ? 1 : 0;
+            continue;
+        }
+        if (name == "hdscenery") {
+            const std::string v = squash(value);
+            if (v == "on" || v == "1" || v == "yes") config.hd_scenery = 1;
+            else if (v == "off" || v == "0" || v == "no") config.hd_scenery = 0;
+            else if (v == "auto") config.hd_scenery = -1;
+            else bad("hd_scenery is auto, on or off, ignored");
             continue;
         }
         if (name == "distanttextures") {
@@ -527,6 +618,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         if (name.rfind("cheat", 0) == 0) continue;   // cheat_<name> = on / off: the launchers' Cheats (they pass them to the game, PS2_CHEATS)
         if (name == "albhedsubtitles") continue;   // the launchers' Al Bhed option (they pass it to the game, PS2_HOST_FLAG1)
+        if (name == "filmskip") continue;          // and Skip films (PS2_HOST_FLAG2)
         if (name == "mousespeed") {
             char *tail = nullptr;
             const double v = std::strtod(value.c_str(), &tail);
@@ -644,6 +736,20 @@ std::string default_file_text() {
         "# so its pattern does not shimmer (about a fifth more work for the graphics chip); normal (the default) reads it once, like\n"
         "# the console. Used when the game starts. PS2_MIN_FILTER (1 or 0), when it is set, wins over this line.\n"
         "# distant_textures = normal\n"
+        "\n# HD scenery: the painted backgrounds made sharper on this PC (auto, on or off, at 2x and up). Each one is made the first time it shows,\n"
+        "# by the graphics card or on spare processor cores, and kept in cache/hd_scenery. auto: on with a dedicated graphics card and on a Steam\n"
+        "# Deck, off with other integrated graphics. The quick menu (F1) and the launcher write it here; used when the game starts.\n"
+        "# hd_scenery = auto\n"
+        "\n# HD 3D world: the textures of the 3D world (characters, floors, walls, objects) made sharper on this PC while you play, at 2x and\n"
+        "# up. on or off (the default). For a fast dedicated graphics card. The quick menu (F1) and the launcher write it here; used when the\n"
+        "# game starts.\n"
+        "# hd_world = off\n"
+        "\n# HD films: the films made sharper on this PC while they play. on or off (the default). For a dedicated graphics card. The quick menu\n"
+        "# (F1) and the launcher write it here; used when the game starts.\n"
+        "# film_hd = off\n"
+        "\n# 60 FPS: pictures in between the game's own, one for each refresh of a 60 Hz screen; the game itself keeps its speed (50 Hz). on or\n"
+        "# off (the default). For a dedicated graphics card. The quick menu (F1) and the launcher write it here; used at once.\n"
+        "# fps60 = off\n"
         "\n# The graphics card that draws the game, by its name (the launcher's Advanced > Graphics card writes it), or auto (the\n"
         "# default: the fastest one, the dedicated card of a laptop). Used when the game starts. PS2_GPU_NAME, when it is set, wins.\n"
         "# gpu = auto\n"
@@ -651,9 +757,12 @@ std::string default_file_text() {
         "# second TV refresh, as a real PS2 shows it (20: every third). 60 or off turns it off, also for a game the program paces by\n"
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
         "# pace = 30\n"
-        "\n# The button icons in the game's prompts: auto (the default: those of the controller in use; Xbox when none is known),\n"
-        "# playstation (the game's own) or xbox. The quick menu (F1) and the launcher write it here; used at once.\n"
-        "# icons = auto\n";
+        "\n# The button icons in the game's prompts: auto (the default: what you play with, the controller's own or the keys of the\n"
+        "# keyboard), playstation, xbox, nintendo or keyboard. The quick menu (F1) and the launcher write it here; used at once.\n"
+        "# icons = auto\n"
+        "\n# With a Nintendo controller: on (the default) lays the buttons out as the game's Switch version does (A, at the right, confirms,\n"
+        "# B cancels); off keeps the places of a PlayStation pad (the button at the bottom confirms). The quick menu and the launcher write it.\n"
+        "# nintendo_layout = on\n";
     return t;
 }
 

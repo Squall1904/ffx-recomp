@@ -3,6 +3,7 @@
 // The keyboard and mouse layout of a window run (docs/keys.md): which key or mouse button works which button of the console's
 // controller, the key file the player can edit (keys.ini), and the key card (the quick menu's Keys entry) made from what is in force.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,7 @@ struct Config {
     int smaa = -1;             // SMAA (the quick menu's Anti-aliasing): 1 on, 0 off, -1 when the file has no 'smaa' line
     int volume = -1;           // the game's sound volume in percent (0 to 100, the quick menu's Volume), -1 when the file has no 'volume' line
     int speed = -1;            // the game speed at the start (1, 2 or 4: the quick menu's Game speed, F6, the launcher), -1 no line (1x)
+    int nintendo = -1;         // a Nintendo controller's buttons: 0 by their places (B, at the bottom, confirms), else as in the game's Switch version (A does)
     int refresh_note = -1;     // the note at the start on a 60 Hz screen with the game at 50 Hz: 0 off (launcher, Advanced), else on
     int fps = -1;              // the speed box (frames a second and time a frame) in the corner: 1 on, 0 off, -1 no line (off)
     int vram = -1;             // the video memory line in the corner (under the speed box when it is on): 1 on, 0 off, -1 no line (off)
@@ -62,8 +64,13 @@ struct Config {
     int shape = -1;            // the picture shape (F3): 0 4:3, 1 16:9, 2 stretch to the window, 3 16:9 with bars on films and 2D screens; -1 no line
     int language = -1;         // the language of the quick menu and the key card: 0 en, 1 pt, 2 fr, 3 es, 4 de; -1 when the file has no line (PS2_LANG)
     int detail = -1;           // texture detail (the last step sharpens the textures' own detail, blit.wgsl detail_look): 1 on, 0 off, -1 no line (on, since 22/12)
+    int hd_scenery = -1;       // the painted scenery made HD on this PC (at the next start): 1 on, 0 off, -1 auto (on unless integrated graphics)
+    int fps60 = -1;            // pictures in between the game's own, up to 60 a second (used at once): 1 on, 0 off, -1 no line (off)
+    int hd_world = -1;         // the textures of the 3D world made HD on this PC while playing (at the next start): 1 on, 0 off, -1 no line (off)
+    int film_hd = -1;          // the films made HD on this PC while they play (at the next start): 1 on, 0 off, -1 no line (off)
+    int deck = -1;             // the Steam Deck preset is the one chosen ('preset = deck'): 1 yes, 0 no, -1 no line (yes on a Steam Deck)
     int distant = -1;          // distant textures smoothed (gs.wgsl MIN_FILTER, at the next start): 1 smooth, 0 normal, -1 no line (normal)
-    int icons = -1;            // the button icons of the game's prompts: 0 PlayStation, 1 Xbox, -1 auto (the controller's kind; Xbox when none is known)
+    int icons = -1;            // the button icons of the game's prompts: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys, -1 auto (what is being played with: the controller's kind, or the keyboard)
     std::string gpu;           // the graphics card (the launcher's Advanced › Graphics card): its name, "" or "auto" for the fastest one
     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
 };
@@ -90,14 +97,23 @@ std::string with_fps(const std::string &file_text, bool on);
 std::string with_vram(const std::string &file_text, bool on);
 // the 'detail' line (texture detail, used at once) and the 'distant_textures' line (smooth or normal, used at the next start)
 std::string with_detail(const std::string &file_text, bool on);
+std::string with_nintendo(const std::string &file_text, bool on);  // the 'nintendo_layout' line
 std::string with_distant(const std::string &file_text, bool smooth);
+std::string with_hd_scenery(const std::string &file_text, int pick);
+std::string with_fps60(const std::string &file_text, bool on);     // the 'fps60' line (60 FPS, used at once)
+std::string with_hd_world(const std::string &file_text, bool on);  // the 'hd_world' line (HD 3D world, used at the next start)
+std::string with_film_hd(const std::string &file_text, bool on);   // the 'film_hd' line (HD films, used at the next start)
+std::string with_deck(const std::string &file_text, bool on);      // the 'preset' line: deck, or none (the other presets are what the lines of the picture say)
 // any "name = value" line (the game options of the quick menu: "cheat_ap2 = on", "albhed_subtitles = off"), the name compared squashed
 std::string with_setting(const std::string &file_text, const std::string &name, const std::string &value);
 // the same for the 'language' line (pt or en: the quick menu and the key card; the launcher reads it too)
 std::string with_language(const std::string &file_text, int lang);
-// the same for the 'icons' line (auto, playstation or xbox: the game's button icons; the launcher reads and writes it too)
+// the same for the 'icons' line (auto, playstation, xbox or nintendo: the game's button icons; the launcher reads and writes it too)
 std::string with_icons(const std::string &file_text, int icons);
-const char *icons_word(int icons);  // "auto", "playstation", "xbox"
+const char *icons_word(int icons);  // "auto", "playstation", "xbox", "nintendo", "keyboard"
+// What is on a key, short enough for a picture of the key: "F", "Esc", "Ctrl", "Num\n4" (two lines), the letters as they are on the player's own keyboard (a French or a German one
+// has other letters in some places), or a sign to be drawn: "@enter", "@back", "@space", "@shift", "@up", "@down", "@left", "@right", "@lmb", "@mmb", "@rmb", "@wup", "@wdn".
+std::string key_label(int input);
 // the same for the 'sharp_2d' line (the quick menu's 2D art filter, used when the game starts the next time)
 std::string with_sharp_2d(const std::string &file_text, int sharp);
 const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"

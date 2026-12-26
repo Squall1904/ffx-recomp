@@ -3,6 +3,7 @@
 #include "stick_map.hpp"
 
 #include "ps2/system.hpp"
+#include "ps2/twin.hpp"
 
 #ifdef _WIN32
 #define NOMINMAX
@@ -59,6 +60,9 @@
 #include "stretch.hpp"
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
+#include <atomic>
+namespace ps2::gs::gpu::mid { extern std::atomic<bool> g_gave_up; }
+namespace ps2::gs::gpu { void mid_rate(int hz); extern std::atomic<bool> g_world_refused; }
 
 namespace ps2::gs::gpu {
 void set_detail(bool on);   // gs/gpu/gpu.cpp: the detail look (tests, F7)
@@ -296,6 +300,11 @@ void load_game_options() {
     std::fprintf(stderr, "[options] %zu game options for the quick menu (%s)\n", g_options_list.size(), path.c_str());
 }
 bool option_on(const GameOption &o) { return o.cheat ? ps2::cheat_on(o.name) : ps2::host_flag(o.flag); }
+bool films_skip() {
+    for (const GameOption &o : g_options_list)
+        if (o.key == "film_skip") return option_on(o);
+    return true;
+}
 bool g_menu_redraw = false;  // show the picture again: the panel changed while the game sends none
 quickmenu::Picture g_menu_picture;
 SDL_Texture *g_menu_texture = nullptr;  // the panel for the SDL renderer (PS2_SDL_RENDERER=1)
@@ -314,7 +323,8 @@ int auto_scale(int *lines = nullptr) {
     SDL_DisplayMode mode{};
     if (SDL_GetDesktopDisplayMode(0, &mode) != 0 || mode.h <= 0) return 2;
     if (lines) *lines = mode.h;
-    return mode.h <= 900 ? 2 : mode.h <= 1200 ? 3 : 4;
+    const int card = std::atoi(ps2::os::env("PS2_SCALE_CARD").c_str());   // the highest for this graphics card, from the launcher (2x inside the processor or under 4 GB, 3x under 8 GB); none: not said
+    return std::min((mode.h <= 900 ? 2 : mode.h <= 1200 ? 3 : 4) + (card >= 4 ? 1 : 0), card >= 1 ? card : 4);   // (a card with power to spare takes a step more than the screen needs)
 }
 // The resolution "auto" learns (2026-12-20: a laptop with a GTX 1050 and a 1080p screen got 3x from auto and the game could hardly run):
 // when the graphics chip cannot keep up, auto goes one step down while the game runs and keeps that as its highest from then on, in
@@ -350,6 +360,8 @@ bool g_note_wanted = false;  // a save or load was asked by the menu: the next m
 std::string g_note_text;  // not empty while the note is up
 // The film skip: Triangle (Y) while a film plays shows "Press [triangle] again to skip" in the bottom right corner for 5 seconds; a
 // second press in that time ends the film (cdvdfsv hands the game the end of the film's program). Films only (an MPEG stream).
+// Only with the game's option "Skip films" on (issue #6, 24/12: "Press [triangle] to skip" at the start of every film broke the mood): a flag
+// line of its options.txt with the keys.ini name film_skip. Nothing shows until the player presses. A game without that line: always on.
 Uint32 g_skip_until = 0;   // SDL ticks the prompt goes away at; 0 when it is not up
 bool g_skip_again = false; // the prompt is "again to skip" (after a first press), not the film's start hint "to skip"
 bool g_last_keyboard = false;   // the player's last input was the keyboard (or mouse): the prompt shows the key, not a pad button
@@ -530,22 +542,76 @@ void close_pad(SDL_JoystickID id) {
 }
 
 // The button icons of the game's prompts (framework.md 4.4; keys.ini "icons", the quick menu and the launcher): PlayStation (the game's
-// own) or Xbox (ours, laid over them by the gpu). Auto follows the controller in use: a DualShock or DualSense keeps PlayStation,
-// any other kind, or none known, is Xbox. Picked again when a controller is plugged in or out.
-int g_icons_choice = -1;  // -1 auto, 0 PlayStation, 1 Xbox
-int icons_in_use() {
-    if (g_icons_choice >= 0) return g_icons_choice;
+// own), Xbox, Nintendo or the keys of the keyboard (ours, laid over them by the gpu). Auto follows what is being played with: the keyboard while its keys are
+// used last (or no controller is there), else the controller: a DualShock or DualSense keeps PlayStation, a Switch Pro Controller or Joy-Cons are Nintendo,
+// any other kind is Xbox. Picked again when a controller is plugged in or out, and when the player goes from one to the other.
+int g_icons_choice = -1;  // -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard
+bool g_nintendo_layout = true;  // keys.ini nintendo_layout: with a Nintendo controller A, at the right, confirms (off: the button at the bottom)
+const char *icons_name(int layout) { return layout == 4 ? "Keyboard" : layout >= 2 ? "Nintendo" : layout ? "Xbox" : "PlayStation"; }
+bool nintendo_pad(SDL_GameController *pad) {
+    const SDL_GameControllerType type = pad ? SDL_GameControllerGetType(pad) : SDL_CONTROLLER_TYPE_UNKNOWN;
+    return type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO || type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
+           type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
+}
+int pad_icons() {   // the controller's: 0 PlayStation, 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (the button at the bottom confirms)
+    if (g_icons_choice == 2) return g_nintendo_layout ? 2 : 3;
+    if (g_icons_choice >= 0 && g_icons_choice < 2) return g_icons_choice;
     for (SDL_GameController *pad : g_pads) {
         if (!pad) continue;
         const SDL_GameControllerType type = SDL_GameControllerGetType(pad);
+        if (nintendo_pad(pad)) return g_nintendo_layout ? 2 : 3;
         return type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5 ? 0 : 1;
     }
     return 1;
 }
+int icons_in_use() {   // (ps2::button_icons) the same, or 4: the keyboard's keys
+    if (g_icons_choice == 3 || (g_icons_choice < 0 && (g_last_keyboard || std::none_of(std::begin(g_pads), std::end(g_pads), [](SDL_GameController *p) { return p != nullptr; })))) return 4;
+    return pad_icons();
+}
+// What a face button does (A Cross, B Circle, X Square, Y Triangle, SDL's names). SDL names a Nintendo pad's buttons by their letters and every
+// other pad's by their places. nintendo_layout on: as in the game's Switch version, A, at the right, confirms, B cancels, X, at the top, is the
+// triangle and Y the square; with the Xbox icons on a Nintendo pad the letters go before the places (as Steam does it). Off: the places of a
+// PlayStation pad, the button at the bottom confirms.
+SDL_GameControllerButton face_button(SDL_GameController *pad, SDL_GameControllerButton b) {
+    if (b > SDL_CONTROLLER_BUTTON_Y || b < SDL_CONTROLLER_BUTTON_A) return b;
+    const int icons = pad_icons();
+    const bool letters = nintendo_pad(pad);
+    bool ab = false, xy = false;   // the two pairs changed over
+    if (letters && !g_nintendo_layout) ab = xy = true;
+    else if (letters) xy = icons == 2;
+    else ab = icons == 2;
+    switch (b) {
+    case SDL_CONTROLLER_BUTTON_A: return ab ? SDL_CONTROLLER_BUTTON_B : b;
+    case SDL_CONTROLLER_BUTTON_B: return ab ? SDL_CONTROLLER_BUTTON_A : b;
+    case SDL_CONTROLLER_BUTTON_X: return xy ? SDL_CONTROLLER_BUTTON_Y : b;
+    default: return xy ? SDL_CONTROLLER_BUTTON_X : b;
+    }
+}
+// The keyboard's keys, drawn the first time they are needed and again when the player gives a button another key (or the keyboard another layout)
+void draw_key_icons() {
+#ifdef PS2_GPU
+    static constexpr int kOf[14] = {keymap::Triangle, keymap::Cross, keymap::Circle, keymap::Square, keymap::L1, keymap::L2, keymap::R1, keymap::R2, keymap::Select, keymap::Start,
+                                    keymap::DpadUp, keymap::DpadDown, keymap::DpadLeft, keymap::DpadRight};
+    static std::array<std::string, 14> drawn = {"?"};
+    std::array<std::string, 14> labels;
+    for (std::size_t i = 0; i < labels.size(); ++i)
+        if (const std::vector<int> &keys = g_keys.inputs[kOf[i]]; !keys.empty()) labels[i] = keymap::key_label(keys.front());
+    if (labels == drawn) return;
+    drawn = labels;
+    quickmenu::Picture hd, lo;
+    quickmenu::Menu::draw_keys(labels, hd, lo);
+    std::uint8_t r1[8], r2[8];
+    const bool small = quickmenu::Menu::small_letter(labels[6], r1) && quickmenu::Menu::small_letter(labels[7], r2);
+    if (const std::string to = ps2::os::env("PS2_KEY_ICONS_SHOT"); !to.empty())   // (tests: the sheet as it was drawn, 1024 x 512 RGBA)
+        if (std::FILE *f = ps2::os::open(to, "wb")) std::fwrite(hd.rgba.data(), 4, hd.rgba.size(), f), std::fclose(f);
+    ps2::gs::gpu::set_key_icons(std::move(hd.rgba), std::move(lo.rgba), small ? r1 : nullptr, small ? r2 : nullptr);
+#endif
+}
 void apply_icons() {
     const int now = icons_in_use();
+    if (now == 4) draw_key_icons();
     if (static_cast<std::uint32_t>(now) != ps2::button_icons())
-        std::fprintf(stderr, "[pad] button icons: %s%s\n", now ? "Xbox" : "PlayStation", g_icons_choice < 0 ? " (auto)" : "");
+        std::fprintf(stderr, "[pad] button icons: %s%s\n", icons_name(now), g_icons_choice < 0 ? " (auto)" : "");
     ps2::set_button_icons(static_cast<std::uint32_t>(now));
 }
 
@@ -668,6 +734,7 @@ void plug_virtual(int n, bool on) {
     desc.naxes = SDL_CONTROLLER_AXIS_MAX;
     desc.nbuttons = SDL_CONTROLLER_BUTTON_DPAD_RIGHT + 1;
     desc.name = kNames[n];
+    if (ps2::os::env("PS2_PAD_SCRIPT_KIND") == "switch") desc.vendor_id = 0x057E, desc.product_id = 0x2009;   // (a Switch Pro Controller)
     desc.userdata = reinterpret_cast<void *>(static_cast<std::intptr_t>(n));
     desc.Rumble = virtual_rumble;
     const int device = SDL_JoystickAttachVirtualEx(&desc);
@@ -778,6 +845,7 @@ void load_keys() {
     g_keys = config;
     if (config.language >= 0) keymap::set_language(config.language);  // the quick menu's flags (or the launcher) wrote it
     g_icons_choice = config.icons;
+    g_nintendo_layout = config.nintendo != 0;
     apply_icons();
     if (!g_look_forced && config.look >= 0) g_look = config.look;
     g_keys.look = g_look;
@@ -1059,7 +1127,9 @@ void skip_fast_end(const char *what) {
     if (g_speed.load() != 4) return;   // the player changed the speed meanwhile: theirs stays
     g_speed = 1;
     ps2::gs::gpu::set_fast(false);
-    if (g_pipe) g_pipe->flush();
+    const bool music = ps2::twin::heard();
+    ps2::twin::want(1);
+    if (g_pipe && !music) g_pipe->flush();
     std::fprintf(stderr, "[%s] normal speed again (frame %llu, %.2f s)\n", what, static_cast<unsigned long long>(ps2::frames_run()), SDL_GetTicks() / 1000.0);
 }
 void skip_fast_tick() {
@@ -1141,15 +1211,11 @@ void skip_tick() {
     }
     static std::uint32_t serial = ps2::iop::kernel::film_serial();
     if (const std::uint32_t now = ps2::iop::kernel::film_serial(); now != serial && ps2::iop::kernel::film_on_screen()) {
-        serial = now;   // a film's pictures start: "Press [Y] to skip" for 3 s
-        std::fprintf(stderr, "[film] the skip hint is up (frame %llu)\n", static_cast<unsigned long long>(ps2::frames_run()));
-        g_skip_until = std::max<Uint32>(1, SDL_GetTicks() + kSkipHintMs);
-        g_skip_again = false;
-        menu_paint();
-        return;
+        serial = now;   // a film's pictures start: nothing is said (the option's own text, and the README, say which button)
+        std::fprintf(stderr, "[film] a film starts, it %s be skipped (frame %llu)\n", films_skip() ? "can" : "cannot", static_cast<unsigned long long>(ps2::frames_run()));
     }
     if (!g_skip_until) return;
-    if (SDL_GetTicks() < g_skip_until && (ps2::iop::kernel::film_streaming() || ps2::tutorial_session())) return;
+    if (SDL_GetTicks() < g_skip_until && (ps2::iop::kernel::film_streaming() ? films_skip() : ps2::tutorial_session())) return;
     g_skip_until = 0;
     g_skip_again = false;
     menu_paint();
@@ -1168,7 +1234,7 @@ void poll_port(int port) {
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
         for (const PadBinding &b : kPadButtons)
-            if (SDL_GameControllerGetButton(pad, b.button)) pressed |= b.mask;   // Select too, at once (Select + Start no longer opens the menu)
+            if (SDL_GameControllerGetButton(pad, face_button(pad, b.button))) pressed |= b.mask;   // Select too, at once (Select + Start no longer opens the menu)
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
             if (v <= 2000 || (pressed & bit)) return;
@@ -1192,7 +1258,7 @@ void poll_port(int port) {
     {   // the film skip (g_skip_until)
         static bool held[2] = {};
         const bool now_held = (pressed & kTriangle) != 0;
-        if (now_held && !held[port] && (ps2::iop::kernel::film_streaming() || ps2::tutorial_session())) skip_press();
+        if (now_held && !held[port] && (ps2::iop::kernel::film_streaming() ? films_skip() : ps2::tutorial_session())) skip_press();
         held[port] = now_held;
     }
     if (ps2::tutorial_shown() || g_tutorial_skip_from) pressed &= static_cast<std::uint16_t>(~kTriangle);   // the skip's button, not the game's, on a tutorial page
@@ -1216,6 +1282,7 @@ void poll_port(int port) {
                 g_skip_fast_until = f + kTutorialSkipMost;
                 g_skip_fast_serial = ps2::iop::kernel::film_serial();
                 g_speed = 4;
+                if (ps2::twin::heard()) ps2::twin::want(4);   // (the music goes on as it was, if it already goes on its own)
                 ps2::gs::gpu::set_fast(true);
                 g_tutorial_fast_on = true;
             } else if (!want && g_tutorial_fast_on) {
@@ -1298,6 +1365,16 @@ bool g_detail_now = ps2::os::env("PS2_DETAIL") != "0";  // texture detail: on by
 // Distant textures smoothed (gs.wgsl MIN_FILTER, keys.ini 'distant_textures'): a constant of the draw program, so from the next start
 // (as Text and menus). PS2_MIN_FILTER, when set, wins over keys.ini.
 bool g_distant_now = false, g_distant_next = false, g_distant_locked = false;
+// the painted scenery made HD on this PC (gpu.cpp init_made, keys.ini 'hd_scenery'), from the next start: 1 on, 0 off, -1 auto (on unless the
+// card is integrated graphics, which gpu.cpp says when it has picked it)
+int g_hd_run = 0, g_hd_pick = 0;
+bool g_hd_locked = false;
+// the films made HD (gpu.cpp film::init, keys.ini 'film_hd'), from the next start; 60 FPS (gpu.cpp mid, keys.ini 'fps60'), at once
+bool g_film_run = false, g_film_pick = false, g_film_locked = false;
+bool g_world_run = false, g_world_pick = false, g_world_locked = false;   // the 3D world made HD (gpu.cpp g_tex_made, keys.ini 'hd_world'), from the next start
+bool g_fps60 = false;
+bool on_deck() { return ps2::os::env("PS2_GPU_DECK") == "1"; }   // the game draws on a Steam Deck's graphics (gpu.cpp says so when it has picked the card)
+bool hd_state(int pick) { return pick < 0 ? ps2::os::env("PS2_GPU_INTEGRATED") != "1" || on_deck() : pick == 1; }
 void toggle_detail() {
     g_detail_now = !g_detail_now;
     ps2::gs::gpu::set_detail(g_detail_now);
@@ -1370,6 +1447,12 @@ void menu_paint(bool show_again) {
         v.sharp_locked = g_sharp_locked;
         v.detail = g_detail_now;
         v.distant_now = g_distant_now;
+        v.hd_now = hd_state(g_hd_run);
+        v.hd_next = hd_state(g_hd_pick);
+        v.hd_locked = g_hd_locked;
+        v.world_now = g_world_run, v.world_next = g_world_pick, v.world_locked = g_world_locked;
+        v.film_now = g_film_run, v.film_next = g_film_pick, v.film_locked = g_film_locked;
+        v.fps60 = g_fps60;
         v.distant_next = g_distant_next;
         v.distant_locked = g_distant_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
@@ -1395,7 +1478,8 @@ void menu_paint(bool show_again) {
             v.load_thumb_h = thumb_h;
         }
         v.icons_choice = g_icons_choice;
-        v.icons_now = icons_in_use();
+        v.nintendo = g_nintendo_layout;
+        v.icons_now = icons_in_use(), v.icons_pad = pad_icons();
         v.pad = g_menu_pad;
         if (g_menu.on_options_page()) {
             for (const GameOption &o : g_options_list)
@@ -1489,12 +1573,14 @@ void menu_paint(bool show_again) {
     if (skip && !g_menu.is_open()) {
         quickmenu::Picture b;
         std::string key;   // a keyboard player sees the key of Triangle (the first one keys.ini gives it)
-        if (g_last_keyboard) {
+        if (g_last_keyboard || icons_in_use() == 4) {
             key = keymap::keys_text(g_keys, keymap::Triangle);
             if (const auto comma = key.find(','); comma != std::string::npos) key.erase(comma);
             if (key == "none") key.clear();
+            if (const auto &keys = g_keys.inputs[keymap::Triangle]; !keys.empty())   // (a letter as it is on the player's own keyboard)
+                if (const std::string own = keymap::key_label(keys.front()); own.size() == 1) key = own;
         }
-        quickmenu::Menu::draw_skip(w, h, icons_in_use() == 1, g_skip_again, key, b);
+        quickmenu::Menu::draw_skip(w, h, pad_icons(), g_skip_again, key, b);
         lay_in(std::move(b));
     }
     if (compiling && !g_menu.is_open()) {
@@ -1597,9 +1683,10 @@ void set_speed(int speed) {
     g_speed = speed;
     if (speed > 1) g_speed_last = speed;
     ps2::gs::gpu::set_fast(speed > 1);
-    if (speed == 1 && g_pipe) g_pipe->flush();   // the muted sound made while faster is not played afterwards
+    ps2::twin::want(speed);   // the sound goes on at its own pace meanwhile (runtime/src/twin.cpp)
+    if (speed == 1 && g_pipe && !ps2::twin::heard()) g_pipe->flush();   // the muted sound made while faster is not played afterwards
     set_notice(speed > 1 ? keymap::tr("Game speed ", "Velocidade do jogo ") + std::to_string(speed) + "x" : keymap::tr("Game speed normal", "Velocidade do jogo normal"));
-    std::fprintf(stderr, "[speed] game speed %dx%s\n", speed, speed > 1 ? " (sound muted)" : "");
+    std::fprintf(stderr, "[speed] game speed %dx%s\n", speed, speed > 1 ? " (its sound: see the [twin] lines)" : "");
     // for this run only: every start is at 1x (2026-12-18, the user: the speed is chosen in the quick menu and with F6 only, not in
     // the launchers; a keys.ini speed line from 1.0.8's tests is read and ignored)
     menu_paint(false);   // the yellow speed in the corner comes and goes with it
@@ -1617,6 +1704,7 @@ void write_key_lines(const std::vector<int> &actions) {
             return out;
         },
         "new keys");
+    apply_icons();   // (the game's prompts show them at once)
 }
 
 // the key card's and the menu's idea of a mouse button
@@ -1672,22 +1760,84 @@ bool capture_event(const SDL_Event &e) {
     return true;
 }
 
-// Presets (2026-12-20, the same three as the launcher's): resolution, anti-aliasing, look and text at once. aa as the launcher's
-// (0 off, 1 edges, 2 temporal, 3 edges + temporal, 4 SMAA, 5 SMAA + temporal); look 0 crisp, 1 soft, 2 sharp; text 0 soft .. 2 sharpest.
-struct Preset { int scale, aa, look, text; const char *en, *pt; };
-const Preset kPresets[3] = {{2, 1, 2, 1, "Light (2x)", "Leve (2x)"}, {3, 4, 2, 2, "Balanced (3x)", "Equilibrado (3x)"}, {4, 4, 2, 2, "Quality (4x)", "Qualidade (4x)"}};
+// Presets (2026-12-20, the same as the launcher's; with the HD options since 26/12): resolution, anti-aliasing, look, text, texture detail, distant textures and the HD options at once. Light: no HD; Balanced: HD
+// scenery; Quality: everything HD and 60 FPS; Steam Deck (25/12): what the Deck can take. aa as the launcher's (0 off, 1 edges, 2 temporal, 3 edges + temporal, 4 SMAA, 5 SMAA + temporal); look 0 crisp,
+// 1 soft, 2 sharp; text 0 soft .. 2 sharpest.
+struct Preset { int scale, aa, look, text; bool hd, world, film, distant, fps60; const char *en, *pt; };
+const Preset kPresets[4] = {{2, 1, 2, 1, false, false, false, false, false, "Light (2x)", "Leve (2x)"}, {3, 4, 2, 2, true, false, false, false, false, "Balanced (3x)", "Equilibrado (3x)"},
+                            {4, 4, 2, 2, true, true, true, true, true, "Quality (4x)", "Qualidade (4x)"}, {2, 1, 2, 1, true, false, false, false, false, "Steam Deck", "Steam Deck"}};
+constexpr int kPresetDeck = 3, kPresetCustom = 4;
+bool deck_chosen() { return g_keys.deck < 0 ? on_deck() : g_keys.deck == 1; }
+int own_scale() { return std::min(auto_scale(), ps2::os::env("PS2_GPU_INTEGRATED") == "1" ? 2 : 4); }   // what Auto gives, before what it learnt
+// 60 FPS stopped three times in one run: this PC does not keep up. The launcher reads it the next time it opens, turns it off where a preset had it on, and says so. Turned on by hand it is tried again.
+std::filesystem::path no_60_path() { return ps2::os::path(g_keys_path).parent_path() / "auto_60fps.txt"; }
+bool no_60() { std::error_code ec; return std::filesystem::exists(no_60_path(), ec); }
+void no_60_set(bool on) {
+    std::error_code ec;
+    if (!on) std::filesystem::remove(no_60_path(), ec);
+    else if (std::FILE *f = ps2::os::open(no_60_path().string(), "wb")) {
+        std::fprintf(f, "# 60 FPS: the game could not keep its speed with it on this PC, and stopped it by itself (three times in one run). The launcher reads this the next time it opens.\n"
+                        "# Delete this file, or turn 60 FPS on again, to have it tried again.\nat %dx\n", static_cast<int>(ps2::video_scale()));
+        std::fclose(f);
+    }
+}
+bool no_world() { static const bool v = ps2::os::env("PS2_WORLD_CARD") == "0"; return v; }   // the card was measured, and is not fast enough for the HD 3D world (the launcher says so): a preset goes without it
+int pc_preset() { return on_deck() ? kPresetDeck : std::clamp(std::min(own_scale(), auto_cap()) - 2, 0, 2); }   // the one for this PC's screen and card (the launcher's pc_preset)
 int aa_index() { return g_smaa ? (g_taa ? 5 : 4) : (g_look & 1) | (g_taa ? 2 : 0); }
 int current_preset() {
-    for (int p = 0; p < 3; ++p)
-        if (static_cast<int>(ps2::video_scale()) == kPresets[p].scale && aa_index() == kPresets[p].aa && (g_look >> 1) == kPresets[p].look &&
-            g_sharp_next == kPresets[p].text)
+    const int own = pc_preset();
+    for (const int p : {kPresetDeck, 0, 1, 2}) {
+        const Preset &k = kPresets[p];
+        const bool fast = ps2::refresh_rate() > 55;   // (the game at 60 Hz: no pictures in between, whatever the preset)
+        if (p == kPresetDeck && (!deck_chosen() || fast)) continue;
+        if (g_fps60 != (k.fps60 && !fast) && !(k.fps60 && no_60())) continue;
+        if (static_cast<int>(ps2::video_scale()) != k.scale && !(g_scale_auto && p == own)) continue;
+        if (aa_index() == k.aa && (g_look >> 1) == k.look && g_sharp_next == k.text && g_detail_now && g_distant_next == k.distant && hd_state(g_hd_pick) == k.hd && (g_world_pick == (k.world && !on_deck()) || (k.world && !g_world_pick && no_world())) &&
+            g_film_pick == (k.film && !on_deck()))   // (a Deck has no HD 3D world and no HD films)
             return p;
-    return 3;
+    }
+    return kPresetCustom;
 }
-std::string preset_name(int p) { return p < 3 ? keymap::tr(kPresets[p].en, kPresets[p].pt) : keymap::tr("Custom", "Personalizado"); }
-void apply_preset(int p) {
-    if (p < 0 || p > 2) return;
+std::string preset_name(int p) { return p < kPresetCustom ? keymap::tr(kPresets[p].en, kPresets[p].pt) : keymap::tr("Custom", "Personalizado"); }
+// The options of a preset that are used from the next start (HD, distant textures), and 60 FPS and texture detail, used at once
+void take_preset(int p) {
     const Preset &k = kPresets[p];
+    if (deck_chosen() != (p == kPresetDeck)) {
+        g_keys.deck = p == kPresetDeck ? 1 : 0;
+        rewrite_keys_file([&](const std::string &t) { return keymap::with_deck(t, p == kPresetDeck); }, "preset");
+    }
+    if (!g_hd_locked && hd_state(g_hd_pick) != k.hd) {
+        g_hd_pick = g_keys.hd_scenery = hd_state(-1) == k.hd ? -1 : k.hd ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hd_scenery(t, g_hd_pick); }, "HD scenery");
+    }
+    if (const bool world = k.world && !on_deck() && !no_world(); !g_world_locked && g_world_pick != world) {
+        g_world_pick = world, g_keys.hd_world = world ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hd_world(t, g_world_pick); }, "HD 3D world");
+    }
+    if (const bool film = k.film && !on_deck(); !g_film_locked && g_film_pick != film) {
+        g_film_pick = film, g_keys.film_hd = film ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_film_hd(t, g_film_pick); }, "HD films");
+    }
+    if (!g_distant_locked && g_distant_next != k.distant) {
+        g_distant_next = k.distant, g_keys.distant = k.distant ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_distant(t, g_distant_next); }, "distant textures");
+    }
+    if (const bool fps60 = k.fps60 && ps2::refresh_rate() <= 55; g_fps60 != fps60) {   // (at once)
+        g_fps60 = fps60, g_keys.fps60 = fps60 ? 1 : 0;
+        ps2::gs::gpu::mid_rate(fps60 ? 60 : 0);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_fps60(t, g_fps60); }, "60 FPS");
+    }
+    if (!g_detail_now) {
+        g_detail_now = true, g_keys.detail = 1;
+        ps2::gs::gpu::set_detail(true);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_detail(t, true); }, "texture detail");
+    }
+}
+void apply_preset(int p) {
+    if (p < 0 || p >= kPresetCustom) return;
+    const Preset &k = kPresets[p];
+    no_60_set(false);   // (chosen by hand)
+    take_preset(p);
     g_smaa = k.aa >= 4;
     g_taa = k.aa == 5 || (!g_smaa && (k.aa & 2) != 0);
     g_look = k.look * 2 + (!g_smaa && (k.aa & 1) ? 1 : 0);
@@ -1698,22 +1848,26 @@ void apply_preset(int p) {
     if (!g_look_forced) rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
     rewrite_keys_file([](const std::string &t) { return keymap::with_taa(t, g_taa); }, "anti-aliasing");
     rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_smaa); }, "SMAA");
-    if (static_cast<int>(ps2::video_scale()) != k.scale) {
-        g_scale_now = g_scale_next = k.scale;
-        ps2::set_video_scale(static_cast<std::uint32_t>(k.scale));
-        g_keys.scale = k.scale;
-        g_scale_auto = false;
-        auto_cap_set(4);   // picked by hand: auto forgets what it learnt
-        rewrite_keys_file([](const std::string &t) { return keymap::with_scale(t, g_scale_next); }, "resolution");
+    auto_cap_set(4);   // picked by hand: auto forgets what it learnt
+    const bool own = p == pc_preset();   // this PC's own one: Auto, which goes a step down by itself when the card does not keep up; another: its number
+    if (const int scale = own ? own_scale() : k.scale; static_cast<int>(ps2::video_scale()) != scale || g_scale_auto != own) {
+        g_scale_now = g_scale_next = scale;
+        ps2::set_video_scale(static_cast<std::uint32_t>(scale));
+        g_scale_auto = own;
+        g_keys.scale = own ? 0 : scale;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_scale(t, g_scale_auto ? 0 : g_scale_next); }, "resolution");
     }
     if (!g_sharp_locked && g_sharp_next != k.text) {
         g_sharp_next = k.text;
         g_keys.sharp_2d = g_sharp_next;
         rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
     }
+    const bool later = hd_state(g_hd_run) != hd_state(g_hd_pick) || g_world_run != g_world_pick || g_film_run != g_film_pick;
     set_notice(keymap::tr("Preset: ", "Predefini\xC3\xA7\xC3\xA3o: ") + preset_name(p) +
-               (g_sharp_next != g_sharp_now ? keymap::tr(" (the text: at the next start)", " (o texto: no pr\xC3\xB3ximo arranque)") : ""));
-    std::fprintf(stderr, "[menu] preset %s: %dx, anti-aliasing %s, look %d, text %d\n", kPresets[p].en, k.scale, aa_name(), g_look, g_sharp_next);
+               (later ? keymap::tr(" (the HD options: at the next start)", " (as op\xC3\xA7\xC3\xB5" "es HD: no pr\xC3\xB3ximo arranque)")
+                      : g_sharp_next != g_sharp_now ? keymap::tr(" (the text: at the next start)", " (o texto: no pr\xC3\xB3ximo arranque)") : ""));
+    std::fprintf(stderr, "[menu] preset %s: %s%dx, anti-aliasing %s, look %d, text %d, HD scenery %s, HD 3D world %s, HD films %s, distant textures %s, 60 FPS %s\n", kPresets[p].en, g_scale_auto ? "auto, " : "", g_scale_next, aa_name(), g_look,
+                 g_sharp_next, hd_state(g_hd_pick) ? "on" : "off", g_world_pick ? "on" : "off", g_film_pick ? "on" : "off", g_distant_next ? "smooth" : "normal", g_fps60 ? "on" : "off");
 }
 
 // what an entry does; step is -1 or 1 for left and right (Enter and a click go forward)
@@ -1752,7 +1906,7 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::look: cycle_look(step); break;
     case Command::preset: {
         const int p = current_preset();
-        apply_preset(p == 3 ? (step > 0 ? 0 : 2) : (p + step + 3) % 3);
+        apply_preset(p == kPresetCustom ? (step > 0 ? 0 : kPresetDeck) : (p + step + kPresetCustom) % kPresetCustom);
         break;
     }
     case Command::aa: {
@@ -1821,6 +1975,64 @@ void menu_command(quickmenu::Command c, int step) {
         set_notice(std::string("Texture detail: ") + (g_detail_now ? "on" : "off"));
         std::fprintf(stderr, "[menu] texture detail %s\n", g_detail_now ? "on" : "off");
         break;
+    case Command::hd_scenery:
+        if (g_hd_locked) {
+            set_notice("PS2_HD_SCENERY is set");
+            break;
+        }
+        g_hd_pick = hd_state(g_hd_pick) ? 0 : 1;
+        g_keys.hd_scenery = g_hd_pick;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hd_scenery(t, g_hd_pick); }, "HD scenery");
+        set_notice(std::string("HD scenery: ") + (g_hd_pick ? "on" : "off") + (hd_state(g_hd_run) == hd_state(g_hd_pick) ? "" : ", used when the game starts the next time"));
+        std::fprintf(stderr, "[menu] HD scenery %s for the next start (this run: %s)\n", g_hd_pick ? "on" : "off", hd_state(g_hd_run) ? "on" : "off");
+        if (!g_hd_pick && g_world_pick && !g_world_locked) {   // (the 3D world goes through the same network)
+            g_world_pick = false, g_keys.hd_world = 0;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_hd_world(t, false); }, "HD 3D world");
+        }
+        break;
+    case Command::hd_world:
+        if (g_world_locked) {
+            set_notice("PS2_HD_TEXTURES is set");
+            break;
+        }
+        if (!g_world_pick && ps2::os::env("PS2_GPU_INTEGRATED") == "1") {
+            set_notice(keymap::tr("HD 3D world is off: it needs a fast dedicated graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica dedicada r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais"));
+            break;
+        }
+        g_world_pick = !g_world_pick;
+        if (g_world_pick && !hd_state(g_hd_pick) && !g_hd_locked) {   // (it goes through the network of the HD scenery)
+            g_hd_pick = g_keys.hd_scenery = 1;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_hd_scenery(t, 1); }, "HD scenery");
+        }
+        g_keys.hd_world = g_world_pick ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hd_world(t, g_world_pick); }, "HD 3D world");
+        set_notice(std::string("HD 3D world: ") + (g_world_pick ? "on" : "off") + (g_world_run == g_world_pick ? "" : ", used when the game starts the next time"));
+        std::fprintf(stderr, "[menu] HD 3D world %s for the next start (this run: %s)\n", g_world_pick ? "on" : "off", g_world_run ? "on" : "off");
+        break;
+    case Command::film_hd:
+        if (g_film_locked) {
+            set_notice("PS2_FILM_HD is set");
+            break;
+        }
+        g_film_pick = !g_film_pick;
+        g_keys.film_hd = g_film_pick ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_film_hd(t, g_film_pick); }, "HD films");
+        set_notice(std::string("HD films: ") + (g_film_pick ? "on" : "off") + (g_film_run == g_film_pick ? "" : ", used when the game starts the next time"));
+        std::fprintf(stderr, "[menu] HD films %s for the next start (this run: %s)\n", g_film_pick ? "on" : "off", g_film_run ? "on" : "off");
+        break;
+    case Command::fps60:
+        if (!g_fps60 && ps2::refresh_rate() > 55) {   // (the pictures in between are made for the game's own 50)
+            set_notice(keymap::tr("The game is at 60 Hz: choose 60 FPS in the launcher instead (Display)", "O jogo est\xC3\xA1 a 60 Hz: escolhe antes 60 FPS no launcher (Ecr\xC3\xA3)"));
+            break;
+        }
+        g_fps60 = !g_fps60;
+        if (g_fps60) no_60_set(false);
+        ps2::gs::gpu::mid_rate(g_fps60 ? 60 : 0);
+        g_keys.fps60 = g_fps60 ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_fps60(t, g_fps60); }, "60 FPS");
+        set_notice(std::string("60 FPS: ") + (g_fps60 ? keymap::tr("on (almost complete: small glitches may still appear)", "ligados (quase completo: ainda podem aparecer pequenas falhas)") : keymap::tr("off", "desligado")));
+        std::fprintf(stderr, "[menu] 60 FPS %s\n", g_fps60 ? "on" : "off");
+        break;
     case Command::distant:
         if (g_distant_locked) {
             set_notice("Distant textures are set by PS2_MIN_FILTER; remove it to choose here");
@@ -1849,31 +2061,41 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] VRAM line %s\n", g_vram_on ? "on" : "off");
         if (!g_menu.is_open()) menu_paint(false);
         break;
-    case Command::icons: {  // Auto, PlayStation, Xbox
-        g_icons_choice = (g_icons_choice + 1 + step + 3) % 3 - 1;
+    case Command::icons: {  // Auto, PlayStation, Xbox, Nintendo, Keyboard
+        g_icons_choice = (g_icons_choice + 1 + step + 5) % 5 - 1;
         g_keys.icons = g_icons_choice;
         rewrite_keys_file([](const std::string &t) { return keymap::with_icons(t, g_icons_choice); }, "button icons");
         apply_icons();
-        set_notice(std::string("Button icons: ") + (g_icons_choice < 0 ? "auto" : g_icons_choice ? "Xbox" : "PlayStation"));
+        set_notice(std::string("Button icons: ") + (g_icons_choice < 0 ? "auto" : icons_name(g_icons_choice == 3 ? 4 : g_icons_choice)));
         std::fprintf(stderr, "[menu] button icons: %s\n", keymap::icons_word(g_icons_choice));
         break;
     }
+    case Command::nintendo:
+        g_nintendo_layout = !g_nintendo_layout;
+        g_keys.nintendo = g_nintendo_layout ? 1 : 0;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_nintendo(t, g_nintendo_layout); }, "Nintendo layout");
+        apply_icons();
+        set_notice(std::string("Nintendo layout: ") + (g_nintendo_layout ? "on" : "off"));
+        std::fprintf(stderr, "[menu] Nintendo layout %s\n", g_nintendo_layout ? "on" : "off");
+        break;
     case Command::defaults: {
         // every setting of the menu as it is when keys.ini has none of them: sharp, SMAA, stretch, Auto, sharpest text and menus (from
         // the next start), full screen; the keys are left as they are (Change keys has its own). The look without its smooth edges
-        // (FXAA), as the launcher writes it with SMAA (framework.md 4.2). At 2x by the screen (up to 900 lines, the Steam Deck) or on a
-        // chip inside the processor: the Light preset's FXAA and sharp text, as the launcher's defaults (20/12).
-        const int default_scale = std::min(auto_scale(), ps2::os::env("PS2_GPU_INTEGRATED") == "1" ? 2 : 4);
-        const bool light = default_scale <= 2;
+        // (FXAA), as the launcher writes it with SMAA (framework.md 4.2). What the presets hold is that of this PC's own one, as the launcher's
+        // defaults (26/12; before, the Light one's edges and text on a small screen or a chip inside the processor).
+        auto_cap_set(4), no_60_set(false);
+        const int default_scale = own_scale();
+        const Preset &own = kPresets[pc_preset()];
+        take_preset(pc_preset());
         if (!g_look_forced) {
-            g_look = light ? keymap::kDefaultLook | 1 : keymap::kDefaultLook & ~1;
+            g_look = own.look * 2 + (own.aa == 1 ? 1 : 0);
             g_keys.look = g_look;
             rewrite_keys_file([](const std::string &t) { return keymap::with_look(t, g_look); }, "look");
         }
         g_taa = false;
         g_keys.taa = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_taa(t, false); }, "anti-aliasing");
-        g_smaa = !light;
+        g_smaa = own.aa >= 4;
         g_keys.smaa = g_smaa ? 1 : 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_smaa(t, g_smaa); }, "SMAA");
         g_volume = 100;
@@ -1884,14 +2106,13 @@ void menu_command(quickmenu::Command c, int step) {
         apply_shape(2);
         g_keys.shape = 2;
         rewrite_keys_file([](const std::string &t) { return keymap::with_shape(t, 2); }, "picture shape");
-        auto_cap_set(4);
-        g_scale_now = g_scale_next = default_scale;  // by the screen
+        g_scale_now = g_scale_next = default_scale;  // by the screen and the card
         ps2::set_video_scale(static_cast<std::uint32_t>(g_scale_now));
         g_keys.scale = 0;
         g_scale_auto = true;
         rewrite_keys_file([](const std::string &t) { return keymap::with_scale(t, 0); }, "resolution");
         if (!g_sharp_locked) {
-            g_sharp_next = light ? 1 : 2;
+            g_sharp_next = own.text;
             g_keys.sharp_2d = g_sharp_next;
             rewrite_keys_file([](const std::string &t) { return keymap::with_sharp_2d(t, g_sharp_next); }, "2D art filter");
         }
@@ -1902,28 +2123,22 @@ void menu_command(quickmenu::Command c, int step) {
         g_vram_text.clear();
         g_keys.vram = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_vram(t, false); }, "Show VRAM");
-        g_detail_now = true;
-        ps2::gs::gpu::set_detail(true);
-        g_keys.detail = 1;
-        rewrite_keys_file([](const std::string &t) { return keymap::with_detail(t, true); }, "texture detail");
-        if (!g_distant_locked) {
-            g_distant_next = false;
-            g_keys.distant = 0;
-            rewrite_keys_file([](const std::string &t) { return keymap::with_distant(t, false); }, "distant textures");
-        }
         g_icons_choice = -1;
         g_keys.icons = -1;
+        g_nintendo_layout = true;
+        g_keys.nintendo = 1;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_nintendo(t, true); }, "Nintendo layout");
         rewrite_keys_file([](const std::string &t) { return keymap::with_icons(t, -1); }, "button icons");
         apply_icons();
         set_fullscreen(true);
         refresh_title();
         set_notice("Default settings");
-        std::fprintf(stderr, "[menu] default settings: sharp, SMAA, stretch, resolution Auto (%dx by the screen), sharpest text, full screen, FPS box off\n", g_scale_now);
+        std::fprintf(stderr, "[menu] default settings: the %s preset, stretch, resolution Auto (%dx by the screen and the card), full screen, FPS box off\n", own.en, g_scale_now);
         break;
     }
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::game_options: g_option_note.clear(); break;  // (the menu has switched to its Game options page)
-    case Command::picture_page: case Command::controls_page: case Command::back_page: break;  // (the menu has switched page)
+    case Command::picture_page: case Command::display_page: case Command::controls_page: case Command::back_page: break;  // (the menu has switched page)
     case Command::option_toggle: {
         const int i = g_menu.option_row();
         if (i < 0 || i >= static_cast<int>(g_options_list.size())) break;
@@ -2134,7 +2349,7 @@ bool menu_event(const SDL_Event &e) {
     }
     case SDL_KEYUP: return true;
     case SDL_CONTROLLERBUTTONDOWN:
-        switch (e.cbutton.button) {
+        switch (face_button(SDL_GameControllerFromInstanceID(e.cbutton.which), static_cast<SDL_GameControllerButton>(e.cbutton.button))) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
@@ -2221,6 +2436,20 @@ void show_notice() {
         g_notice_text.clear();
         refresh_title();
     }
+    if (static bool told = false; !told && ps2::gs::gpu::g_world_refused && g_note_text.empty() && !g_menu.is_open()) {   // the HD 3D world is not for this card, or not at 1x
+        told = true;
+        g_note_text = keymap::tr("HD 3D world is off: it needs a fast dedicated graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica dedicada r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais");
+        g_note_until = SDL_GetTicks() + 10000;
+        menu_paint(false);
+    }
+    if (static bool told = false; !told && ps2::gs::gpu::mid::g_gave_up) {   // 60 FPS went off by itself
+        told = true;
+        no_60_set(true);
+        g_note_text = keymap::tr("60 FPS turned off: this PC could not keep up (try a lower resolution)",
+                                 "60 FPS desligados: este PC n\xC3\xA3o acompanhava (experimenta uma resolu\xC3\xA7\xC3\xA3o mais baixa)");
+        g_note_until = SDL_GetTicks() + 10000;
+        menu_paint(false);
+    }
     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
         g_note_text.clear();
         if (!g_menu.is_open()) menu_paint(false);
@@ -2286,6 +2515,12 @@ void menu_test_tick() {
     menu_command(quickmenu::Command::preset, 1);
     shot(7);
     g_menu.back();
+    g_menu.move(1);         // Display
+    menu_command(g_menu.choose(), 1);
+    shot(8);
+    menu_command(quickmenu::Command::fps60, 1);
+    shot(9);
+    g_menu.back();
     g_menu.move(1);         // Controls
     menu_command(g_menu.choose(), 1);
     shot(5);
@@ -2312,7 +2547,7 @@ void poll() {
             done = true;
             const std::string v = ps2::os::env("PS2_SPEED_TEST");
             if (!v.empty()) set_speed(std::atoi(v.c_str()));
-            if (!ps2::os::env("PS2_SKIP_KEY_TEST").empty()) g_last_keyboard = true;   // (tests: the film skip prompt as for the keyboard)
+            if (!ps2::os::env("PS2_SKIP_KEY_TEST").empty()) g_last_keyboard = true, apply_icons();   // (tests: the film skip prompt as for the keyboard)
         }
     }
     window_stage("window thread: starting a pass of poll()");
@@ -2332,8 +2567,10 @@ void poll() {
     while (timed_poll_event(e)) {
         window_stage("handling a window event");
         const EventTimer event_timer{e.type};
-        if (e.type == SDL_KEYDOWN && !e.key.repeat) g_last_keyboard = true;
-        else if (e.type == SDL_CONTROLLERBUTTONDOWN) g_last_keyboard = false;
+        const bool was_keyboard = g_last_keyboard;
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && key_is_bound(e.key.keysym.scancode)) g_last_keyboard = true;   // (a key of the game's: F5 on a controller's back button is not the keyboard)
+        else if (e.type == SDL_CONTROLLERBUTTONDOWN || (e.type == SDL_CONTROLLERAXISMOTION && std::abs(static_cast<int>(e.caxis.value)) > 16000)) g_last_keyboard = false;
+        if (g_last_keyboard != was_keyboard || e.type == SDL_KEYMAPCHANGED) apply_icons();
         if (e.type == SDL_QUIT) {
             ps2::flush_memory_card();  // right away: a save made a moment ago must not wait for the emulation to wind down
             ps2::halt("window closed");
@@ -2476,6 +2713,11 @@ void pace() {
         } else {
             g_last = now;
         }
+        if (g_audio && ps2::twin::heard()) {   // the sound at its own pace: as much of it waiting for the device as at 1x
+            g_pipe->frame(audio_seconds());
+            ps2::twin::steer(std::clamp((g_pipe->queued_ms() - ps2::twin::ahead_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01));
+            note_audio();
+        }
         return;
     }
     static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
@@ -2483,7 +2725,8 @@ void pace() {
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
         const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
-        const double steer = std::clamp((g_pipe->queued_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
+        const double early = ps2::twin::ahead_ms();   // (music made before its time waits there too, just after 2x or 4x: it does not hold the game)
+        const double steer = std::clamp((g_pipe->queued_ms() - early - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
         const auto period = static_cast<std::uint64_t>(frequency / static_cast<double>(ps2::refresh_rate()) * (1.0 + steer));
         const std::uint64_t now = SDL_GetPerformanceCounter();
         // more than two frames behind (a load, a hold): start counting again from now rather than rushing to catch up
@@ -2495,7 +2738,7 @@ void pace() {
         }
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        while (g_pipe->queued_ms() - early > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2983,7 +3226,7 @@ void show_speed() {
     }
     ++frames;
     {  // the time of each frame (between two pictures): the box twice a second, the log every 10 s (what a player's log shows)
-        static std::uint64_t last = 0, box_start = 0, box_frames = 0, log_start = 0, log_frames = 0;
+        static std::uint64_t last = 0, box_start = 0, box_frames = 0, log_start = 0, log_frames = 0, box_seen = 0;
         static double box_sum = 0, box_max = 0, log_sum = 0, log_max = 0, log_cpu = 0, log_gpu = 0;
         static int log_slow = 0;  // frames over 1.5 times the refresh (a stutter that can be seen)
         constexpr std::size_t kKinds = static_cast<std::size_t>(ps2::crash::Thread::Count);
@@ -3024,6 +3267,17 @@ void show_speed() {
             g_ft_fps = static_cast<float>(static_cast<double>(box_frames) / box_s);
             g_ft_avg = static_cast<float>(box_s * 1000.0 / static_cast<double>(box_frames));
             g_ft_worst = static_cast<float>(box_max);
+#ifdef PS2_GPU
+            if (g_gpu_present) {   // the pictures that reach the screen, as RTSS counts them (not the game's vblanks)
+                const std::uint64_t shown = ps2::gs::gpu::present_gaps_seen(), n = shown - box_seen;
+                if (box_seen && n) {
+                    float worst = 0;
+                    for (std::uint64_t i = shown - std::min<std::uint64_t>(n, 200); i < shown; ++i) worst = std::max(worst, ps2::gs::gpu::present_gap(i));
+                    g_ft_fps = static_cast<float>(static_cast<double>(n) / box_s), g_ft_avg = static_cast<float>(box_s * 1000.0 / static_cast<double>(n)), g_ft_worst = worst;
+                }
+                box_seen = shown;
+            }
+#endif
             box_start = now, box_frames = 0, box_sum = box_max = 0;
         }
         {   // the graphics chip's time each second for gpu_profile.txt (gprof)
@@ -3079,10 +3333,10 @@ void show_speed() {
                 std::snprintf(gpu_text, sizeof gpu_text, "graphics chip not measured on this system");
             if (log_every >= 9.5) auto_lower(static_cast<double>(log_frames) / log_s, (gpu_now - log_gpu) / (log_s * 10.0), gpu_frame >= 0.05);   // its rule is for 10 s
             std::fprintf(stderr, "[speed] last %.0f s: %.1f pictures a second, %.1f ms a frame on average, longest %.0f ms, %d over %.0f ms; "
-                         "processor %.0f%% of one core, %s, resolution %ux\n",
+                         "processor %.0f%% of one core, %s, resolution %ux, to frame %llu\n",
                          log_s, static_cast<double>(log_frames) / log_s, log_sum / static_cast<double>(log_frames), log_max, log_slow,
                          1500.0 / static_cast<double>(ps2::refresh_rate()), (cpu_now - log_cpu) / log_s * 100.0,
-                         gpu_text, ps2::video_scale());
+                         gpu_text, ps2::video_scale(), static_cast<unsigned long long>(ps2::frames_run()));
             {  // which part of the program used the processor: each kind of thread in % of one core (those over 2%)
                 static const char *const kNames[kKinds] = {"main", "game", "vector unit", "drawing", "sound", "live EE compile",
                                                            "live VU compile", "log", "watchdog", "drawing helpers"};
@@ -3397,6 +3651,7 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
 void queue_audio(const std::int16_t *samples, std::size_t frames) {
     const double now = audio_seconds();
     g_pushlog.add(0, static_cast<int>(frames), now);
+    g_pipe->allow_more(ps2::twin::ahead_ms());
     g_pipe->push(samples, frames, now);
 }
 
@@ -3410,7 +3665,7 @@ void audio_callback(void *, Uint8 *stream, int length) {
     }
     ps2::crash::test_poll(ps2::crash::Thread::Sound);
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
-    if (const int volume = g_speed.load(std::memory_order_relaxed) > 1 ? 0 : g_volume.load(std::memory_order_relaxed); volume < 100) {
+    if (const int volume = g_speed.load(std::memory_order_relaxed) > 1 && !ps2::twin::heard() ? 0 : g_volume.load(std::memory_order_relaxed); volume < 100) {
         std::int16_t *s = reinterpret_cast<std::int16_t *>(stream);
         const int n = length / 2;
         for (int i = 0; i < n; ++i) s[i] = static_cast<std::int16_t>(s[i] * volume / 100);
@@ -3547,7 +3802,7 @@ bool open_window(bool fullscreen) {
         g_scale_auto = true;
         ps2::os::set_env("PS2_SCALE", std::to_string(s));
         ps2::os::set_env("PS2_SCALE_AUTO", "1");
-        std::fprintf(stderr, "[video] resolution %dx by the screen (%d lines; scale = auto)\n", s, lines);
+        std::fprintf(stderr, "[video] resolution %dx by the screen and the card (%d lines; scale = auto)\n", s, lines);
     }
     // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
     if (!g_keys.pace.empty() && ps2::os::env("PS2_PACE").empty()) {
@@ -3564,6 +3819,18 @@ bool open_window(bool fullscreen) {
     g_sharp_now = ps2::os::env("PS2_SHARP_2D").empty() ? 1 : std::clamp(std::atoi(ps2::os::env("PS2_SHARP_2D").c_str()), 0, 2);
     g_sharp_next = g_sharp_locked ? g_sharp_now : (g_keys.sharp_2d >= 0 ? g_keys.sharp_2d : g_sharp_now);
     // distant textures the same way: PS2_MIN_FILTER, else the 'distant_textures' line, else normal (gpu.cpp reads it when it builds its programs)
+    g_hd_locked = !ps2::os::env("PS2_HD_SCENERY").empty();   // the painted scenery made HD: PS2_HD_SCENERY, else the 'hd_scenery' line, else auto
+    if (!g_hd_locked) ps2::os::set_env("PS2_HD_SCENERY", g_keys.hd_scenery < 0 ? "auto" : g_keys.hd_scenery ? "1" : "0");
+    g_hd_run = g_hd_pick = ps2::os::env("PS2_HD_SCENERY") == "auto" ? -1 : ps2::os::env("PS2_HD_SCENERY") == "1";
+    g_film_locked = !ps2::os::env("PS2_FILM_HD").empty();   // the films made HD: PS2_FILM_HD, else the 'film_hd' line, else off
+    if (!g_film_locked && g_keys.film_hd == 1) ps2::os::set_env("PS2_FILM_HD", "1");
+    g_film_run = g_film_pick = !ps2::os::env("PS2_FILM_HD").empty() && ps2::os::env("PS2_FILM_HD") != "0";
+    g_world_locked = !ps2::os::env("PS2_HD_TEXTURES").empty();   // the 3D world made HD: PS2_HD_TEXTURES, else the 'hd_world' line, else off
+    if (!g_world_locked && g_keys.hd_world == 1) ps2::os::set_env("PS2_HD_TEXTURES", "1");
+    g_world_run = g_world_pick = ps2::os::env("PS2_HD_TEXTURES") == "1";
+    // 60 FPS: PS2_MID, else the 'fps60' line, else off. Not with the game at 60 Hz (the pictures in between are made for its own 50)
+    if (ps2::os::env("PS2_MID").empty() && g_keys.fps60 == 1 && ps2::refresh_rate() <= 55) ps2::os::set_env("PS2_MID", "60");
+    g_fps60 = std::atof(ps2::os::env("PS2_MID").c_str()) >= 2;
     g_distant_locked = !ps2::os::env("PS2_MIN_FILTER").empty();
     if (!g_distant_locked && g_keys.distant >= 0) ps2::os::set_env("PS2_MIN_FILTER", g_keys.distant ? "1" : "0");
     g_distant_now = ps2::os::env("PS2_MIN_FILTER") == "1";
@@ -3611,19 +3878,22 @@ bool open_window(bool fullscreen) {
             win_w = std::atoi(sz.c_str());
             win_h = std::atoi(sz.c_str() + x + 1);
         }
+    // PS2_WINDOW_HIDDEN=1: a window that is never shown, for the launcher's comparison pictures (PS2_PRESENT_SHOT of a quick save with each option)
+    const bool hidden = ps2::os::env("PS2_WINDOW_HIDDEN") == "1";
+    if (hidden) flags = (flags & ~static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP)) | SDL_WINDOW_HIDDEN;
     g_window = SDL_CreateWindow(initial_title.c_str(), place, place, win_w, win_h, flags);
     if (!g_window) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
     }
-    SDL_ShowWindow(g_window);
-    if (!test_window) SDL_RaiseWindow(g_window);
+    if (!hidden) SDL_ShowWindow(g_window);
+    if (!test_window && !hidden) SDL_RaiseWindow(g_window);
 #ifdef _WIN32
     SDL_SysWMinfo wm_info;
     SDL_VERSION(&wm_info.version);
     if (SDL_GetWindowWMInfo(g_window, &wm_info) && wm_info.subsystem == SDL_SYSWM_WINDOWS) {
-        ShowWindow(static_cast<HWND>(wm_info.info.win.window), test_window ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
-        if (!test_window) SetForegroundWindow(static_cast<HWND>(wm_info.info.win.window));
+        if (!hidden) ShowWindow(static_cast<HWND>(wm_info.info.win.window), test_window ? SW_SHOWNOACTIVATE : SW_SHOWNORMAL);
+        if (!test_window && !hidden) SetForegroundWindow(static_cast<HWND>(wm_info.info.win.window));
         // the game's icon on the window and its taskbar button: PS2_WINDOW_ICON=<.ico> (the launcher passes the game's own; the program
         // built on the player's PC has no icon of its own)
         const std::string icon = ps2::os::env("PS2_WINDOW_ICON");
@@ -3793,6 +4063,7 @@ void watchdog() {
 int run_window(const std::function<int()> &emulate) {
     ps2::init_graphics();
     g_gpu_present = attach_gpu();
+    if (g_world_run && g_hd_run == 0 && ps2::os::env("PS2_GPU_INTEGRATED") != "1") g_hd_run = g_hd_pick = 1;   // (the 3D world brings the scenery along: gpu.cpp init_made)
     std::fprintf(stderr, "[window] %s\n", g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
     // The FPS box is green while the game keeps its own pace: 20 ms at 50 Hz (PAL), 16.7 at 60 (framework.md 4.1)
     ::host_frametime_set_target_ms(1000.0f / static_cast<float>(ps2::refresh_rate()));
@@ -3811,16 +4082,19 @@ int run_window(const std::function<int()> &emulate) {
                              "set in the Deck's own menu and cannot be seen from here, so no note about it\n", mode.refresh_rate, game);
             else
                 std::fprintf(stderr, "[video] the screen refreshes at %d Hz, the game at %d Hz\n", mode.refresh_rate, game);
-            if (!gamescope && game == 50 && mode.refresh_rate >= 55 && mode.refresh_rate < 100 && g_keys.refresh_note != 0) {   // (off: keys.ini refresh_note)
+            if (!gamescope && game == 50 && mode.refresh_rate >= 55 && mode.refresh_rate < 100 && g_keys.refresh_note != 0 && !std::getenv("PS2_MID")) {   // (off: keys.ini refresh_note)
                 // A 60 Hz screen (55-65): 60 Hz in the launcher fits it. Another (a Steam Deck OLED at 90, a 75 Hz monitor): 60 Hz does not
                 // fit it either, the screen at 50 Hz does (the King's Deck, 2026-12-17).
                 const bool sixty = mode.refresh_rate <= 65;
                 std::fprintf(stderr, "[video] 50 Hz on a %d Hz screen: some pictures are shown longer than others, motion is uneven; %s makes "
                              "it even\n", mode.refresh_rate, sixty ? "60 Hz in the launcher, or the screen at 50 Hz," : "the screen at 50 Hz");
                 const std::string hz = std::to_string(mode.refresh_rate);
-                if (sixty)
-                    g_note_text = trf("Your screen is %s Hz: for smoother motion, choose 60 Hz in the launcher's Refresh rate",
-                                      "O teu ecr\xC3\xA3 \xC3\xA9 de %s Hz: para movimento mais fluido, escolhe 60 Hz em Frequ\xC3\xAAncia no launcher", hz);
+                if (sixty && ps2::os::env("PS2_GPU_INTEGRATED") != "1")   // (a card of its own: new pictures in between, at the game's own speed)
+                    g_note_text = trf("Your screen is %s Hz: for smoother motion, turn on 60 FPS (F1 \xE2\x80\xBA Display)",
+                                      "O teu ecr\xC3\xA3 \xC3\xA9 de %s Hz: para movimento mais fluido, liga os 60 FPS (F1 \xE2\x80\xBA Ecr\xC3\xA3)", hz);
+                else if (sixty)
+                    g_note_text = trf("Your screen is %s Hz: for smoother motion, choose 60 Hz in the launcher (the game runs faster)",
+                                      "O teu ecr\xC3\xA3 \xC3\xA9 de %s Hz: para movimento mais fluido, escolhe 60 Hz no launcher (o jogo corre mais depressa)", hz);
                 else
                     g_note_text = trf("Your screen is %s Hz: for smoother motion, set the screen to 50 Hz",
                                       "O teu ecr\xC3\xA3 \xC3\xA9 de %s Hz: para movimento mais fluido, p\xC3\xB5" "e o ecr\xC3\xA3 a 50 Hz", hz);
@@ -3835,6 +4109,11 @@ int run_window(const std::function<int()> &emulate) {
     if (const std::string other = ps2::os::env("PS2_GPU_DEDICATED_IDLE"); !other.empty()) {
         g_note_text = trf("The game is on the graphics inside the processor; %s is faster: choose it in the launcher \xE2\x80\xBA Advanced \xE2\x80\xBA Graphics card",
                           "O jogo est\xC3\xA1 na gr\xC3\xA1" "fica do processador; a %s \xC3\xA9 mais r\xC3\xA1pida: escolhe-a no launcher \xE2\x80\xBA Avan\xC3\xA7" "ado \xE2\x80\xBA Placa gr\xC3\xA1" "fica", other);
+        g_note_until = SDL_GetTicks() + 10000;
+        menu_paint(false);
+    }
+    if (const std::string said = ps2::os::env("PS2_START_NOTE"); !said.empty()) {   // the launcher's, when its own window is not seen (RecompLauncher's Big Picture mode): it changed the preset
+        g_note_text = said;
         g_note_until = SDL_GetTicks() + 10000;
         menu_paint(false);
     }
@@ -3866,9 +4145,12 @@ int run_window(const std::function<int()> &emulate) {
             static double last_cpu = ps2::hitch::thread_cpu_ms();
             const auto now = WaitLog::Clock::now();
             const double frame_ms = std::chrono::duration<double, std::milli>(now - last).count(), cpu = ps2::hitch::thread_cpu_ms();
-            if (frame_ms > ps2::hitch::threshold_ms())
+            ps2::hitch::stacks_watch(1);
+            if (frame_ms > ps2::hitch::threshold_ms()) {
                 std::fprintf(stderr, "[hitch] frame %llu took %.1f ms: waited for the window thread %.1f ms, for the sound %.1f ms; the emulation thread itself used %.1f ms of CPU; sound queued %.0f ms\n",
                              static_cast<unsigned long long>(ps2::frames_run()), frame_ms, std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), cpu - last_cpu, queued_ms());
+                ps2::hitch::stacks_tell(1, frame_ms);
+            }
             last = now;
             last_cpu = cpu;
         }
@@ -3926,6 +4208,7 @@ int run_window(const std::function<int()> &emulate) {
         if (idle) g_waits.idle.store(g_waits.idle.load() + WaitLog::ms(t1));
     }
     emulation.join();
+    ps2::hitch::stacks_end();
     ps2::flush_memory_card();
     finish_audio();
 #ifdef __APPLE__

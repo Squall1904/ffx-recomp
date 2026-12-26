@@ -63,4 +63,11 @@ inline void enter_present_stage(const char *name) {
 // it in clock ticks of about 15.6 ms, so it only says "the thread was running the whole time" or "it was not" for steps of 50 ms and more.
 double thread_cpu_ms();
 
+// PS2_HITCH_STACKS=1 (tests; Windows, with PS2_HITCH_LOG): the window thread (0) and the emulation thread (1) are looked at about every
+// millisecond, and each hitch prints the places they were found at most often meanwhile ("[hitch-stack] ...", module + offset, the
+// innermost first; framework/ps2/tools/hitch_names.py turns the offsets of ps2run.exe into function names).
+void stacks_watch(unsigned thread);                // the calling thread is looked at from now on (nothing when off, or called again)
+void stacks_tell(unsigned thread, double last_ms);  // what it did in the last `last_ms` milliseconds
+void stacks_end();  // no more looks: called before the window goes (below, stacks_end)
+
 }  // namespace ps2::hitch

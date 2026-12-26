@@ -1,10 +1,12 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -12,6 +14,17 @@
 #include <vector>
 
 namespace ps2::state {
+
+// The graphics memory of a save that the game does not wait for (gs.cpp render_state asks for it, gpu.cpp copy_state has the chip copy it): it
+// is left out of Writer::out and put in by the thread that writes the file (quick_keys.inc whole_state), so the file is the same.
+struct Later {
+    std::atomic<int> stage{0};             // 0 on its way, 1 `words` can be read, 2 the writing thread has read it, 3 it cannot be had
+    const std::uint32_t *words = nullptr;  // the graphics memory with every sample, then the palette memory
+    std::uint32_t scale = 1;
+    std::size_t vram_words = 0, clut_words = 0;
+    std::size_t memory_at = 0, vram_at = 0, clut_at = 0;  // where in Writer::out the console-size memory (sample 0), the memory and the palette belong
+};
+class Writer;
 
 class Stream {
 public:
@@ -22,6 +35,7 @@ public:
     void set_version(std::uint32_t v) { version_ = v; }
     std::uint32_t version() const { return version_; }
     virtual void bytes(void *data, std::size_t size) = 0;
+    virtual Writer *writer() { return nullptr; }
 
     template <typename T>
     void pod(T &v) {
@@ -158,7 +172,10 @@ public:
         const auto *p = static_cast<const std::uint8_t *>(data);
         out.insert(out.end(), p, p + size);
     }
+    Writer *writer() override { return this; }
     std::vector<std::uint8_t> out;
+    bool can_wait = false;         // whoever made it puts `later` in, when there is one
+    std::shared_ptr<Later> later;
 };
 
 class Reader : public Stream {
