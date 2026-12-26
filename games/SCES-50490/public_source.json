@@ -70,7 +70,9 @@
     "/tools/lzscan.cpp",
     "/tools/ffx_lzscan_first.cpp",
     "/tools/entrylist.cpp",
-    "/tools/texmod.cpp"
+    "/tools/texmod.cpp",
+    "/FFX_MOTOR.md",
+    "/bancada_60fps/"
    ]
   },
   {
@@ -172,10 +174,15 @@
   "launcher.ini"
  ],
  "big": 1500000,
- "big_ok": [],
+ "big_ok": [
+  "games/SCES-50490/assets/effects/hd-scenery.net",
+  "games/SCES-50490/assets/effects/hd-films.net"
+ ],
  "binary_ok": [
   ".png",
-  ".ico"
+  ".ico",
+  "/hd-scenery.net",
+  "/hd-films.net"
  ],
  "review": [
   "*.png",

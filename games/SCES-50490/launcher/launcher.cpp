@@ -12,6 +12,7 @@
 #ifndef _WIN32_WINNT
 #define _WIN32_WINNT 0x0A00
 #endif
+#include <cwctype>
 #include <algorithm>
 #include <windows.h>
 #include <windowsx.h>
@@ -32,6 +33,9 @@ using std::min;
 #include <string>
 #include <vector>
 #include <functional>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include <thread>
 #include <ctime>
 #include <dxgi.h>
@@ -64,6 +68,12 @@ static bool g_lang_open = false;   // the language list is open (top right)
 // drawn by the launcher over everything (chosen_card_ok), 3 buttons: play on it, the dedicated card (Graphics card back to Auto) and
 // play, back; g_card_pick is the one in focus (the keys), the dedicated card at first
 static bool g_card_ask = false;
+static int g_ask60 = -1;      // the same window asks about 60 FPS: the highest resolution that keeps up with them (0: none does; -1: not asked)
+static int g_ask60_now = 0;   // ... the resolution in use
+static double g_ask60_ms = 0; // ... and what a heavy picture takes there
+static int g_ask_all = 0;           // ... or about making something now, all of it: 1 the HD scenery, 2 the HD films (start_making). The answers: 0 make it, 1 delete what is made, 2 back
+static int g_scenery_run = 0;       // the window with the progress bar is that one's (1, 2)
+static int g_scenery_test = -1;     // (tests) no message boxes: how it ended
 static int g_card_pick = 1;
 static std::wstring g_card_weak, g_card_strong;
 static void set_lang(int l) { g_lang = (l % kLangCount + kLangCount) % kLangCount; g_pt = g_lang == 1; }
@@ -195,16 +205,24 @@ struct Settings {
     bool refresh_note = true;  // the game's note at the start on a 60 Hz screen with the game at 50 Hz (keys.ini "refresh_note"; Advanced)
     bool fps = false;    // the speed box in the game's corner (keys.ini "fps"; the quick menu's "Show FPS")
     bool vram = false;   // the video memory line in the game's corner (keys.ini "vram"; the quick menu's "Show VRAM"; 21/12)
+    bool hd = false;     // the painted scenery made HD on this PC (keys.ini "hd_scenery"; gpu.cpp init_made), at 2x and up
+    bool hd_auto = true; // ... as the graphics card asks (keys.ini "auto"): on, but off with integrated graphics; false once it was switched by hand
     bool detail = true;  // texture detail (on by default since 22/12): the last step brings out the textures' own detail (keys.ini "detail"; blit.wgsl detail_look)
     int distant = 0;     // distant textures: 0 normal, 1 smooth (keys.ini "distant_textures"; gs.wgsl MIN_FILTER, four reads of a texture seen small)
+    bool world_hd = false;  // the textures of the 3D world made HD on this PC while playing (keys.ini "hd_world")
+    bool film_hd = false; // the films through the network of the HD scenery (keys.ini "film_hd")
+    bool fps60 = false;  // the pictures in between, up to 60 a second (keys.ini "fps60"; the quick menu's "60 FPS")
+    int rate = 0;        // what the Frame rate row shows (0: 50 Hz, 1: 60 FPS, 2: 60 Hz), from the two above and below, which are the ones written
     bool hz60 = false;   // the European disc only: 60 Hz (--ntsc); the default is 50 Hz (--pal), the original PAL speed
     int api = 0;         // 0 Vulkan, 1 Direct3D 12 (PS2_GPU_BACKEND)
-    bool dump = false;   // extract the game's textures into games\ffx\textures_dump (PS2_TEX_DUMP), to make an HD pack from
     int volume = 10;     // the game's sound, in tens of percent (keys.ini "volume", 0..100): 10 = 100%
-    int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (the controller's), 1 PlayStation, 2 Xbox
+    int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys
+    bool nintendo = true;  // with a Nintendo controller A, at the right, confirms, as in the game's Switch version (keys.ini "nintendo_layout"); off: B, at the bottom
+    bool film_skip = false;    // films can be skipped (keys.ini "film_skip"; host flag 2, which the game's window reads: options.txt)
     bool albhed_text = false;  // Al Bhed subtitles translated (keys.ini "albhed_subtitles"; host flag 1, patches/widescreen.toggles: shown only, the save keeps its primers)
     int cheats = 0;      // the Cheats switched on, one bit each (kCheats; keys.ini "cheat_<name> = on"; the game gets them in PS2_CHEATS)
     bool update_check = true;  // once a day, a look on GitHub for a newer version (launcher.ini "update_check"; Advanced)
+    bool deck = false;   // the Steam Deck preset is the one chosen (keys.ini "preset = deck"): Light's resolution, edges and text, and the rest as the Deck can take it (deck_rest)
     int gpu = 0;         // the graphics card: 0 auto (the fastest), else cards()[gpu - 1] (keys.ini "gpu" = its name; Advanced, 21/12)
 };
 // The Cheats section (2026-12-18; from 19/12 also in the quick menu's Game options, assets\cheats\options.txt): names as in assets\cheats\cheats.txt
@@ -213,53 +231,106 @@ static const CheatInfo kCheats[] = {
     {"ap2", L"Double AP", L"AP a dobrar"},
     {"apshare", L"AP for the whole party", L"AP para toda a equipa"},
     {"gil2", L"Double gil", L"Gil a dobrar"},
-    {"albhed", L"All Al Bhed Primers (added to your save)", L"Todos os Al Bhed Primers (no save)"},
 };
-static const int kCheatCount = 4;
+static const int kCheatCount = 3;   // (all the Al Bhed Primers, up to 1.0.12: gone, "Al Bhed subtitles translated" does it without touching the save or the achievements)
 static std::wstring g_textures;  // the folder of an HD texture pack (its textures_index.tsv), empty: none (PS2_TEX_OVERRIDE_DIR)
 static const int kScales[] = {1, 2, 3, 4};  // (6x is gone: the battle's entry stuttered there)
 static const int kScaleCount = 4;
 static Settings g_set;
+// What the drawing of the window reads (launcher.ini, gpu_profile.txt, the screen, whether the game is built) is kept for a second, or until something is written: the mouse has it drawn many times in one.
+// Outside a drawing it is always read anew.
+static bool g_drawing = false;
+static int g_files = 0;   // goes up with everything written here
+template <class T> struct Kept {
+    T value{};
+    ULONGLONG at = 0;
+    int files = -1;
+    template <class Read> const T &get(Read read) {
+        if (!g_drawing || files != g_files || GetTickCount64() - at > 1000) value = read(), at = GetTickCount64(), files = g_files;
+        return value;
+    }
+};
 // keys.ini says "scale = auto" (or has no scale line): the game picks the resolution by the screen, lowers it to 2x on a graphics chip
 // inside the processor and lowers it again when the card does not keep up (window.cpp auto_lower). Since 21/12 "Auto (3x)" is the first
 // choice of the Resolution row (before, a resolution picked once could not be put back to Auto: Tiago, 21/12).
 // The resolution chosen by default for the screen (its height in pixels, the main display): up to 900 lines 2x (832), up to 1200 lines
-// 3x (1248, a 1080p screen), above that 4x (1664). Drawing more lines than the screen shows only costs the graphics card.
-static int screen_scale() {
+// 3x (1248, a 1080p screen), above that 4x (1664). Drawing more lines than the screen shows costs the graphics card and only smooths the
+// edges a little more: a step more for cards of 8 GB and up (26/12), which have the power.
+static int screen_lines() {   // 0: not known
     DEVMODEW dm{};
     dm.dmSize = sizeof dm;
-    if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) || dm.dmPelsHeight == 0) return 3;
+    if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm) || dm.dmPelsHeight == 0) return 0;
     wchar_t t[16];   // FFX_SCREEN_LINES=<lines> (tests): a screen of that height, e.g. 800 as the Steam Deck's
     if (GetEnvironmentVariableW(L"FFX_SCREEN_LINES", t, 16)) dm.dmPelsHeight = static_cast<DWORD>(std::max(1, _wtoi(t)));
-    return dm.dmPelsHeight <= 900 ? 1 : dm.dmPelsHeight <= 1200 ? 2 : 3;
+    return static_cast<int>(dm.dmPelsHeight);
 }
+static bool strong_card();   // a card with power to spare takes a step more than the screen needs: a strong PC with a 1080p screen gets the Quality preset too
+static int scale_for(int lines) { return lines <= 0 ? 3 : std::min((lines <= 900 ? 1 : lines <= 1200 ? 2 : 3) + (strong_card() ? 1 : 0), 3); }
+static int screen_scale() { return scale_for(screen_lines()); }
 // the resolution the settings give, as an index in kScales (Auto: by the screen)
-static int scale_index() { return g_set.res >= 1 && g_set.res <= kScaleCount ? g_set.res - 1 : screen_scale(); }
-// ---- presets (2026-12-20, after VODKA's launcher): resolution, anti-aliasing, look and text at once; "Custom" when the four match none.
-// Only the resolution weighs much: Light 2x + FXAA (cheaper than SMAA) and sharp text, Balanced 3x + SMAA, Quality 4x + SMAA. The same
-// three in the quick menu (window.cpp presets).
-struct Preset { int scale, aa, look, text; };   // scale: index in kScales; aa, look, text as in Settings
-static const Preset kPresets[3] = {{1, 1, 2, 1}, {2, 4, 2, 2}, {3, 4, 2, 2}};
-static const int kPresetCustom = 3;
+static bool processor_graphics();   // the game will draw on integrated graphics (below, with the list of cards)
+static bool on_deck();              // ... on a Steam Deck's
+static int card_scale();            // the highest resolution Auto gives on the card the game will use
+static bool hd_by_card() { return !processor_graphics() || on_deck(); }   // HD scenery on "auto": on, but not on integrated graphics; a Deck's is fast enough to make it (the game does the same, gpu.cpp init_made)
+// what Auto gives: by the screen and the card (the game does the same, window.cpp auto_scale; the card's part comes from here, PS2_SCALE_CARD)
+static int auto_scale() { static Kept<int> k; return k.get([] { return std::min(screen_scale(), card_scale()); }); }
+static int scale_index() { return g_set.res >= 1 && g_set.res <= kScaleCount ? g_set.res - 1 : auto_scale(); }
+// ---- presets (2026-12-20, after VODKA's launcher; with the HD options since 26/12, the user's request): resolution, anti-aliasing, look, text, texture detail, distant textures and the HD options at once;
+// "Custom" when they match none. Each step up adds something: Light for graphics inside the processor and small cards (2x + FXAA, cheaper than SMAA, sharp text), Balanced for the other cards (3x + SMAA, HD
+// scenery), Quality for a fast card and a large screen (4x, everything HD, and 60 FPS: "on, on a strong PC", the user, 26/12). The first time, and until something is changed, the one for this PC (pc_preset).
+// The same ones in the quick menu (window.cpp presets).
+// Steam Deck (the user's request, 25/12): everything the Deck can take without giving anything up, and nothing else: Light's four, HD scenery on (its card makes it, and it stays on the disk), and off what it
+// cannot keep up with (HD 3D world, HD films made while they play, 60 FPS). Every new option gets its value here too.
+struct Preset { int scale, aa, look, text; bool hd, world, film; int distant; bool fps60; };   // scale: index in kScales; aa, look, text, distant as in Settings
+static const Preset kPresets[4] = {{1, 1, 2, 1, false, false, false, 0, false}, {2, 4, 2, 2, true, false, false, 0, false}, {3, 4, 2, 2, true, true, true, 1, true}, {1, 1, 2, 1, true, false, false, 0, false}};
+static const int kPresetDeck = 3, kPresetCustom = 4;
+static int pc_preset() { return on_deck() ? kPresetDeck : std::clamp(auto_scale() - 1, 0, 2); }   // the one for this PC's screen and card
+// What this PC does not keep up with is left out of its preset, and the rest of it stays (the user's rule, 26/12: a strong PC has everything on): 60 FPS (the game says so in auto_60fps.txt) and the HD 3D world
+// (the game measures the card, and only a fast one can). g_without_*: what it went without when it was written (launcher.ini "preset_without"), only while the settings are read.
+static bool no_60();
+static bool no_world();
+static bool g_without_60 = false, g_without_world = false;
+static bool preset_edges(int p) { return g_set.aa == kPresets[p].aa && g_set.look == kPresets[p].look && g_set.text == kPresets[p].text; }
+static bool preset_rest(int p) {   // (a Deck has no HD 3D world and no HD films: all_rows)
+    const Preset &k = kPresets[p];
+    return g_set.hd == k.hd && (g_set.world_hd == (k.world && !on_deck()) || (k.world && !g_set.world_hd && (g_without_world || no_world()))) && g_set.film_hd == (k.film && !on_deck()) &&
+           g_set.distant == k.distant && g_set.detail && (g_set.fps60 == k.fps60 || (k.fps60 && (g_without_60 || no_60())));
+}
+static bool preset_fits(int p) {
+    if (p == kPresetDeck && (!g_set.deck || g_set.hz60)) return false;
+    return (scale_index() == kPresets[p].scale || (g_set.res == 0 && p == pc_preset())) && preset_edges(p) && preset_rest(p);
+}
 static int current_preset() {
-    for (int p = 0; p < 3; ++p)
-        if (scale_index() == kPresets[p].scale && g_set.aa == kPresets[p].aa && g_set.look == kPresets[p].look && g_set.text == kPresets[p].text) return p;
+    for (const int p : {kPresetDeck, 0, 1, 2})
+        if (preset_fits(p)) return p;
     return kPresetCustom;
 }
+static void take_preset(int p) {   // all of it but the resolution
+    const Preset &k = kPresets[p];
+    g_set.aa = k.aa, g_set.look = k.look, g_set.text = k.text, g_set.distant = k.distant, g_set.detail = true;
+    g_set.hd = k.hd, g_set.hd_auto = k.hd == hd_by_card();
+    g_set.world_hd = k.world && !on_deck() && !no_world(), g_set.film_hd = k.film && !on_deck();
+    g_set.deck = p == kPresetDeck;
+    g_set.fps60 = k.fps60 && !no_60();
+    if (g_set.fps60 || g_set.deck) g_set.hz60 = false;   // (one or the other)
+}
+static void try_60_again();
 static void apply_preset(int p) {
-    if (p < 0 || p >= 3) return;
-    g_set.res = kPresets[p].scale + 1;
-    g_set.aa = kPresets[p].aa;
-    g_set.look = kPresets[p].look;
-    g_set.text = kPresets[p].text;
+    if (p < 0 || p >= kPresetCustom) return;
+    try_60_again();   // (chosen by hand)
+    take_preset(p);
+    g_set.res = p == pc_preset() ? 0 : kPresets[p].scale + 1;   // (this PC's own: Auto, which steps down by itself when the card does not keep up)
 }
 static int g_preset_shown = kPresetCustom;   // what the Preset row shows (all_rows)
-// The defaults: the resolution by the screen; on a small screen (up to 900 lines: 2x, the Steam Deck) the Light preset's FXAA and sharp
-// text (the user's choice, 20/12: a few % less work for a small graphics chip, and the launcher opens on a preset, not Custom)
+// The defaults: the preset of this PC, with the resolution on Auto
 static Settings default_settings() {
     Settings d;
-    d.res = 0;
-    if (screen_scale() <= 1) d.aa = kPresets[0].aa, d.text = kPresets[0].text;
+    const Preset &k = kPresets[pc_preset()];
+    d.aa = k.aa, d.look = k.look, d.text = k.text, d.distant = k.distant;
+    d.hd = k.hd, d.hd_auto = k.hd == hd_by_card();
+    d.world_hd = k.world && !no_world(), d.film_hd = k.film;
+    d.fps60 = k.fps60 && !no_60(), d.rate = d.fps60 ? 1 : 0;
+    d.deck = on_deck();
     return d;
 }
 
@@ -274,6 +345,7 @@ static std::string read_text(const std::wstring &p) {
     return s;
 }
 static void write_text(const std::wstring &p, const std::string &s) {
+    ++g_files;
     HANDLE f = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD put = 0;
@@ -407,13 +479,76 @@ static bool g_skip_now = false;      // "Skip and play" was clicked while compil
 struct Card {
     std::wstring name;
     long long mb;
-    long long own_mb;  // its own video memory (DXGI's dedicated): under 1 GB, a card inside the processor (as `mb` counts it)
+    long long own_mb;  // its own video memory (DXGI's dedicated)
+    bool inside;       // inside the processor: integrated graphics
+    bool deck = false; // a Steam Deck's
 };
+// What Vulkan says of a card, found by its PCI numbers or its name: 1 inside the processor, 0 a card of its own, -1 it does not say. The memory of its own that DXGI reports does not tell: under Linux
+// (Proton) a Steam Deck says 5 to 6 GB (its driver counts two thirds of all the chip may use as its own), and Windows handhelds set several GB aside. The game asks Vulkan too (gpu.cpp). Overlays (the
+// loader's implicit layers) are left out of it.
+static int vulkan_inside(UINT vendor, UINT device, const std::wstring &name) {
+    struct Kind { UINT vendor, device; int type; std::wstring name; };
+    static std::vector<Kind> kinds;
+    static bool asked = false;
+    if (!asked) {
+        asked = true;
+        struct Info { int type; const void *next; unsigned flags; const void *app; unsigned layers; const char *const *layer_names; unsigned extensions; const char *const *extension_names; };
+        using Any = void(WINAPI *)();
+        using Find = Any(WINAPI *)(void *, const char *);
+        using Create = int(WINAPI *)(const Info *, const void *, void **);
+        using List = int(WINAPI *)(void *, unsigned *, void **);
+        using About = void(WINAPI *)(void *, void *);
+        using Destroy = void(WINAPI *)(void *, const void *);
+        wchar_t had[4];
+        const bool ours = !GetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", had, 4) && GetLastError() == ERROR_ENVVAR_NOT_FOUND;
+        if (ours) SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", L"~implicit~");
+        if (HMODULE vk = LoadLibraryW(L"vulkan-1.dll")) {   // (not let go of: some drivers do not like it)
+            const auto find = reinterpret_cast<Find>(reinterpret_cast<void *>(GetProcAddress(vk, "vkGetInstanceProcAddr")));
+            const auto create = find ? reinterpret_cast<Create>(reinterpret_cast<void *>(find(nullptr, "vkCreateInstance"))) : nullptr;
+            const Info info{1, nullptr, 0, nullptr, 0, nullptr, 0, nullptr};
+            void *vulkan = nullptr;
+            if (create && create(&info, nullptr, &vulkan) == 0 && vulkan) {
+                const auto list = reinterpret_cast<List>(reinterpret_cast<void *>(find(vulkan, "vkEnumeratePhysicalDevices")));
+                const auto about = reinterpret_cast<About>(reinterpret_cast<void *>(find(vulkan, "vkGetPhysicalDeviceProperties")));
+                const auto destroy = reinterpret_cast<Destroy>(reinterpret_cast<void *>(find(vulkan, "vkDestroyInstance")));
+                void *found[16] = {};
+                unsigned count = 16;
+                if (list && about && list(vulkan, &count, found) >= 0)
+                    for (unsigned i = 0; i < std::min(count, 16u); ++i) {
+                        alignas(8) unsigned char p[4096] = {};   // VkPhysicalDeviceProperties: API and driver version, vendor, device, type (1 integrated, 2 discrete), name[256]
+                        about(found[i], p);
+                        unsigned head[5];
+                        std::memcpy(head, p, sizeof head);
+                        p[20 + 255] = 0;
+                        kinds.push_back({head[2], head[3], static_cast<int>(head[4]), from_utf8(reinterpret_cast<const char *>(p + 20))});
+                    }
+                if (destroy) destroy(vulkan, nullptr);
+            }
+        }
+        if (ours) SetEnvironmentVariableW(L"VK_LOADER_LAYERS_DISABLE", nullptr);
+    }
+    for (int by = 0; by < 2; ++by)
+        for (const Kind &k : kinds)
+            if (by ? k.name == name : k.vendor == vendor && k.device == device) return k.type == 1 ? 1 : k.type == 2 ? 0 : -1;
+    return -1;
+}
+// A Steam Deck's chip: by its name under Linux ("AMD Custom GPU 0405 (RADV VANGOGH)", in the OLED one 0932), or by its number (163F, 1435), which a Deck with Windows on it gives too. The game knows it
+// the same way (gpu.cpp).
+static bool deck_name(const std::wstring &name) { return name.find(L"VANGOGH") != std::wstring::npos || name.find(L"Custom GPU 0405") != std::wstring::npos || name.find(L"Custom GPU 0932") != std::wstring::npos; }
+static bool deck_chip(const std::wstring &name, unsigned vendor, unsigned device) { return deck_name(name) || (vendor == 0x1002 && (device == 0x163F || device == 0x1435)); }
 static const std::vector<Card> &cards() {
     static std::vector<Card> list;
     static bool done = false;
     if (done) return list;
     done = true;
+    wchar_t test[MAX_PATH] = L"";   // FFX_CARDS (tests): "deck", a Steam Deck's only card in place of this PC's; else a file for what every card says of itself
+    GetEnvironmentVariableW(L"FFX_CARDS", test, MAX_PATH);
+    if (!std::wcscmp(test, L"deck")) return list.push_back({L"AMD Custom GPU 0932 (RADV VANGOGH)", 6101, 6101, true, true}), list;
+    for (const auto &[name, card] : {std::pair<const wchar_t *, Card>{L"chip", {L"Intel(R) UHD Graphics 620", 8200, 128, true}}, {L"small", {L"NVIDIA GeForce GTX 1050", 1978, 1978, false}}, {L"four", {L"NVIDIA GeForce GTX 1050", 4007, 4007, false}}, {L"mx", {L"NVIDIA GeForce MX450", 4100, 4100, false}},
+                                     {L"four2", {L"NVIDIA GeForce GTX 1650", 3935, 3935, false}}, {L"four3", {L"AMD Radeon RX 5500 XT", 4059, 4059, false}}, {L"four4", {L"Radeon RX 550 / 550 Series", 4068, 4068, false}},
+                                     {L"mid", {L"NVIDIA GeForce GTX 1660 SUPER", 5991, 5991, false}}, {L"fast", {L"NVIDIA GeForce GTX 1070", 8082, 8082, false}}})   // (and others' only card)
+        if (!std::wcscmp(test, name)) return list.push_back(card), list;
+    std::string said;
     using Create = HRESULT(WINAPI *)(REFIID, void **);
     if (HMODULE dx = LoadLibraryW(L"dxgi.dll")) {
         static const GUID kFactory1 = {0x770aae78, 0xf26f, 0x4dba, {0xa8, 0x29, 0x25, 0x3c, 0x83, 0xd1, 0xb3, 0x87}};
@@ -429,7 +564,13 @@ static const std::vector<Card> &cards() {
                         const std::wstring name = d.Description;
                         bool seen = false;
                         for (const Card &c : list) seen = seen || c.name == name;
-                        if (!seen && !name.empty()) list.push_back({name, m, static_cast<long long>(d.DedicatedVideoMemory / 1048576)});
+                        const long long own = static_cast<long long>(d.DedicatedVideoMemory / 1048576);
+                        bool inside = own < 1024;   // (hardly any memory of its own)
+                        int says = -1;
+                        if ((!inside && d.VendorId != 0x10DE) || test[0]) says = vulkan_inside(d.VendorId, d.DeviceId, name);   // (NVIDIA's are cards of their own: no need to ask)
+                        if (!inside && says >= 0) inside = says == 1;
+                        if (test[0]) said += to_utf8(name) + ": " + std::to_string(own) + " MB of its own, Vulkan says " + std::to_string(says) + ", taken as " + (inside ? "integrated" : "dedicated") + "\n";
+                        if (!seen && !name.empty()) list.push_back({name, m, own, inside, deck_chip(name, d.VendorId, d.DeviceId)});
                     }
                     a->Release();
                 }
@@ -438,17 +579,131 @@ static const std::vector<Card> &cards() {
         }
         FreeLibrary(dx);
     }
+    if (test[0]) write_text(test, said);
     return list;
 }
 
+// The card the game will use: the one chosen in the Graphics card row, or with Auto the dedicated one with the most memory (the game takes
+// it too, gpu.cpp), else the one with the most memory. (Until 1.0.12 Auto counted the memory integrated graphics share, 32 GB on a PC with
+// 64, and could name those.) nullptr: no list.
+static const Card *used_card() {
+    const std::vector<Card> &list = cards();
+    if (g_set.gpu > 0 && g_set.gpu <= static_cast<int>(list.size())) return &list[static_cast<size_t>(g_set.gpu - 1)];
+    const Card *best = nullptr;
+    for (const Card &c : list)
+        if (!best || c.inside < best->inside || (c.inside == best->inside && c.mb > best->mb)) best = &c;
+    return best;
+}
+static bool processor_graphics() {
+    const Card *c = used_card();
+    return c && c->inside;
+}
+static bool no_60() {
+    static Kept<bool> k;
+    return k.get([] {
+        std::string v;
+        return exists(saves_dir() + L"\\auto_60fps.txt") && !(ini_get(read_text(launcher_ini()), "keep_60", v) && v == "on");   // (keep_60: the player wants it even so)
+    });
+}
+static void try_60_again() { DeleteFileW((saves_dir() + L"\\auto_60fps.txt").c_str()), ++g_files; }
+static void keep_60(bool on) {   // launcher.ini: the player wants 60 FPS even so (asked when it was turned off)
+    std::string v;
+    const std::string l = read_text(launcher_ini());
+    if (on || ini_get(l, "keep_60", v)) write_text(launcher_ini(), ini_set(l, "keep_60", on ? "keep_60 = on" : "keep_60 = off")), ++g_files;
+}
+static bool slow_card();   // the game has measured it, and it is not fast enough for the HD 3D world (below)
+static bool no_world() { return slow_card(); }
+// Small cards of their own that also come with 4 GB: 3x is too much for them. Measured on a player's GTX 1050 of 4 GB (issue #3): 10.8 ms a picture at 2x and 14.9 in the heavy moments, so about 20 and 28 at 3x, and the game
+// gives 20 at 50 Hz. The model has to end where the name does or before a letter ("RX 550" is not an RX 5500).
+static bool small_card(const std::wstring &name) {
+    for (const wchar_t *const model : {L"GTX 950", L"GTX 960", L"GTX 965", L"GTX 1050", L"GTX 1630", L"GT 730", L"GT 740", L"GT 1010", L"GT 1030", L"RX 460", L"RX 550", L"RX 560", L"RX 640", L"RX 6300", L"WX 3100", L"WX 3200", L"WX 4100",
+                                       L"Quadro M1200", L"Quadro M2000", L"Quadro M2200", L"Quadro P520", L"Quadro P600", L"Quadro P620", L"Quadro P1000", L"T400", L"T500", L"T550", L"T600", L"A310"}) {
+        const size_t at = name.find(model), end = at + std::wcslen(model);
+        if (at != std::wstring::npos && (at == 0 || !std::iswalnum(name[at - 1])) && (end >= name.size() || !std::iswdigit(name[end]))) return true;
+    }
+    const size_t mx = name.find(L" MX");   // GeForce MX150 to MX570
+    return mx != std::wstring::npos && mx + 3 < name.size() && std::iswdigit(name[mx + 3]);
+}
+// By the card: 2x inside the processor, with less than 4 GB, or with 4 GB and small (above), 4x from 8 GB up, else 3x. The memory says it only about; from the first play
+// on, a card that is slow for the HD 3D world and did not keep up with 60 FPS either is not one for 4x, and the resolution the game had to go down to counts too (auto_resolution.txt, window.cpp auto_lower).
+static int card_class() {
+    const Card *c = used_card();
+    return !c ? kScaleCount - 1 : c->inside || c->own_mb < 3700 || (c->own_mb < 4500 && small_card(c->name)) ? 1 : c->own_mb < 7600 || (slow_card() && no_60()) ? 2 : 3;
+}
+static bool strong_card() { return used_card() && card_class() == 3; }
+static int card_scale() {
+    const std::string t = read_text(saves_dir() + L"\\auto_resolution.txt");
+    const size_t at = t.find("\nmax ");
+    return at == std::string::npos ? card_class() : std::min(card_class(), std::clamp(std::atoi(t.c_str() + at + 5), 1, kScaleCount) - 1);
+}
+static bool on_deck() {
+    const Card *c = used_card();
+    return c && c->deck;
+}
+
+// The preset of this PC, when it was never left, goes with the PC: another screen or card, or a resolution the game had to go down from (launcher.ini "preset_auto": which one it was when the settings were
+// written). A file from before 1.0.13 has no lines for the HD options: the preset it had is the one of the same name now. What was changed by hand stays.
+static const char *const kPresetNames[] = {"light", "balanced", "quality", "deck", "none"};
+// ... and the player is told so, and why, when the launcher opens (the user's request, 26/12): 1 the card did not keep up, and the game went down; 2 the game measured it: too slow for the HD 3D world, and
+// 60 FPS did not keep up either; 3 another screen; 4 another card; 5 the same preset, without 60 FPS: the PC did not keep up with it; 6 the same one, without the HD 3D world: the game measured the card, and it is not
+// fast enough; 0 something else (launcher.ini "preset_auto_on": the screen and the card it was chosen for)
+struct Moved { int from = 0, to = 0, why = -1; };
+static Moved g_moved;
+static bool another_card(const std::string &l) {
+    std::string v;
+    const Card *c = used_card();
+    const size_t gap = ini_get_raw(l, "preset_auto_on", v) ? v.find(' ') : std::string::npos;
+    return gap != std::string::npos && c && squash(v.substr(gap + 1)) != squash(to_utf8(c->name));
+}
+static int why_moved(const std::string &l) {
+    std::string v;
+    if (another_card(l)) return 4;
+    if (ini_get_raw(l, "preset_auto_on", v) && scale_for(std::atoi(v.c_str())) != screen_scale()) return 3;
+    return card_scale() < card_class() ? 1 : slow_card() ? 2 : 0;
+}
+static void follow_pc(bool older, const std::string &l) {
+    if (on_deck()) return;
+    std::string v;
+    const bool other = another_card(l);
+    if (const bool without_60 = g_set.fps60 && no_60(), without_world = g_set.world_hd && no_world(); (without_60 || without_world) && !other) {   // what this PC does not keep up with goes, when it came with the preset
+        if (const int p = current_preset(); p < kPresetDeck && (g_set.res != 0 || p == pc_preset())) {
+            if (without_60) g_set.fps60 = false;
+            if (without_world) g_set.world_hd = false;
+            g_moved = {p, p, without_60 ? 5 : 6};
+            return;
+        }
+    }
+    if (ini_get(l, "preset_without", v)) g_without_60 = v.find("60fps") != std::string::npos, g_without_world = v.find("world") != std::string::npos;   // (it is tried again when what stopped it is gone)
+    int is[kPresetDeck];
+    for (int p = 0; p < kPresetDeck; ++p) is[p] = preset_edges(p) && (older || preset_rest(p));
+    g_without_60 = g_without_world = false;
+    if (other) DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false);   // (learnt on the card before)
+    for (int p = 0; p < kPresetDeck; ++p) {
+        if (!is[p]) continue;
+        const int now = older ? g_set.res == 0 ? pc_preset() : g_set.res == kPresets[p].scale + 1 && (p < 2 || card_class() == 3) ? p : -1
+                              : g_set.res == 0 && ini_get(l, "preset_auto", v) && v == kPresetNames[p] ? pc_preset() : -1;
+        if (now < 0) continue;
+        if (!older && now != p) g_moved = {p, now, why_moved(l)};
+        const bool smooth = older && g_set.distant, detail = g_set.detail;
+        take_preset(now);
+        if (smooth) g_set.distant = 1;
+        g_set.detail = detail;
+        return;
+    }
+}
 static void load_settings() {
     const std::string k = read_text(keys_path());
     std::string v;
-    // anti-aliasing from three lines: the look's "_edges" (FXAA), taa and smaa; without a smaa line SMAA is on (the game's default too),
-    // and on a small screen FXAA with sharp text (default_settings)
-    const bool small = screen_scale() <= 1;
-    bool edges = small, temporal = false, smaa = !small;
-    if (small) g_set.text = kPresets[0].text;
+    g_set.gpu = 0;   // (the card first: the defaults go by it)
+    if (ini_get_raw(k, "gpu", v) && squash(v) != "auto")
+        for (size_t i = 0; i < cards().size(); ++i)
+            if (squash(to_utf8(cards()[i].name)) == squash(v)) g_set.gpu = static_cast<int>(i) + 1;
+    const Settings d = default_settings();   // what has no line in the file: the preset of this PC
+    const bool older = ini_get(k, "scale", v) && !ini_get(k, "hd_world", v);   // (a file from before 1.0.13: without the HD options)
+    // anti-aliasing from three lines: the look's "_edges" (FXAA), taa and smaa
+    bool edges = d.aa == 1, temporal = false, smaa = d.aa >= 4;
+    g_set.look = d.look, g_set.text = d.text, g_set.distant = d.distant;
+    g_set.world_hd = d.world_hd && !older, g_set.film_hd = d.film_hd && !older, g_set.fps60 = d.fps60 && !older;
     if (ini_get(k, "look", v)) {
         edges = v.size() > 5 && v.compare(v.size() - 5, 5, "edges") == 0;
         const std::string base = edges ? v.substr(0, v.size() - 5) : v;
@@ -471,22 +726,27 @@ static void load_settings() {
     if (ini_get(k, "distanttextures", v)) g_set.distant = v == "smooth" || v == "on" || v == "1" ? 1 : 0;
     if (ini_get(k, "refreshnote", v)) g_set.refresh_note = !(v == "off" || v == "0" || v == "no");
     if (ini_get(k, "volume", v)) g_set.volume = std::clamp((std::atoi(v.c_str()) + 5) / 10, 0, 10);
-    if (ini_get(k, "icons", v)) g_set.icons = v == "playstation" || v == "ps" || v == "ps2" ? 1 : v == "xbox" ? 2 : 0;
+    if (ini_get(k, "icons", v)) g_set.icons = v == "playstation" || v == "ps" || v == "ps2" ? 1 : v == "xbox" ? 2 : v == "nintendo" || v == "switch" ? 3 : v == "keyboard" ? 4 : 0;
+    if (ini_get(k, "nintendolayout", v)) g_set.nintendo = !(v == "off" || v == "0" || v == "no");
+    if (ini_get(k, "film_skip", v)) g_set.film_skip = v == "on" || v == "1" || v == "yes" || v == "true";
     if (ini_get(k, "albhed_subtitles", v)) g_set.albhed_text = v == "on" || v == "1" || v == "yes" || v == "true";
-    g_set.gpu = 0;
-    if (ini_get_raw(k, "gpu", v) && squash(v) != "auto")
-        for (size_t i = 0; i < cards().size(); ++i)
-            if (squash(to_utf8(cards()[i].name)) == squash(v)) g_set.gpu = static_cast<int>(i) + 1;
+    if (!ini_get(k, "hdscenery", v)) g_set.hd = d.hd, g_set.hd_auto = d.hd_auto;
+    else g_set.hd_auto = v == "auto", g_set.hd = g_set.hd_auto ? hd_by_card() : v == "on" || v == "1" || v == "yes";
+    g_set.deck = ini_get(k, "preset", v) ? v == "deck" : on_deck();
     g_set.cheats = 0;
     for (int i = 0; i < kCheatCount; ++i)
         if (ini_get(k, std::string("cheat_") + kCheats[i].name, v) && (v == "on" || v == "1" || v == "yes" || v == "true")) g_set.cheats |= 1 << i;
     const std::string l = read_text(launcher_ini());
     if (ini_get(l, "refresh", v)) g_set.hz60 = v != "50";
+    if (ini_get(k, "hd_world", v)) g_set.world_hd = v == "on" || v == "1" || v == "yes";
+    if (ini_get(k, "film_hd", v)) g_set.film_hd = v == "on" || v == "1" || v == "yes";   // (keys.ini: the quick menu changes them too)
+    if (ini_get(k, "fps60", v)) g_set.fps60 = v == "on" || v == "1" || v == "yes";
+    if (g_set.fps60) g_set.hz60 = false;   // (one or the other: the pictures in between go by the 50 Hz game)
     if (ini_get(l, "api", v)) g_set.api = v == "dx12" || v == "d3d12" || v == "direct3d12" ? 1 : 0;
-    if (ini_get(l, "texturedump", v)) g_set.dump = v == "on" || v == "1";
     if (ini_get(l, "updatecheck", v)) g_set.update_check = !(v == "off" || v == "0" || v == "no");
     std::string raw;
     if (ini_get_raw(l, "textures", raw) && raw != "off") g_textures = from_utf8(raw);
+    follow_pc(older, l);
 }
 // the disc image chosen elsewhere, if it is still there and the right version
 static void load_iso() {
@@ -530,12 +790,21 @@ static void save_settings() {
     k = ini_set(k, "fullscreen", std::string("fullscreen = ") + (g_set.fullscreen ? "on" : "off"));
     k = ini_set(k, "fps", std::string("fps = ") + (g_set.fps ? "on" : "off"));
     k = ini_set(k, "vram", std::string("vram = ") + (g_set.vram ? "on" : "off"));
+    k = ini_set(k, "hdscenery", std::string("hd_scenery = ") + (g_set.hd_auto ? "auto" : g_set.hd ? "on" : "off"));
+    k = ini_set(k, "preset", std::string("preset = ") + (g_set.deck ? "deck" : "none"));   // (only the Steam Deck one has a name of its own; the others are what the lines above say)
+    k = ini_set(k, "hd_world", std::string("hd_world = ") + (g_set.world_hd ? "on" : "off"));
+    k = ini_set(k, "film_hd", std::string("film_hd = ") + (g_set.film_hd ? "on" : "off"));
+#ifdef FFX_PAL
+    k = ini_set(k, "fps60", std::string("fps60 = ") + (g_set.fps60 ? "on" : "off"));
+#endif
     k = ini_set(k, "detail", std::string("detail = ") + (g_set.detail ? "on" : "off"));
     k = ini_set(k, "distanttextures", std::string("distant_textures = ") + (g_set.distant ? "smooth" : "normal"));
     k = ini_set(k, "refreshnote", std::string("refresh_note = ") + (g_set.refresh_note ? "on" : "off"));
     k = ini_set(k, "volume", "volume = " + std::to_string(g_set.volume * 10));
-    static const char *const kIcons[] = {"auto", "playstation", "xbox"};
-    k = ini_set(k, "icons", std::string("icons = ") + kIcons[std::clamp(g_set.icons, 0, 2)]);
+    static const char *const kIcons[] = {"auto", "playstation", "xbox", "nintendo", "keyboard"};
+    k = ini_set(k, "icons", std::string("icons = ") + kIcons[std::clamp(g_set.icons, 0, 4)]);
+    k = ini_set(k, "nintendolayout", std::string("nintendo_layout = ") + (g_set.nintendo ? "on" : "off"));
+    k = ini_set(k, "film_skip", std::string("film_skip = ") + (g_set.film_skip ? "on" : "off"));
     k = ini_set(k, "albhed_subtitles", std::string("albhed_subtitles = ") + (g_set.albhed_text ? "on" : "off"));
     k = ini_set(k, "gpu", "gpu = " + (g_set.gpu > 0 && g_set.gpu <= static_cast<int>(cards().size()) ? to_utf8(cards()[g_set.gpu - 1].name) : std::string("auto")));
     for (int i = 0; i < kCheatCount; ++i) {
@@ -549,8 +818,12 @@ static void save_settings() {
 #endif
     l = ini_set(l, "api", std::string("api = ") + (g_set.api ? "dx12" : "vulkan"));
     l = ini_set(l, "textures", "textures = " + (g_textures.empty() ? std::string("off") : to_utf8(g_textures)));
-    l = ini_set(l, "texturedump", std::string("texture_dump = ") + (g_set.dump ? "on" : "off"));
     l = ini_set(l, "updatecheck", std::string("update_check = ") + (g_set.update_check ? "on" : "off"));
+    l = ini_set(l, "preset_auto", std::string("preset_auto = ") + kPresetNames[g_set.res == 0 && current_preset() == pc_preset() ? pc_preset() : kPresetCustom]);   // (follow_pc)
+    l = ini_set(l, "preset_auto_on", "preset_auto_on = " + std::to_string(screen_lines()) + " " + (used_card() ? to_utf8(used_card()->name) : std::string("?")));
+    const Preset &own = kPresets[std::min(pc_preset(), kPresetDeck)];
+    const bool is_own = g_set.res == 0 && current_preset() == pc_preset();
+    l = ini_set(l, "preset_without", std::string("preset_without = ") + (is_own && own.fps60 && !g_set.fps60 ? is_own && own.world && !g_set.world_hd ? "60fps world" : "60fps" : is_own && own.world && !g_set.world_hd ? "world" : "nothing"));
     l = ini_set(l, "iso", "iso = " + (g_iso.empty() ? std::string("folder") : to_utf8(g_iso)));
     write_text(launcher_ini(), l);
 }
@@ -568,15 +841,24 @@ static int g_hover = -1, g_focus = 0;
 static bool g_confirm_compile = false;    // "Compile again" asks once
 static ULONG_PTR g_gdiplus = 0;
 
-struct Row { const wchar_t *label; std::vector<const wchar_t *> values; int *value; bool *toggle; bool folder = false; bool iso = false; bool controls = false; bool cheats = false; int tab = 1; bool preset = false; };
-// The settings in four tabs (2026-12-19: 19 rows in one list had grown hard to read): Game, Picture, Controls, Advanced
+struct Row { const wchar_t *label; std::vector<const wchar_t *> values; int *value; bool *toggle; bool folder = false; bool iso = false; bool controls = false; bool cheats = false; int tab = 1; bool preset = false; bool scenery = false; bool films = false; bool button() const { return scenery || films; } bool rate = false; };
+// The settings in six tabs: Game, Picture (how the game is drawn), HD (what is made larger, and the packs), Display (the window and what is shown on it), Controls, Advanced. Four until
+// 25/12; five until 26/12, when the Picture tab had twelve rows, thirteen on a slower card.
 static int g_tab = 0;
-static const int kTabCount = 4;
+static const int kTabCount = 6;
+static const int kTabOrder[kTabCount] = {0, 1, 5, 2, 3, 4};   // from left to right
+static int tab_beside(int tab, int step) {
+    int at = 0;
+    while (at < kTabCount - 1 && kTabOrder[at] != tab) ++at;
+    return kTabOrder[(at + step + kTabCount) % kTabCount];
+}
 static const wchar_t *tab_name(int t) {
     switch (t) {
     case 0: return T(L"Game", L"Jogo");
     case 1: return T(L"Picture", L"Imagem");
-    case 2: return T(L"Controls", L"Controlos");
+    case 2: return T(L"Display", L"Ecrã");
+    case 3: return T(L"Controls", L"Controlos");
+    case 5: return L"HD";
     default: return T(L"Advanced", L"Avan\u00e7ado");
     }
 }
@@ -584,8 +866,106 @@ static std::wstring g_cheats_shown;    // what the Cheats row shows (the ones on
 static std::wstring g_auto_shown;      // the Resolution row's first choice: "Auto (3x)", the screen's resolution
 static std::wstring g_textures_shown;  // what the HD textures row shows (the pack folder's name)
 static std::wstring g_iso_shown;       // what the disc image row shows
+// ---- all the HD scenery at once (gpu.cpp make_all): the paintings are read from the disc, made larger and kept in cache\\hd_scenery; for graphics cards that do not make them as the room appears
+static std::wstring g_scenery_shown;   // what its row shows
+static std::wstring scenery_dir() { return g_data + L"\\cache\\hd_scenery"; }
+static int scenery_kind() { return kScales[scale_index()] >= 3 ? 4 : kScales[scale_index()] == 2 ? 2 : 0; }   // pictures 4x or 2x as large; 0: none at 1x
+struct SceneryMade { int kind = -1, count = 0; double mb = 0; };
+static const SceneryMade &scenery_made(bool again = false) {
+    static SceneryMade m;
+    if (!again && m.kind == scenery_kind()) return m;
+    m = {scenery_kind(), 0, 0};
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = FindFirstFileW((scenery_dir() + L"\\*-*-r*-" + std::to_wstring(m.kind) + L"x.dds").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do ++m.count, m.mb += (fd.nFileSizeHigh * 4294967296.0 + fd.nFileSizeLow) / 1048576.0;
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return m;
+}
+static std::string scenery_mark() { const Card *c = used_card(); return c ? to_utf8(c->name) : std::string("?"); }
+// What the game measured on a card: ms for a million pixels through the network; 0: not yet
+constexpr double kFilmPictures = 65096, kFilmShare = 0.29, kFilmMore = 2.5;   // all the films' pictures; what one takes: this much of a million pixels, and this many ms more
+static double card_speed(const std::string &name) {
+    double best = 0;
+    const std::string all = read_text(scenery_dir() + L"\\card.txt");
+    for (size_t at = 0; at < all.size();) {
+        size_t nl = all.find('\n', at);
+        if (nl == std::string::npos) nl = all.size();
+        const std::string line = all.substr(at, nl - at);
+        at = nl + 1;
+        const size_t eq = line.rfind(" = ");
+        if (line.compare(0, name.size(), name) != 0 || eq == std::string::npos) continue;
+        if (const double v = std::atof(line.c_str() + eq + 3); v >= 1) best = best > 0 ? std::min(best, v) : v;
+    }
+    return best;
+}
+// The card makes the HD scenery as each room appears (gpu.cpp init_chip: a painting in under 45 ms). What the game measured on this card, a line for each card and API in card.txt beside the paintings;
+// before the first play, the answer the button got on this card, or else its memory. FFX_FAST_CARD=0 or 1 (tests)
+static bool fast_card() {
+    wchar_t t[4];
+    if (GetEnvironmentVariableW(L"FFX_FAST_CARD", t, 4)) return t[0] == L'1';
+    const Card *c = used_card();
+    if (!c || processor_graphics()) return false;
+    static std::string kept_for;
+    static ULONGLONG kept_at = 0;
+    static bool kept = false;
+    const std::string name = to_utf8(c->name) + ", " + (g_set.api ? "Direct3D 12" : "Vulkan") + ", ";
+    if (name == kept_for && GetTickCount64() - kept_at < 1000) return kept;   // (asked for at every drawing of the window)
+    const double best = card_speed(name);
+    std::string said;
+    kept = best > 0 ? best * 0.245 < 45 : (ini_get_raw(read_text(launcher_ini()), "scenery_fast", said) && said == scenery_mark()) || c->own_mb >= 7600;
+    kept_for = name, kept_at = GetTickCount64();
+    return kept;
+}
+static bool scenery_not_needed() { return fast_card(); }
+static bool slow_card() {   // measured, and not fast
+    const Card *c = used_card();
+    return c && !c->inside && !fast_card() && card_speed(to_utf8(c->name) + ", " + (g_set.api ? "Direct3D 12" : "Vulkan") + ", ") > 0;
+}
+static const std::string &launcher_lines() { static Kept<std::string> k; return k.get([] { return read_text(launcher_ini()); }); }
+static bool scenery_all_made() { std::string v; return ini_get(launcher_lines(), "scenery_all", v) && v.find(std::to_string(scenery_kind()) + "x") != std::string::npos && scenery_made().count > 0; }
+// ---- all the HD films at once (film_all.inc): the films are read from the disc, made and kept in cache\\hd_films, 30 seconds a file (an .mp4 and its list): then they play in HD on any card
+static std::wstring g_films_shown;   // what its row shows
+static std::wstring films_dir() { return g_data + L"\\cache\\hd_films"; }
+struct FilmsMade { int count = -1; double mb = 0; };
+static const FilmsMade &films_made(bool again = false) {
+    static FilmsMade m;
+    if (!again && m.count >= 0) return m;
+    m = {0, 0};
+    WIN32_FIND_DATAW fd;
+    const HANDLE h = FindFirstFileW((films_dir() + L"\\*-*.mp4").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do ++m.count, m.mb += (fd.nFileSizeHigh * 4294967296.0 + fd.nFileSizeLow) / 1048576.0;
+        while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return m;
+}
+static bool films_all_made() { std::string v; return ini_get(launcher_lines(), "films_all", v) && v == "done" && films_made().count > 0; }
+// Windows writes and reads the files (its Media Foundation: not under Wine), and a dedicated card makes the pictures
+static bool films_here() { return !GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"); }
+static bool films_can() { return films_here() && !processor_graphics() && !on_deck(); }
+static int films_minutes() {   // how long all of them take on this card, about; 0: the game has not measured it yet
+    const Card *c = used_card();
+    if (!c) return 0;
+    double ms = card_speed(to_utf8(c->name) + ", " + (g_set.api ? "Direct3D 12" : "Vulkan") + ", ");
+    if (ms <= 0) ms = card_speed(to_utf8(c->name) + ", " + (g_set.api ? "Vulkan" : "Direct3D 12") + ", ");
+    return ms > 0 ? std::max(1, static_cast<int>((ms * kFilmShare + kFilmMore) * kFilmPictures / 60000.0 + 0.5)) : 0;
+}
+static std::wstring films_time() {
+    const int m = films_minutes();
+    wchar_t t[120];
+    if (!m) return T(L"From half an hour on the fastest cards to many hours on others.", L"De meia hora nas placas mais r\u00e1pidas a muitas horas noutras.");
+    if (m < 100) std::swprintf(t, 120, T(L"About %d minutes on this card.", L"Cerca de %d minutos nesta placa."), (m + 4) / 5 * 5);
+    else std::swprintf(t, 120, T(L"About %d hours on this card.", L"Cerca de %d horas nesta placa."), (m + 30) / 60);
+    return t;
+}
 static std::vector<Row> all_rows() {
-    g_auto_shown = std::wstring(L"Auto (") + std::to_wstring(kScales[screen_scale()]) + L"x)";
+    if (g_set.hd_auto) g_set.hd = hd_by_card();   // (another card can have been chosen)
+    if (on_deck()) g_set.world_hd = g_set.film_hd = false;   // (not offered on a Deck: below)
+    g_auto_shown = std::wstring(L"Auto (") + std::to_wstring(kScales[auto_scale()]) + L"x)";
     if (g_iso.empty()) g_iso_shown = T(L"Game folder (games\\ffx)", L"Pasta do jogo (games\\ffx)");
     else {
         const size_t slash = g_iso.find_last_of(L"\\/");
@@ -596,7 +976,7 @@ static std::vector<Row> all_rows() {
     std::vector<Row> r = {
         {T(L"Disc image (.iso)", L"Imagem do disco (.iso)"), {g_iso_shown.c_str()}, nullptr, nullptr, true, true},
         {T(L"Volume", L"Volume"), std::vector<const wchar_t *>(kVolumes, kVolumes + 11), &g_set.volume, nullptr},
-        {T(L"Preset", L"Predefini\u00e7\u00e3o"), {T(L"Light (2x)", L"Leve (2x)"), T(L"Balanced (3x)", L"Equilibrado (3x)"), T(L"Quality (4x)", L"Qualidade (4x)"),
+        {T(L"Preset", L"Predefini\u00e7\u00e3o"), {T(L"Light (2x)", L"Leve (2x)"), T(L"Balanced (3x)", L"Equilibrado (3x)"), T(L"Quality (4x)", L"Qualidade (4x)"), L"Steam Deck",
                                                  T(L"Custom", L"Personalizado")}, &g_preset_shown, nullptr},
         {T(L"Picture look", L"Estilo da imagem"), {T(L"Sharp", L"Nítida"), T(L"Crisp", L"Pixel a pixel"), T(L"Soft", L"Suave")}, nullptr, nullptr},
         {T(L"Anti-aliasing", L"Anti-aliasing"), {T(L"Off", L"Desligado"), T(L"Edges (FXAA)", L"Contornos (FXAA)"), T(L"Temporal (TAA)", L"Temporal (TAA)"),
@@ -605,6 +985,9 @@ static std::vector<Row> all_rows() {
         {T(L"Picture shape", L"Formato da imagem"), {L"4:3", T(L"Stretch to window", L"Esticar à janela")}, &g_set.shape, nullptr},
         {T(L"Resolution", L"Resolução"), {g_auto_shown.c_str(), L"1x (480p)", L"2x (720p)", L"3x (1080p)", L"4x (1440p / 4K)"}, &g_set.res, nullptr},
         {T(L"Text and menus", L"Texto e menus"), {T(L"Soft", L"Suave"), T(L"Sharp", L"Nítido"), T(L"Sharpest", L"Muito nítido")}, &g_set.text, nullptr},
+        {T(L"HD scenery", L"Cenários em HD"), {}, nullptr, &g_set.hd},
+        {T(L"HD 3D world", L"Mundo 3D em HD"), {}, nullptr, &g_set.world_hd},
+        {T(L"HD films", L"Filmes em HD"), {}, nullptr, &g_set.film_hd},
         {T(L"Texture detail", L"Detalhe das texturas"), {}, nullptr, &g_set.detail},
         {T(L"Distant textures", L"Texturas ao longe"), {T(L"Normal", L"Normais"), T(L"Smooth", L"Suaves")}, &g_set.distant, nullptr},
         {T(L"Full screen", L"Ecrã inteiro"), {}, nullptr, &g_set.fullscreen},
@@ -612,7 +995,10 @@ static std::vector<Row> all_rows() {
         {T(L"Show VRAM", L"Mostrar VRAM"), {}, nullptr, &g_set.vram},
     };
 #ifdef FFX_PAL
-    r.push_back({T(L"Refresh rate", L"Frequência de atualização"), {}, nullptr, &g_set.hz60});
+    g_set.rate = g_set.fps60 ? 1 : g_set.hz60 ? 2 : 0;
+    r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"50 Hz (original PAL)", L"50 Hz (PAL original)"), T(L"60 FPS (smoother motion)", L"60 FPS (movimento mais fluido)"), T(L"60 Hz (game 20% faster)", L"60 Hz (jogo 20% mais rápido)")},
+                 &g_set.rate, nullptr});   // one choice of three (the user's idea, 25/12): with two switches, 60 Hz was taken for 60 FPS
+    r.back().rate = true;
 #endif
     r.push_back({T(L"Graphics API", L"API gráfica"), {L"Vulkan", L"Direct3D 12"}, &g_set.api, nullptr});
     {   // the graphics card: Auto, then the PC's cards by name
@@ -626,10 +1012,20 @@ static std::vector<Row> all_rows() {
         g_textures_shown = slash == std::wstring::npos ? g_textures : g_textures.substr(slash + 1);
     }
     r.push_back({T(L"Controls", L"Controlos"), {T(L"Keyboard  (edit \u203A)", L"Teclado  (editar \u203A)")}, nullptr, nullptr, true, false, true});
-    r.push_back({T(L"Button icons", L"Ícones dos botões"), {T(L"Auto (the controller's)", L"Auto (os do comando)"), L"PlayStation", L"Xbox"}, &g_set.icons, nullptr});
+    r.push_back({T(L"Button icons", L"Ícones dos botões"), {T(L"Auto (what you play with)", L"Auto (o que estiveres a usar)"), L"PlayStation", L"Xbox", L"Nintendo", T(L"Keyboard", L"Teclado")}, &g_set.icons, nullptr});
+    r.push_back({T(L"Nintendo layout (A confirms)", L"Disposição Nintendo (A confirma)"), {}, nullptr, &g_set.nintendo});
     r.push_back({T(L"HD textures", L"Texturas HD"), {g_textures_shown.c_str()}, nullptr, nullptr, true});
-    r.push_back({T(L"Extract textures (for HD packs)", L"Extrair texturas (para packs HD)"), {}, nullptr, &g_set.dump});
-    r.push_back({T(L"Tip for 60 Hz screens", L"Aviso de ecrã a 60 Hz"), {}, nullptr, &g_set.refresh_note});
+    if (!scenery_not_needed()) {
+        g_scenery_shown = scenery_all_made() ? T(L"All made", L"Todos feitos") : scenery_made().count > 0 ? T(L"Go on\u2026", L"Continuar\u2026") : T(L"Start\u2026", L"Começar\u2026");
+        r.push_back({T(L"All the HD scenery at once", L"Preparar todos os cenários em HD"), {g_scenery_shown.c_str()}, nullptr, nullptr, true});
+        r.back().scenery = true;
+    }
+    if (films_can()) {
+        g_films_shown = films_all_made() ? T(L"All made", L"Todos feitos") : films_made().count > 0 ? T(L"Go on\u2026", L"Continuar\u2026") : T(L"Start\u2026", L"Começar\u2026");
+        r.push_back({T(L"All the HD films at once", L"Preparar todos os filmes em HD"), {g_films_shown.c_str()}, nullptr, nullptr, true});
+        r.back().films = true;
+    }
+    r.push_back({T(L"Skip films", L"Saltar filmes"), {}, nullptr, &g_set.film_skip});
     r.push_back({T(L"Al Bhed subtitles translated", L"Legendas Al Bhed traduzidas"), {}, nullptr, &g_set.albhed_text});
     // Cheats: a list of check boxes (any number on); achievements of a run with a cheat on count as casual
     g_cheats_shown.clear();
@@ -641,17 +1037,40 @@ static std::vector<Row> all_rows() {
     r.push_back(cheats);
     for (Row &w : r)
         if (w.value == &g_preset_shown) w.preset = true;
-    for (Row &w : r) {   // which tab: Game 0, Picture 1 (the rest), Controls 2, Advanced 3
-        if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text) w.tab = 0;
-        else if (w.controls || w.value == &g_set.icons) w.tab = 2;
-        else if (w.folder || w.value == &g_set.api || w.value == &g_set.gpu || w.toggle == &g_set.dump || w.toggle == &g_set.refresh_note) w.tab = 3;
+    if (on_deck())   // what a Deck cannot keep up with is not offered there
+        r.erase(std::remove_if(r.begin(), r.end(), [](const Row &w) { return w.toggle == &g_set.world_hd || w.toggle == &g_set.film_hd; }), r.end());
+    for (Row &w : r) {   // which tab: Game 0, Picture 1 (the rest), Display 2, Controls 3, Advanced 4, HD 5
+        if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.film_skip) w.tab = 0;
+        else if (w.controls || w.value == &g_set.icons || w.toggle == &g_set.nintendo) w.tab = 3;
+        else if (w.value == &g_set.api || w.value == &g_set.gpu) w.tab = 4;
+        else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
+        else if (w.folder || w.scenery || w.films || w.toggle == &g_set.hd || w.toggle == &g_set.world_hd || w.toggle == &g_set.film_hd) w.tab = 5;
         else w.tab = 1;
     }
+    // in the order of what changes the most
+    const auto place = [](const Row &w) {
+        const void *const order[] = {&g_preset_shown, &g_set.res, &g_set.hd, &g_set.world_hd, &g_set.film_hd, nullptr, &g_set.aa, nullptr, &g_set.text, &g_set.detail, &g_set.distant,   // Picture
+                                     &g_set.rate, &g_set.fullscreen, &g_set.shape, &g_set.fps, &g_set.vram};                                                          // Display
+        if (w.scenery) return 2;                                                    // all of it at once, right under HD scenery (the user's request, 25/12)
+        if (w.films) return 4;                                                      // ... and the films right under HD films
+        if (w.tab == 5 && w.folder) return 5;                                       // the HD textures, under what is made here
+        if (w.tab == 1 && !w.value && !w.toggle) return 6;                          // the picture look
+        for (int k = 0; k < static_cast<int>(sizeof order / sizeof *order); ++k)
+            if (order[k] && (order[k] == w.value || order[k] == w.toggle)) return k;
+        return 99;
+    };
+    std::stable_sort(r.begin(), r.end(), [&](const Row &a, const Row &b) { return a.tab != b.tab ? a.tab < b.tab : a.tab == 1 || a.tab == 2 || a.tab == 5 ? place(a) < place(b) : false; });
     return r;
 }
+static std::vector<Row> g_rows;   // while the window is drawn: all of them, made once
+static const std::vector<Row> &drawn_rows() { if (g_rows.empty()) g_rows = all_rows(); return g_rows; }
+struct Drawing {
+    Drawing() { g_rows.clear(), g_drawing = true; }
+    ~Drawing() { g_rows.clear(), g_drawing = false; }
+};
 static std::vector<Row> rows_of(int tab) {
     std::vector<Row> r;
-    for (Row &w : all_rows())
+    for (const Row &w : g_drawing ? drawn_rows() : all_rows())
         if (w.tab == tab) r.push_back(w);
     return r;
 }
@@ -675,8 +1094,10 @@ static bool row_changed(const Row &r) {
     return g_set.look != d.look;   // the Picture look row
 }
 static void reset_row(const Row &r) {
-    if (!row_changed(r)) return;
     const Settings d = default_settings();
+    if (r.toggle == &g_set.hd) g_set.hd_auto = d.hd_auto;
+    if (!row_changed(r)) return;
+    if (r.rate) g_set.fps60 = d.fps60, g_set.hz60 = false;
     const char *base = reinterpret_cast<const char *>(&g_set), *dbase = reinterpret_cast<const char *>(&d);
     if (r.cheats) g_set.cheats = d.cheats;
     else if (r.value) *r.value = *reinterpret_cast<const int *>(dbase + (reinterpret_cast<const char *>(r.value) - base));
@@ -689,9 +1110,9 @@ static int changed_in_tab() {
     return n;
 }
 static size_t most_rows() {
-    size_t n = 0;
-    for (int t = 0; t < kTabCount; ++t) n = std::max(n, rows_of(t).size());
-    return n;
+    size_t n[kTabCount] = {};
+    for (const Row &w : g_drawing ? drawn_rows() : all_rows()) ++n[w.tab];
+    return *std::max_element(n, n + kTabCount);
 }
 // look: shown Sharp, Crisp, Soft; stored 2, 0, 1
 static int look_index() { return g_set.look == 2 ? 0 : g_set.look == 0 ? 1 : 2; }
@@ -709,7 +1130,8 @@ struct GpuProfile {
 };
 static GpuProfile load_profile() {
     GpuProfile p;
-    const std::string t = read_text(saves_dir() + L"\\gpu_profile.txt");
+    static Kept<std::string> kept;
+    const std::string t = kept.get([] { return read_text(saves_dir() + L"\\gpu_profile.txt"); });
     size_t at = 0;
     while (at < t.size()) {
         size_t nl = t.find('\n', at);
@@ -732,6 +1154,16 @@ static GpuProfile load_profile() {
     }
     return p;
 }
+// The profile when it is of the card the game will use; else (the player chose another card since) an empty one: its times and its memory say
+// nothing about this card. Only another card of this PC's list counts as another: a driver may spell the name of the same one differently.
+static GpuProfile card_profile() {
+    GpuProfile p = load_profile();
+    const Card *use = used_card();
+    if (!use || p.card.empty() || squash(to_utf8(use->name)) == squash(to_utf8(p.card))) return p;
+    for (const Card &c : cards())
+        if (squash(to_utf8(c.name)) == squash(to_utf8(p.card))) return GpuProfile{};
+    return p;
+}
 // The highest resolution whose heavy moments (p95) stay under 85% of a picture's time, from the one played the longest: the chip's time
 // goes with the pixels and a little more (1x to 2x was 4.3 to 5.4 times on a Radeon inside a Ryzen, 20/12: the power 2.2)
 static int advised_scale(const GpuProfile &p, int &from, double &from_ms) {
@@ -750,33 +1182,45 @@ static int advised_scale(const GpuProfile &p, int &from, double &from_ms) {
 static int recommended_scale_index() {
     int from = 0;
     double ms = 0;
-    const int best = advised_scale(load_profile(), from, ms);
-    return best ? best - 1 : screen_scale();
+    const int best = advised_scale(card_profile(), from, ms);
+    return best ? best - 1 : auto_scale();
 }
-// The graphics card the game will use (the one with the most video memory, as wgpu's high performance choice): its name and memory in MB.
-// A card inside the processor counts the memory it shares too. Read once, with dxgi.dll loaded only here.
+// 60 FPS draws every picture of the game (25 a second) and one more for every refresh: 85 a second, in 85% of the time at most. 0: not even 1x
+static double heavy_ms(int scale) {   // (what a heavy picture takes at that resolution on this card; 0: not measured)
+    int from = 0;
+    double ms = 0;
+    advised_scale(card_profile(), from, ms);
+    return from ? ms * std::pow(static_cast<double>(scale) / from, 2.2) : 0;
+}
+static int best_60() {
+    if (heavy_ms(1) <= 0) return processor_graphics() ? 1 : 4;   // (never played here: what a card inside the processor may do)
+    int best = 0;
+    for (int s = 1; s <= 4; ++s) if (heavy_ms(s) * 85 <= 850) best = s;
+    return best;
+}
+// The graphics card the game will use (used_card): its name and memory in MB (integrated graphics count the memory they share too).
 static void card_info(std::wstring &name, long long &mb) {
-    const std::vector<Card> &list = cards();
-    if (g_set.gpu > 0 && g_set.gpu <= static_cast<int>(list.size())) {   // the card chosen in the Graphics card row
-        name = list[g_set.gpu - 1].name;
-        mb = list[g_set.gpu - 1].mb;
-        return;
-    }
-    name.clear();
-    mb = -1;
-    for (const Card &c : list)
-        if (c.mb > mb) mb = c.mb, name = c.name;
+    const Card *c = used_card();
+    name = c ? c->name : std::wstring();
+    mb = c ? c->mb : -1;
 }
-// The video memory the game takes by resolution (game + shared, MB): measured on an RTX 4090, 20/12, two saves (1x 0.37-0.40 GB,
-// 2x and 3x 0.67-0.69, 4x 0.87-0.89). Most of it does not grow with the resolution; an HD texture pack adds about its size.
-static const long long kVramEstimate[5] = {0, 420, 700, 720, 920};
+// The video memory the game takes, in MB, by resolution and by what is on: measured on an RTX 4090, 25/12 (game + shared; three rooms, a battle and a film in one run per option).
+// The box adds up what is on, so it says it before the first play and changes with each option (the user's request, 25/12)
+static const long long kVramGame[5] = {0, 410, 700, 680, 1050};      // everything off
+static const long long kVramScenery[5] = {0, 0, 270, 800, 1500};   // HD scenery (a card with 8 GB or more keeps a whole room ahead)
+static const long long kVramSceneryLess[5] = {0, 0, 270, 430, 1050};   // the same on a smaller card
+static const long long kVramSceneryChip[5] = {0, 0, 150, 400, 400};   // and on integrated graphics (the processor makes them)
+static const long long kVramWorld[5] = {0, 0, 1050, 1790, 1750};     // HD 3D world, with the scenery it brings along
+static const long long kVramFilm[5] = {0, 540, 540, 880, 950};      // HD films alone
+static const long long kVramFilmMore[5] = {0, 540, 600, 300, 300};  // with HD scenery on: part of what makes them is there already (with the HD 3D world, all of it)
+static const long long kVram60[5] = {0, 250, 50, 270, 650};        // 60 FPS
+static const long long kVramPack[5] = {0, 850, 850, 1090, 1100};      // an HD texture pack (at most: it fills up while playing)
 // ---- the sidebar (2026-12-20, after VODKA's launcher): the video memory of the choices, and what the setting in focus does and costs
 struct SideInfo {
     std::wstring title, text;                                   // the setting in focus, and what it does
     std::vector<std::pair<std::wstring, std::wstring>> facts;   // "Graphics card: A lot", "Video memory: ~0.7 GB at 3x"
     std::wstring advice;                                        // the resolution for this card (the Picture tab)
     long long vram_need = 0, vram_total = -1;                   // the VRAM box: the choices, and the card
-    bool vram_measured = false;
     int vram_scale = 1;
 };
 static SideInfo g_side;
@@ -788,6 +1232,7 @@ static std::wstring gb(long long mb) {   // "0.7 GB" ("0,7 GB" in Portuguese)
     return t;
 }
 static std::wstring short_card(std::wstring card) {   // the model is enough: "GTX 1660 SUPER"
+    if (deck_name(card)) return L"Steam Deck";
     for (const wchar_t *maker : {L"NVIDIA GeForce ", L"NVIDIA ", L"AMD ", L"Intel(R) "})
         if (card.rfind(maker, 0) == 0 && card.size() > std::wcslen(maker) + 2) return card.substr(std::wcslen(maker));
     return card;
@@ -800,37 +1245,75 @@ static const wchar_t *cost_word(int level) {
     default: return T(L"A lot", L"Muito");
     }
 }
+// What each choice asks of the graphics card, in the words above: 0 nothing, 1 little, 2 some, 3 a lot (about twice the work, or more). `choice` is its number in the list; a switch: what it asks
+// when it is on. Shown as three small bars beside the option and beside each choice of its list, so the whole page tells what is heavy (the user's request, 25/12)
+static int weight_of(const Row &r, int choice) {
+    if (r.value == &g_set.res) return choice == 0 ? auto_scale() : choice - 1;   // 1x nothing, 2x little, 3x some, 4x a lot
+    if (r.preset) return choice >= 0 && choice < kPresetCustom ? kPresets[choice].scale : scale_index();
+    if (r.rate) return choice == 1 ? 3 : choice == 2 ? 1 : 0;   // (60 FPS: 1.6 to 2.5 times the work, measured; 60 Hz: 30 pictures a second and not 25)
+    if (r.value == &g_set.aa || r.value == &g_set.distant) return choice > 0 ? 1 : 0;
+    if (r.folder) return choice == 1 ? 0 : 1;   // (its list: choose a folder, off)
+    if (r.toggle == &g_set.film_hd) return films_all_made() ? 1 : 3;   // (while a film plays; made beforehand they only have to be shown)
+    if (r.toggle == &g_set.world_hd) return 2;  // (while a room opens)
+    if (r.toggle == &g_set.hd || r.toggle == &g_set.detail) return 1;
+    return 0;
+}
+static bool has_weight(const Row &r) { return r.toggle ? weight_of(r, 1) > 0 : r.value == &g_set.res || r.preset || r.rate || r.value == &g_set.aa || r.value == &g_set.distant || (r.folder && !r.iso && !r.button()); }
 static void info_for(const Row *r) {
     g_side = SideInfo{};
-    const GpuProfile p = load_profile();
+    const GpuProfile p = card_profile();
     const int sc = kScales[scale_index()];
     std::wstring dx_name;
     long long dx_total = -1;
     card_info(dx_name, dx_total);
     g_side.vram_scale = sc;
-    g_side.vram_measured = p.scale[sc].vram > 0;
-    g_side.vram_need = g_side.vram_measured ? p.scale[sc].vram : kVramEstimate[sc];
-    g_side.vram_total = p.card_mb > 0 ? p.card_mb : dx_total;
+    const bool chip = processor_graphics();
+    g_side.vram_total = p.card_mb > 0 && !(chip && p.card_mb <= 1024 && dx_total > p.card_mb) ? p.card_mb : dx_total;   // (a Steam Deck's own 1 GB is not all it can use)
+    const long long vscenery = chip ? kVramSceneryChip[sc] : fast_card() ? kVramScenery[sc] : kVramSceneryLess[sc];
+    // (an HD pack's pictures and the ones made here share one space: with a pack, the others add little more than the network that makes them)
+    const auto memory = [&](bool hd, bool world, bool film, bool f60) -> long long {
+        const bool made = hd || world;
+        return kVramGame[sc] + (!g_textures.empty() ? kVramPack[sc] + (made && sc >= 2 && !chip ? 300 : 0) : world ? std::max(vscenery, kVramWorld[sc]) : hd ? vscenery : 0) + (f60 ? kVram60[sc] : 0) +
+               (film ? films_all_made() ? 100 : (made && !chip ? (world ? 50 : kVramFilmMore[sc]) : kVramFilm[sc]) : 0);
+    };
+    g_side.vram_need = memory(g_set.hd, g_set.world_hd, g_set.film_hd, g_set.fps60);
     if (r) {
         g_side.title = r->label;
-        const wchar_t *gpu = T(L"Graphics card", L"Placa gráfica"), *mem = T(L"Video memory", L"Memória de vídeo"), *cpu = T(L"Processor", L"Processador");
+        const wchar_t *gpu = T(L"Effort", L"Esforço"), *mem = L"VRAM", *cpu = T(L"Processor", L"Processador");
         auto fact = [](const wchar_t *k, const std::wstring &v) { g_side.facts.push_back({k, v}); };
         auto say = [](const wchar_t *en, const wchar_t *pt) { g_side.text = T(en, pt); };
+        // what an option adds to the VRAM box: the box with it on, less the box with it off
+        auto adds = [&](long long on, long long off) {
+            if (on - off >= 100) fact(mem, L"+" + gb(on - off));
+            else fact(mem, L"+0 GB");
+        };
         if (r->preset) {
-            say(L"Sets the resolution, anti-aliasing, look and text at once. Changing one of them by hand shows Custom.",
-                L"Muda de uma vez a resolução, o anti-aliasing, o estilo e o texto. Mudar uma delas à mão mostra Personalizado.");
-            fact(T(L"Light", L"Leve"), T(L"2x · FXAA · sharp text", L"2x · FXAA · texto nítido"));
-            fact(T(L"Balanced", L"Equilibrado"), L"3x · SMAA");
-            fact(T(L"Quality", L"Qualidade"), L"4x · SMAA");
+            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom.", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado.");
+            else say(L"Sets resolution, anti-aliasing, text, HD options and 60 FPS at once. The first one is picked for your screen and graphics card. Changing one by hand shows Custom.",
+                L"Muda de uma vez resolução, anti-aliasing, texto, opções HD e 60 FPS. A primeira é escolhida para o teu ecrã e a tua placa. Mudar uma à mão mostra Personalizado.");
+            fact(T(L"Light", L"Leve"), T(L"2x · no HD", L"2x · sem HD"));
+            fact(T(L"Balanced", L"Equilibrado"), T(L"3x · HD scenery", L"3x · cenários em HD"));
+            fact(T(L"Quality", L"Qualidade"), T(L"4x · all HD · 60 FPS", L"4x · tudo HD · 60 FPS"));
+            fact(L"Steam Deck", T(L"2x · HD scenery", L"2x · cenários em HD"));
         } else if (r->iso) {
             say(L"The game's disc: the image in games\\ffx, or one you choose anywhere. Any of the five European discs works (PAL, SCES-50490 to SCES-50494: English, French, German, Italian or Spanish).",
                 L"O disco do jogo: a imagem em games\\ffx, ou uma que escolhas noutro sítio. Funciona qualquer um dos cinco discos europeus (PAL, SCES-50490 a SCES-50494: inglês, francês, alemão, italiano ou espanhol).");
         } else if (r->cheats) {
-            say(L"Double AP, AP for the whole party, double gil and all the Al Bhed Primers. With any of them on, the achievements count as casual.",
-                L"AP a dobrar, AP para toda a equipa, gil a dobrar e todos os Al Bhed Primers. Com algum ligado, as conquistas contam como casuais.");
+            say(L"Double AP, AP for the whole party and double gil. With any of them on, the achievements count as casual.",
+                L"AP a dobrar, AP para toda a equipa e gil a dobrar. Com algum ligado, as conquistas contam como casuais.");
         } else if (r->controls) {
             say(L"The keyboard keys for each button of the controller. A controller works as it is.",
                 L"As teclas do teclado para cada botão do comando. Um comando funciona tal como está.");
+        } else if (r->scenery) {
+            say(L"Reads every painted background of the game from your disc and makes them all sharper now, so none has to be made while you play. A fast graphics card does not need this: it makes them as each room appears. With HD scenery on, at 2x or more.",
+                L"Lê do teu disco todos os fundos pintados do jogo e faz já as versões mais nítidas, para nenhuma ter de ser feita enquanto jogas. Uma placa gráfica rápida não precisa disto: faz os cenários no momento em que cada sala aparece. Com os Cenários em HD ligados, a partir de 2x.");
+            fact(T(L"Disk space", L"Espaço em disco"), scenery_kind() == 2 ? L"~0.5 GB" : L"~2 GB");
+            if (scenery_made().count) fact(T(L"Made so far", L"Já feitos"), std::to_wstring(scenery_made().count) + L" (" + gb(static_cast<long long>(scenery_made().mb)) + L")");
+        } else if (r->films) {
+            say(L"Reads every film of the game from your disc, cleans each picture and makes it four times as large, and keeps them on this PC. Then they play in HD from their first picture, at any resolution, and the graphics card has almost nothing to do. For any dedicated graphics card.",
+                L"L\u00ea do teu disco todos os filmes do jogo, limpa e aumenta quatro vezes cada imagem, e guarda-os neste PC. Depois passam em HD desde a primeira imagem, em qualquer resolu\u00e7\u00e3o, e a placa gr\u00e1fica quase n\u00e3o tem trabalho. Para qualquer placa gr\u00e1fica dedicada.");
+            fact(T(L"Disk space", L"Espaço em disco"), L"~7 GB");
+            if (films_made().count) fact(T(L"Made so far", L"Já feitos"), gb(static_cast<long long>(films_made().mb)));
         } else if (r->folder) {
             say(L"A folder with an HD texture pack (the one with textures_index.tsv): the game's textures are replaced by sharper ones.",
                 L"Uma pasta com um pack de texturas HD (a que tem o textures_index.tsv): as texturas do jogo são trocadas por outras mais nítidas.");
@@ -839,10 +1322,10 @@ static void info_for(const Row *r) {
         } else if (r->value == &g_set.volume) {
             say(L"The game's sound, from 0 to 100%.", L"O som do jogo, de 0 a 100%.");
         } else if (r->value == &g_set.res) {
-            say(L"How many times the PS2's resolution the game is drawn at. Each step up asks 2 to 4 times more of the graphics card. Auto: by the screen, and a step lower by itself if the card does not keep up.",
-                L"Quantas vezes a resolução da PS2 o jogo desenha. Cada passo acima pede 2 a 4 vezes mais à placa gráfica. Auto: pelo ecrã, e um passo abaixo sozinha se a placa não acompanhar.");
-            fact(gpu, cost_word(3));
-            fact(mem, L"~" + gb(g_side.vram_need) + T(L" at ", L" a ") + std::to_wstring(sc) + L"x");
+            say(L"How many times the PS2's resolution. Each step up asks 2 to 4 times more of the card. Auto: by the screen and the card, and a step lower if it does not keep up.",
+                L"Quantas vezes a resolução da PS2. Cada passo acima pede 2 a 4 vezes mais à placa. Auto: pelo ecrã e pela placa, e um passo abaixo se ela não acompanhar.");
+            fact(gpu, cost_word(weight_of(*r, g_set.res)));
+            fact(mem, L"~" + gb(kVramGame[sc]) + T(L" at ", L" a ") + std::to_wstring(sc) + L"x");
         } else if (r->value == &g_set.aa) {
             say(L"Smooths the jagged stairs along the edges. SMAA is the cleanest, FXAA a little lighter; the temporal ones also smooth motion but soften the picture.",
                 L"Alisa os degraus ao longo dos contornos. O SMAA é o mais limpo e o FXAA um pouco mais leve; os temporais alisam também o movimento, mas desfocam a imagem.");
@@ -863,12 +1346,30 @@ static void info_for(const Row *r) {
             say(L"Which graphics card draws the game. Auto takes the fastest one (on a laptop, the dedicated card). Choose one by hand only if the game went to the wrong card.",
                 L"Que placa gráfica desenha o jogo. Automática usa a mais rápida (num portátil, a dedicada). Escolhe uma à mão só se o jogo foi para a placa errada.");
         } else if (r->value == &g_set.icons) {
-            say(L"The button pictures in the game's prompts. Auto follows the controller you plug in.",
-                L"Os desenhos dos botões nas indicações do jogo. Auto segue o comando que ligares.");
+            say(L"The button pictures in the game's prompts. Auto follows what you are using: the controller's buttons, or your own keys on the keyboard. With an HD option on, the PlayStation ones are drawn in HD too.",
+                L"Os desenhos dos bot\u00f5es nas indica\u00e7\u00f5es do jogo. Auto segue o que estiveres a usar: os bot\u00f5es do comando, ou as tuas teclas no teclado. Com uma op\u00e7\u00e3o HD ligada, os da PlayStation tamb\u00e9m ficam em HD.");
+        } else if (r->toggle == &g_set.nintendo) {
+            say(L"With a Nintendo controller: on, A (at the right) confirms, B cancels and X opens the menu, as in the game's Switch version. Off, the button at the bottom confirms, as on a PlayStation controller.",
+                L"Com um comando Nintendo: ligada, o A (à direita) confirma, o B cancela e o X abre o menu, como na versão Switch do jogo. Desligada, confirma o botão de baixo, como num comando PlayStation.");
         } else if (r->toggle == &g_set.fullscreen) {
             say(L"The game fills the screen; off, it opens in a window. F11 switches while you play.",
                 L"O jogo ocupa o ecrã inteiro; desligado, abre numa janela. F11 muda durante o jogo.");
             fact(gpu, cost_word(0));
+        } else if (r->toggle == &g_set.hd) {
+            say(L"The painted backgrounds and crowds made sharper on this PC, from your own game, and the game's letters, numbers and subtitles drawn again. A fast graphics card makes them as the room appears; on others each one is made the first time you see it (a few seconds) and kept. From 2x up; where an HD texture pack has a picture, the pack's is used.",
+                L"Os fundos pintados e o público mais nítidos, feitos neste PC a partir do teu jogo, e as letras, os números e as legendas do jogo desenhados de novo. Uma placa gráfica rápida faz os cenários no momento em que a sala aparece; nas outras, cada um é feito na primeira vez que o vês (uns segundos) e fica guardado. A partir de 2x; onde um pack HD tem imagem, fica a do pack.");
+            fact(gpu, T(L"Little, as rooms open", L"Pouco, ao abrir salas"));
+            if (sc >= 2) adds(memory(true, g_set.world_hd, g_set.film_hd, g_set.fps60), memory(false, g_set.world_hd, g_set.film_hd, g_set.fps60));
+        } else if (r->toggle == &g_set.world_hd) {
+            say(L"The textures of the 3D world (characters, floors, walls, objects) and of the menus (faces, windows, icons) made sharper on this PC while you play, from your own game. Only with a fast dedicated graphics card; when a room opens, the dark screen can last up to 0.8 s longer. From 2x up; where an HD texture pack has a picture, the pack's is used.",
+                L"As texturas do mundo 3D (personagens, chão, paredes, objetos) e dos menus (caras, janelas, ícones) mais nítidas, feitas neste PC enquanto jogas, a partir do teu jogo. Só com uma placa gráfica dedicada rápida; ao abrir uma sala, o ecrã escuro pode durar até 0,8 s a mais. A partir de 2x; onde um pack HD tem imagem, fica a do pack.");
+            fact(gpu, T(L"Some, as rooms open", L"Algum, ao abrir salas"));
+            if (sc >= 2) adds(memory(true, true, g_set.film_hd, g_set.fps60), memory(g_set.hd, false, g_set.film_hd, g_set.fps60));
+        } else if (r->toggle == &g_set.film_hd) {
+            say(L"The films on the disc are small (640 x 416), with compression noise and stripes where something moves. With this on, the graphics card cleans each picture and makes it larger while the film plays: four times on a very fast card (RTX 4090), twice on other dedicated ones. Made beforehand (All the HD films at once), four times on any of them. On integrated graphics they stay as they are.",
+                L"Os filmes do disco s\u00e3o pequenos (640 x 416), com ru\u00eddo da compress\u00e3o e riscas onde algo se mexe. Com isto ligado, a placa gr\u00e1fica limpa e aumenta cada imagem enquanto o filme passa: quatro vezes numa muito r\u00e1pida (RTX 4090), duas noutras dedicadas. Feitos de uma vez (Preparar todos os filmes em HD), quatro em qualquer uma delas. Numa gr\u00e1fica integrada ficam como est\u00e3o.");
+            fact(gpu, films_all_made() ? cost_word(1) : T(L"A lot, only in films", L"Muito, só nos filmes"));
+            adds(memory(g_set.hd, g_set.world_hd, true, g_set.fps60), memory(g_set.hd, g_set.world_hd, false, g_set.fps60));
         } else if (r->toggle == &g_set.detail) {
             say(L"The last step brings out the detail inside the textures (walls, clothes, the ground), without halos around the edges.",
                 L"O último passo realça o detalhe dentro das texturas (paredes, roupa, o chão), sem halos à volta dos contornos.");
@@ -876,7 +1377,7 @@ static void info_for(const Row *r) {
         } else if (r->value == &g_set.distant) {
             say(L"Smooth: a texture seen small, like a floor running into the distance, is read at four places and averaged, so its pattern does not shimmer. Normal reads it once, like the console.",
                 L"Suaves: uma textura vista pequena, como um chão que se perde ao longe, é lida em quatro sítios e a média tira-lhe o tremido. Normais: lida uma vez, como na consola.");
-            fact(gpu, T(L"+20% (smooth)", L"+20% (suaves)"));
+            fact(gpu, cost_word(g_set.distant ? 1 : 0));
         } else if (r->toggle == &g_set.fps) {
             say(L"A box in the corner with the pictures a second and the time of each one.",
                 L"Uma caixa no canto com as imagens por segundo e o tempo de cada uma.");
@@ -886,19 +1387,19 @@ static void info_for(const Row *r) {
                 L"Uma linha no canto com a memória de vídeo em uso: a do jogo e a da placa gráfica. Por baixo da caixa dos FPS quando esta está ligada.");
             fact(gpu, cost_word(0));
 #ifdef FFX_PAL
-        } else if (r->toggle == &g_set.hz60) {
-            say(L"50 Hz is the PAL game's own speed. 60 Hz runs it 20% faster, like the American version, and moves more smoothly on a 60 Hz screen.",
-                L"50 Hz é a velocidade original do jogo PAL. 60 Hz corre 20% mais depressa, como a versão americana, e o movimento fica mais suave num ecrã de 60 Hz.");
-            fact(gpu, L"+20%");
-            fact(cpu, L"+20%");
+        } else if (r->rate) {
+            say(L"50 Hz: the original.\n\n60 FPS: new pictures between the game's.\n+ Smoother motion\n+ Same speed, sound and dialogues\n\u2212 About 2x the work for the graphics card\n\u2212 Almost complete: small glitches may still appear\n\n60 Hz: the whole game 20% faster, like the American version.\n+ Even motion on a 60 Hz screen\n+ Light on the graphics card\n\u2212 Dialogues can get out of sync",   // what is good and bad about each (the user's request, 25/12)
+                L"50 Hz: o original.\n\n60 FPS: imagens novas entre as do jogo.\n+ Movimento mais fluido\n+ Mesma velocidade, som e diálogos\n\u2212 Cerca do dobro do trabalho para a placa\n\u2212 Quase completo: ainda podem aparecer pequenas falhas\n\n60 Hz: o jogo inteiro 20% mais rápido, como a versão americana.\n+ Movimento certo num ecrã de 60 Hz\n+ Leve para a placa gráfica\n\u2212 Os diálogos podem ficar dessincronizados");
+            fact(gpu, cost_word(weight_of(*r, g_set.rate)));   // (60 Hz: 30 pictures a second and not 25; "+20%" read as a fifth of the card, the user, 25/12)
+            fact(cpu, cost_word(g_set.rate == 1 ? 2 : g_set.rate == 2 ? 1 : 0));
+            if (g_set.rate == 1 && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
 #endif
+        } else if (r->toggle == &g_set.film_skip) {
+            say(L"While a film plays, press Triangle (Y, or its key) twice to skip it. Nothing shows on the film until the first press. Off: films always play to the end. Tutorials can be skipped either way.",
+                L"Enquanto um filme corre, carrega duas vezes no Triângulo (Y, ou a tecla dele) para o saltar. Nada aparece no filme até à primeira vez. Desligado: os filmes passam sempre até ao fim. Os tutoriais podem ser saltados à mesma.");
         } else if (r->toggle == &g_set.albhed_text) {
             say(L"The Al Bhed lines are shown translated, in pink, as if you had all 26 Primers. Your save keeps only the ones you found.",
                 L"As falas em Al Bhed aparecem traduzidas, a cor-de-rosa, como se tivesses os 26 Primers. O teu save guarda só os que encontraste.");
-        } else if (r->toggle == &g_set.dump) {
-            say(L"Saves the game's textures as you play into games\\ffx\\textures_dump, to make an HD pack from. The game runs a little slower.",
-                L"Guarda as texturas do jogo enquanto jogas em games\\ffx\\textures_dump, para fazer um pack HD. O jogo fica um pouco mais lento.");
-            fact(cpu, cost_word(1));
         } else if (r->toggle == &g_set.refresh_note) {
             say(L"At the start, a tip when the screen is at 60 Hz and the game at 50 Hz (one picture in five shows twice).",
                 L"No arranque, um aviso quando o ecrã está a 60 Hz e o jogo a 50 Hz (uma imagem em cada cinco aparece duas vezes).");
@@ -916,8 +1417,8 @@ static void info_for(const Row *r) {
     const int chosen = kScales[scale_index()];
     const std::wstring card = short_card(!p.card.empty() ? p.card : !dx_name.empty() ? dx_name : std::wstring(T(L"graphics card", L"placa gráfica")));
     if (!best) {
-        std::swprintf(b, 320, T(L"Recommended for your screen: %dx. After a while of play, this says what your %ls keeps up with.",
-                                L"Recomendado para o teu ecrã: %dx. Depois de jogares um pouco, aqui aparece o que a tua %ls aguenta."), kScales[screen_scale()], card.c_str());
+        std::swprintf(b, 320, T(L"Recommended for this PC: %dx. After a while of play, this says what your %ls keeps up with.",
+                                L"Recomendado para este PC: %dx. Depois de jogares um pouco, aqui aparece o que a tua %ls aguenta."), kScales[auto_scale()], card.c_str());
     } else if (chosen <= best) {
         std::swprintf(b, 320, T(L"%dx fits your %ls (at %dx: %.0f ms a picture in the heavy scenes).",
                                 L"%dx serve a tua %ls (a %dx: %.0f ms por imagem nas cenas pesadas)."), chosen, card.c_str(), from, from_ms);
@@ -932,14 +1433,41 @@ static void info_for(const Row *r) {
 static const int kW = 1060;     // the settings (left) and the sidebar (right; 780 until 20/12)
 static const int kSideW = 300;
 static const int kTabsH = 48;   // the tab bar above the settings
-static const int kRowH = 37;   // a settings row (44 until the Preset row, 20/12; 40 until Show VRAM, 21/12: the Picture tab has 12 rows and the window stays ~722 high)
-static int window_height() { return 106 + kTabsH + static_cast<int>(most_rows()) * kRowH + 16 + 112; }
+static const int kBodyH = 408;   // the settings of a tab, and the box beside them: the window keeps its height whatever a tab holds
+static const wchar_t *preset_label(int p) {
+    return p == 0 ? T(L"Light (2x)", L"Leve (2x)") : p == 1 ? T(L"Balanced (3x)", L"Equilibrado (3x)") : p == 2 ? T(L"Quality (4x)", L"Qualidade (4x)") : L"Steam Deck";
+}
+static int row_height() { return std::min(44, kBodyH / std::max(1, static_cast<int>(most_rows()))); }
+static int window_height() { return 106 + kTabsH + kBodyH + 16 + 112; }
 static float g_scale = 1.0f;
 static int S(float v) { return static_cast<int>(v * g_scale + 0.5f); }
 
 // hit areas, in client pixels: rows (arrows and the row), buttons
 struct Hit { RECT r; int id; };   // id: 100+row*4 (+2 the row), 900 play, 901 compile, 902 defaults, 903 cancel, 1999 outside an open list, 2000+ its choices
 static std::vector<Hit> g_hits;
+
+// ---- drawing only what changed (the user's report, 26/12: a little slow under the mouse). Going from one row to the next drew the whole window again, its background and all: 13 to 18 ms on a fast PC, a
+// refresh of its screen or more. Now the window is kept in a picture of its own, the background in another, and the mouse has only the two rows and the box beside them drawn again.
+struct Layer {   // a picture as large as the window
+    HDC dc = nullptr;
+    HBITMAP bmp = nullptr;
+    HGDIOBJ old = nullptr;
+    int w = 0, h = 0;
+    bool fit(HDC like, int W, int H) {   // true: a new one, with nothing in it yet
+        if (dc && w == W && h == H) return false;
+        if (dc) SelectObject(dc, old), DeleteObject(bmp), DeleteDC(dc);
+        dc = CreateCompatibleDC(like), bmp = CreateCompatibleBitmap(like, W, H), old = SelectObject(dc, bmp), w = W, h = H;
+        return true;
+    }
+};
+static Layer g_back, g_sky;
+static std::vector<RECT> g_parts;   // the parts being drawn again; empty: all of the window
+static RECT g_box{};                // the box beside the settings (what the one under the mouse does, and its comparison)
+static bool skip(float x, float y, float w, float h, float more = 2) {   // nothing of it is in those parts
+    for (const RECT &r : g_parts)
+        if (x - more < static_cast<float>(r.right) && x + w + more > static_cast<float>(r.left) && y - more < static_cast<float>(r.bottom) && y + h + more > static_cast<float>(r.top)) return false;
+    return !g_parts.empty();
+}
 
 static gp::Color rgba(int r, int g, int b, int a = 255) { return gp::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b)); }
 static void round_rect(gp::GraphicsPath &p, float x, float y, float w, float h, float r) {
@@ -950,21 +1478,32 @@ static void round_rect(gp::GraphicsPath &p, float x, float y, float w, float h, 
     p.CloseFigure();
 }
 static void fill_round(gp::Graphics &g, float x, float y, float w, float h, float r, const gp::Color &c) {
+    if (skip(x, y, w, h)) return;
     gp::GraphicsPath p;
     round_rect(p, x, y, w, h, r);
     gp::SolidBrush b(c);
     g.FillPath(&b, &p);
 }
 static void line_round(gp::Graphics &g, float x, float y, float w, float h, float r, const gp::Color &c, float width = 1.0f) {
+    if (skip(x, y, w, h, 2 + width)) return;
     gp::GraphicsPath p;
     round_rect(p, x, y, w, h, r);
     gp::Pen pen(c, width);
     g.DrawPath(&pen, &p);
 }
+static const gp::Font &font_of(const wchar_t *family, float size, int style) {   // (a dozen or two; made once, looked up by name each time before)
+    struct Kept { std::wstring family; float size; int style; const gp::Font *font; };
+    static std::vector<Kept> kept;
+    for (const Kept &k : kept)
+        if (k.size == size && k.style == style && k.family == family) return *k.font;
+    const gp::FontFamily ff(family);
+    kept.push_back({family, size, style, new gp::Font(&ff, size, style, gp::UnitPixel)});
+    return *kept.back().font;
+}
 static void text(gp::Graphics &g, const wchar_t *s, float x, float y, float w, float h, float size, const gp::Color &c, int style = gp::FontStyleRegular,
                  gp::StringAlignment align = gp::StringAlignmentNear, const wchar_t *family = L"Segoe UI") {
-    gp::FontFamily ff(family);
-    gp::Font font(&ff, size, style, gp::UnitPixel);
+    if (skip(x, y, w, h, size)) return;
+    const gp::Font &font = font_of(family, size, style);
     gp::SolidBrush b(c);
     gp::StringFormat fmt;
     fmt.SetAlignment(align);
@@ -975,14 +1514,13 @@ static void text(gp::Graphics &g, const wchar_t *s, float x, float y, float w, f
 }
 // text over several lines in a column w wide: returns the height it took
 static float wrap_text(gp::Graphics &g, const wchar_t *s, float x, float y, float w, float size, const gp::Color &c, int style = gp::FontStyleRegular) {
-    gp::FontFamily ff(L"Segoe UI");
-    gp::Font font(&ff, size, style, gp::UnitPixel);
+    const gp::Font &font = font_of(L"Segoe UI", size, style);
     gp::SolidBrush b(c);
     gp::StringFormat fmt;
     fmt.SetTrimming(gp::StringTrimmingWord);
     gp::RectF out;
     g.MeasureString(s, -1, &font, gp::RectF(0, 0, w, 10000.0f), &fmt, &out);
-    g.DrawString(s, -1, &font, gp::RectF(x, y, w, out.Height + 1), &fmt, &b);
+    if (!skip(x, y, w, out.Height + 1, size)) g.DrawString(s, -1, &font, gp::RectF(x, y, w, out.Height + 1), &fmt, &b);
     return out.Height;
 }
 
@@ -1031,9 +1569,11 @@ static void flag_stripes(gp::Graphics &g, float x, float y, float w, float h, bo
     }
 }
 static void draw_flag(gp::Graphics &g, int lang, float x, float y, float w, float h, bool chosen, bool hover) {
+    if (skip(x, y, w, h, 5)) return;
     gp::GraphicsPath clip;
     round_rect(clip, x, y, w, h, h * 0.18f);
-    g.SetClip(&clip);
+    const gp::GraphicsState was = g.Save();   // (inside the parts being drawn)
+    g.SetClip(&clip, gp::CombineModeIntersect);
     if (lang == 1) flag_pt(g, x, y, w, h);
     else if (lang == 2) flag_stripes(g, x, y, w, h, true, rgba(0, 85, 164), rgba(255, 255, 255), rgba(239, 65, 53));
     else if (lang == 3) flag_stripes(g, x, y, w, h, false, rgba(170, 21, 27), rgba(241, 191, 0), rgba(170, 21, 27), 0.25f, 0.5f);
@@ -1044,16 +1584,27 @@ static void draw_flag(gp::Graphics &g, int lang, float x, float y, float w, floa
         gp::SolidBrush dim(rgba(6, 8, 13, hover ? 70 : 150));
         g.FillRectangle(&dim, x, y, w, h);
     }
-    g.ResetClip();
+    g.Restore(was);
     line_round(g, x - 1.5f, y - 1.5f, w + 3, h + 3, h * 0.22f, chosen ? kAccent : rgba(255, 255, 255, hover ? 90 : 40), chosen ? 1.6f : 1.0f);
 }
 
 // The four face buttons of a layout, small and round, ending at `right` (as the quick menu draws them): PlayStation's green triangle, red
-// circle, blue cross and pink square; Xbox's Y, B, A and X in their colours. For the "Button icons" row and its list.
-static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, bool xbox) {
+// circle, blue cross and pink square; Xbox's Y, B, A and X in their colours; Nintendo's X, A, B and Y in white. For the "Button icons" row and its
+// list. layout: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard (a small one).
+static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, int layout) {
+    if (skip(right - 5 * d, cy - d, 5 * d, 2 * d)) return;
+    if (layout == 3) {
+        const float w = d * 2.0f, h = d * 1.1f, x = right - w, y = cy - h / 2, k = w / 12.5f;
+        fill_round(g, x, y, w, h, d * 0.18f, rgba(24, 26, 31));
+        line_round(g, x, y, w, h, d * 0.18f, rgba(150, 156, 168));
+        gp::SolidBrush key(rgba(236, 238, 242));
+        for (int r = 0; r < 2; ++r) for (int c = 0; c < 6; ++c) g.FillRectangle(&key, x + k * (1.05f + static_cast<float>(c) * 1.82f), y + h * (0.2f + 0.24f * static_cast<float>(r)), k * 1.2f, h * 0.14f);
+        g.FillRectangle(&key, x + k * 3.2f, y + h * 0.68f, k * 6.2f, h * 0.14f);
+        return;
+    }
     static const gp::Color kPs[4] = {rgba(64, 226, 160), rgba(255, 102, 102), rgba(124, 178, 232), rgba(255, 105, 248)};
     static const gp::Color kXb[4] = {rgba(242, 194, 27), rgba(225, 55, 47), rgba(96, 190, 43), rgba(47, 127, 214)};
-    static const wchar_t *const kLetters[4] = {L"Y", L"B", L"A", L"X"};
+    static const wchar_t *const kLetters[2][4] = {{L"Y", L"B", L"A", L"X"}, {L"X", L"A", L"B", L"Y"}};
     const float gap = d * 0.25f;
     float x = right - 4 * d - 3 * gap;
     gp::SolidBrush body(rgba(24, 26, 31));
@@ -1062,8 +1613,8 @@ static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, bool xbo
         g.FillEllipse(&body, x, cy - d / 2, d, d);
         g.DrawEllipse(&rim, x, cy - d / 2, d, d);
         const float cx = x + d / 2, s = d * 0.27f;
-        if (xbox) {
-            text(g, kLetters[k], x, cy - d / 2, d, d, d * 0.62f, kXb[k], gp::FontStyleBold, gp::StringAlignmentCenter);
+        if (layout) {
+            text(g, kLetters[layout - 1][k], x, cy - d / 2, d, d, d * 0.62f, layout == 2 ? rgba(236, 238, 242) : kXb[k], gp::FontStyleBold, gp::StringAlignmentCenter);
             continue;
         }
         gp::Pen pen(kPs[k], d * 0.13f);
@@ -1309,7 +1860,7 @@ static void paint_controls(gp::Graphics &g, float px, float py, float pw, float 
 // step through them. The disc image and HD texture rows list what can be done (choose a file or folder, go back to none).
 static int g_open = -1;   // the row whose list is open
 static int g_pick = 0;    // the choice lit in it (keyboard)
-static bool lists(const Row &r) { return !r.toggle && !r.controls; }
+static bool lists(const Row &r) { return !r.toggle && !r.controls && !r.button(); }
 static std::vector<std::wstring> choices(const Row &r, int &current) {
     std::vector<std::wstring> c;
     current = -1;
@@ -1327,14 +1878,24 @@ static std::vector<std::wstring> choices(const Row &r, int &current) {
         for (const wchar_t *v : r.values) c.push_back(v);
         current = r.value ? *r.value : look_index();
         if (r.preset) {   // the one with the resolution recommended for this card (or screen)
-            const int rec = recommended_scale_index();
-            for (int k = 0; k < 3; ++k)
-                if (kPresets[k].scale == rec) c[static_cast<size_t>(k)] += T(L"  \u00b7  recommended", L"  \u00b7  recomendada");
+            const int rec = std::min(recommended_scale_index(), std::max(auto_scale(), 1));
+            for (int k = 0; k < kPresetCustom; ++k)
+                if (on_deck() ? k == kPresetDeck : k < kPresetDeck && kPresets[k].scale == std::max(rec, 1)) c[static_cast<size_t>(k)] += T(L"  \u00b7  recommended", L"  \u00b7  recomendada");
         }
     }
     return c;
 }
+// Three bars, as those of a phone's signal: how much an option asks of the graphics card (weight_of). Pale when the option is off
+static void weight_bars(gp::Graphics &g, float x, float cy, int level, bool on) {
+    const gp::Color c = level >= 3 ? kDanger : level == 2 ? kAccent : kGood;
+    for (int i = 0; i < 3; ++i) {
+        const float h = static_cast<float>(S(4 + 4 * i));
+        fill_round(g, x + static_cast<float>(S(6 * i)), cy + static_cast<float>(S(6)) - h, static_cast<float>(S(4)), h, static_cast<float>(S(1)),
+                   i >= level ? rgba(255, 255, 255, 26) : on ? c : gp::Color(80, c.GetR(), c.GetG(), c.GetB()));
+    }
+}
 static void draw_chevron(gp::Graphics &g, float cx, float cy, float size, const gp::Color &c, bool down) {
+    if (skip(cx - size, cy - size, 2 * size, 2 * size)) return;
     gp::Pen pen(c, std::max(1.5f, size / 4.5f));
     pen.SetStartCap(gp::LineCapRound);
     pen.SetEndCap(gp::LineCapRound);
@@ -1414,17 +1975,16 @@ static void update_at_start() {   // the answer of the last look; a new look onc
     if (g_set.update_check && (!ini_get_raw(l, "update_day", day) || std::atoll(day.c_str()) != today())) check_updates();
 }
 
-static void paint(HDC dc) {
+#include "compare.inc"   // the comparison pictures of the Picture tab, under what the option does
+
+static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: what has to be drawn again (none: all of it)
     RECT rc;
     GetClientRect(g_win, &rc);
     const int W = rc.right, H = rc.bottom;
-    HDC mem = CreateCompatibleDC(dc);
-    HBITMAP bmp = CreateCompatibleBitmap(dc, W, H);
-    HGDIOBJ old = SelectObject(mem, bmp);
-    {
-        gp::Graphics g(mem);
+    const Drawing drawing;   // (the rows and the files are asked for many times in one drawing: once is enough)
+    if (g_sky.fit(dc, W, H)) {   // the background: made once
+        gp::Graphics g(g_sky.dc);
         g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit);
         gp::LinearGradientBrush bg(gp::Point(0, 0), gp::Point(0, H), kBgTop, kBgBottom);
         g.FillRectangle(&bg, 0, 0, W, H);
         // a soft glow behind the title
@@ -1437,6 +1997,19 @@ static void paint(HDC dc) {
             int n = 1;
             pb.SetSurroundColors(&edge, &n);
             g.FillPath(&pb, &glow);
+        }
+    }
+    g_parts = g_back.fit(dc, W, H) ? std::vector<RECT>() : parts;
+    const std::vector<RECT> drawn = g_parts.empty() ? std::vector<RECT>{rc} : g_parts;
+    const HDC mem = g_back.dc;
+    for (const RECT &r : drawn) BitBlt(mem, r.left, r.top, r.right - r.left, r.bottom - r.top, g_sky.dc, r.left, r.top, SRCCOPY);
+    {
+        gp::Graphics g(mem);
+        g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
+        g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit);
+        for (size_t i = 0; i < g_parts.size(); ++i) {
+            const RECT &r = g_parts[i];
+            g.SetClip(gp::Rect(r.left, r.top, r.right - r.left, r.bottom - r.top), i ? gp::CombineModeUnion : gp::CombineModeReplace);
         }
         g_hits.clear();
         const float m = static_cast<float>(S(34));
@@ -1500,15 +2073,16 @@ static void paint(HDC dc) {
              static_cast<float>(S(22)), static_cast<float>(S(12)), rgba(242, 193, 78, 210), gp::FontStyleRegular, gp::StringAlignmentNear);
 
         const float px = m, py = static_cast<float>(S(106)), pw = static_cast<float>(W) - 2 * m;
-        const float rowh = static_cast<float>(S(kRowH));
+        const float rowh = static_cast<float>(S(static_cast<float>(row_height()))), rowf = std::min(static_cast<float>(S(32)), rowh - static_cast<float>(S(4)));   // a row, and the field in it
         if (g_mode == kSettings) {
             // the settings on the left, the sidebar on the right (what the setting in focus does and costs, the video memory)
             const float pw_all = pw, side_gap = static_cast<float>(S(16)), side_w = static_cast<float>(S(kSideW));
             const float pw = pw_all - side_gap - side_w;
             {   // the tabs
                 const float gap = static_cast<float>(S(8)), th = static_cast<float>(S(36)), tw = (pw - gap * (kTabCount - 1)) / kTabCount;
-                for (int t = 0; t < kTabCount; ++t) {
-                    const float tx = px + (tw + gap) * static_cast<float>(t);
+                for (int at = 0; at < kTabCount; ++at) {
+                    const int t = kTabOrder[at];
+                    const float tx = px + (tw + gap) * static_cast<float>(at);
                     const bool on = t == g_tab, hot = g_hover == 1200 + t;
                     fill_round(g, tx, py, tw, th, static_cast<float>(S(10)), on ? kAccent : hot ? rgba(255, 255, 255, 26) : rgba(255, 255, 255, 12));
                     if (!on) line_round(g, tx, py, tw, th, static_cast<float>(S(10)), hot ? rgba(242, 193, 78, 150) : kLine);
@@ -1532,26 +2106,45 @@ static void paint(HDC dc) {
                     const float d = static_cast<float>(S(6));
                     g.FillEllipse(&dot, px + static_cast<float>(S(13)), y + rowh / 2 - d / 2, d, d);
                 }
-                text(g, r[i].label, px + static_cast<float>(S(26)), y, static_cast<float>(S(260)), rowh, static_cast<float>(S(16)), lit ? kTitle : kText);
+                const wchar_t *under = r[i].toggle && r[i].toggle == &g_set.film_skip ? T(L"Tutorials can always be skipped, regardless of this option", L"Podes sempre saltar os tutoriais, com ou sem esta opção") : nullptr;   // (the user's request, 25/12)
+                if (r[i].scenery)
+                    under = !g_set.hd ? T(L"Only used with HD scenery on", L"Só servem com os Cenários em HD ligados")
+                            : scenery_all_made() ? nullptr : T(L"Backgrounds only. For slower cards: a fast one makes them as you play", L"Só os fundos. Para placas mais lentas: uma rápida fá-los enquanto jogas");
+                if (r[i].films)
+                    under = !g_set.film_hd ? T(L"Only used with HD films on", L"S\u00f3 servem com os Filmes em HD ligados")
+                            : films_all_made() ? nullptr : T(L"Made once, they play in HD with almost no work for the card", L"Feitos uma vez, passam em HD quase sem trabalho para a placa");
+                if (r[i].rate && g_set.rate == 2) under = T(L"Dialogues can get out of sync", L"Os diálogos podem ficar dessincronizados");   // (the user's request, 25/12)
+                text(g, r[i].label, px + static_cast<float>(S(26)), under ? y - static_cast<float>(S(8)) : y, static_cast<float>(S(r[i].button() ? 420 : 260)), rowh, static_cast<float>(S(16)), lit ? kTitle : kText);
+                if (under) text(g, under, px + static_cast<float>(S(26)), y + static_cast<float>(S(rowh < static_cast<float>(S(37)) ? 9 : 11)), static_cast<float>(S(r[i].button() || r[i].toggle ? 440 : 260)), rowh, static_cast<float>(S(12)), r[i].rate ? kDanger : kDim);
                 const float right = px + pw - static_cast<float>(S(24));
+                if (has_weight(r[i])) {
+                    const int now = r[i].value ? *r[i].value : r[i].folder ? 0 : 1;
+                    const int w = weight_of(r[i], now);
+                    weight_bars(g, right - static_cast<float>(S(290 + 34)), y + rowh / 2, w, r[i].toggle ? *r[i].toggle : !r[i].folder || !g_textures.empty());
+                }
                 if (r[i].toggle) {
                     const bool on = *r[i].toggle;
                     const float tw = static_cast<float>(S(46)), th = static_cast<float>(S(24));
                     const float tx = right - tw, ty = y + (rowh - th) / 2;
-#ifdef FFX_PAL
-                    if (r[i].toggle == &g_set.hz60)
-                        text(g, on ? L"60 Hz" : T(L"50 Hz (original PAL)", L"50 Hz (PAL original)"), tx - static_cast<float>(S(230)), y, static_cast<float>(S(220)), rowh,
-                             static_cast<float>(S(14)), on ? kValue : kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
-#endif
                     fill_round(g, tx, ty, tw, th, th / 2, on ? kAccent : rgba(78, 84, 100));
                     gp::SolidBrush knob(rgba(250, 250, 252));
                     const float d = th - static_cast<float>(S(6));
                     g.FillEllipse(&knob, on ? tx + tw - d - static_cast<float>(S(3)) : tx + static_cast<float>(S(3)), ty + static_cast<float>(S(3)), d, d);
                     g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
+                } else if (r[i].button()) {   // something to do, not a setting: a button that asks first; only a word when there is nothing left to do (the user's report, 25/12)
+                    if (r[i].films ? films_all_made() : scenery_all_made())
+                        text(g, r[i].values[0], right - static_cast<float>(S(290)), y, static_cast<float>(S(290)), rowh, static_cast<float>(S(14)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
+                    else {
+                        const float bw = static_cast<float>(S(120)), bh = static_cast<float>(S(30)), bx = right - bw, by = y + (rowh - bh) / 2;
+                        fill_round(g, bx, by, bw, bh, bh / 2, lit ? kAccent : rgba(242, 193, 78, 26));
+                        line_round(g, bx, by, bw, bh, bh / 2, kAccent);
+                        text(g, r[i].values[0], bx, by, bw, bh, static_cast<float>(S(14)), lit ? kDark : kValue, gp::FontStyleBold, gp::StringAlignmentCenter);
+                    }
+                    g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
                 } else {
                     // the value in a field with a chevron: down (a list opens) or right (another page)
                     const int value = r[i].folder || r[i].cheats ? 0 : r[i].value ? *r[i].value : look_index();
-                    const float fw = static_cast<float>(S(290)), fh = static_cast<float>(S(32));
+                    const float fw = static_cast<float>(S(290)), fh = rowf;
                     const float fx = right - fw, fy = y + (rowh - fh) / 2;
                     const bool open = g_open == static_cast<int>(i);
                     fill_round(g, fx, fy, fw, fh, static_cast<float>(S(8)), open ? rgba(255, 255, 255, 30) : lit ? rgba(255, 255, 255, 22) : rgba(255, 255, 255, 12));
@@ -1559,17 +2152,18 @@ static void paint(HDC dc) {
                     text(g, r[i].values[static_cast<size_t>(value)], fx + static_cast<float>(S(12)), y, fw - static_cast<float>(S(44)), rowh, static_cast<float>(S(15)),
                          lit || open ? kValue : kText, gp::FontStyleRegular, gp::StringAlignmentNear);
                     draw_chevron(g, fx + fw - static_cast<float>(S(18)), y + rowh / 2, static_cast<float>(S(10)), lit || open ? kAccent : kDim, !r[i].controls);
-                    if (r[i].value == &g_set.icons && value > 0) pad_glyphs(g, fx + fw - static_cast<float>(S(34)), y + rowh / 2, static_cast<float>(S(20)), value == 2);
+                    if (r[i].value == &g_set.icons && value > 0) pad_glyphs(g, fx + fw - static_cast<float>(S(34)), y + rowh / 2, static_cast<float>(S(20)), value - 1);
                     g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
                 }
             }
             {   // the sidebar: the VRAM box, then the setting in focus (under the mouse, or the keyboard's)
                 const int lit = g_hover >= 100 && g_hover < 900 ? (g_hover - 100) / 4 : g_focus;
-                info_for(lit >= 0 && lit < static_cast<int>(r.size()) ? &r[static_cast<size_t>(lit)] : nullptr);
+                const Row *const shown = lit >= 0 && lit < static_cast<int>(r.size()) ? &r[static_cast<size_t>(lit)] : nullptr;
+                info_for(shown);
                 const float sx = px + pw + side_gap, sy = static_cast<float>(S(106)), pad = static_cast<float>(S(16)), cw = side_w - 2 * pad;
-                // as tall as the rows, but never shorter than with 5 rows (the Controls tab has 2: the text was cut, 21/12)
-                const float sh = std::max(py + ph - sy, py + rowh * 5 + static_cast<float>(S(16)) - sy);
-                const float ah = static_cast<float>(S(80));
+                // as tall as the longest tab, on every tab: it does not change its size from one to the next, and no text is cut
+                const float sh = std::max(py + ph - sy, py + static_cast<float>(S(static_cast<float>(kBodyH))) + static_cast<float>(S(16)) - sy);
+                const float ah = static_cast<float>(S(122));
                 fill_round(g, sx, sy, side_w, ah, static_cast<float>(S(14)), kPanel);
                 line_round(g, sx, sy, side_w, ah, static_cast<float>(S(14)), kLine);
                 const double part = g_side.vram_total > 0 ? static_cast<double>(g_side.vram_need) / static_cast<double>(g_side.vram_total) : -1;
@@ -1581,47 +2175,97 @@ static void paint(HDC dc) {
                 const float bh2 = static_cast<float>(S(6)), by2 = sy + static_cast<float>(S(40));
                 fill_round(g, sx + pad, by2, cw, bh2, bh2 / 2, rgba(255, 255, 255, 30));
                 if (part >= 0) fill_round(g, sx + pad, by2, std::max(bh2, cw * static_cast<float>(std::min(1.0, part))), bh2, bh2 / 2, full ? kDanger : kAccent);
-                std::wstring how = std::wstring(g_side.vram_measured ? T(L"measured here at ", L"medido aqui a ") : T(L"estimate at ", L"estimativa a ")) +
-                                   std::to_wstring(g_side.vram_scale) + L"x" + (g_textures.empty() ? L"" : T(L" + the HD textures", L" + as texturas HD"));
+                std::wstring how = T(L"Space: what everything on takes up", L"Espaço: quanto ocupa tudo o que ligaste");
                 if (full) how = T(L"Too little memory: lower the resolution", L"Pouca memória: baixa a resolução");
                 text(g, how.c_str(), sx + pad, sy + static_cast<float>(S(50)), cw, static_cast<float>(S(22)), static_cast<float>(S(12)), full ? kDanger : kDim);
+                {   // the second half: what the bars beside the options say, under a title of its own. VRAM is space and the bars are effort: under one title they read as the same thing (the user, 25/12)
+                    const float ly = sy + static_cast<float>(S(76));
+                    fill_round(g, sx + pad, ly - static_cast<float>(S(4)), cw, std::max(1.0f, static_cast<float>(S(1))), 0.5f, kLine);
+                    gp::FontFamily ff(L"Segoe UI");
+                    gp::Font bold(&ff, static_cast<float>(S(15)), gp::FontStyleBold, gp::UnitPixel), font(&ff, static_cast<float>(S(12)), gp::FontStyleRegular, gp::UnitPixel);
+                    gp::RectF out;
+                    const wchar_t *title = T(L"Effort", L"Esforço");
+                    g.MeasureString(title, -1, &bold, gp::PointF(0, 0), &out);
+                    const float head = out.Width;
+                    text(g, title, sx + pad, ly, head + static_cast<float>(S(4)), static_cast<float>(S(24)), static_cast<float>(S(15)), kTitle, gp::FontStyleBold);
+                    float wide[3], all = 0;
+                    for (int w = 0; w < 3; ++w) {
+                        g.MeasureString(cost_word(w + 1), -1, &font, gp::PointF(0, 0), &out);
+                        wide[w] = out.Width, all += static_cast<float>(S(21)) + out.Width;
+                    }
+                    const float gap = std::clamp((cw - head - static_cast<float>(S(6)) - all) / 2, 0.0f, static_cast<float>(S(10)));
+                    float x = sx + pad + cw - all - 2 * gap;   // against the right edge, as the numbers above
+                    for (int w = 0; w < 3; ++w) {
+                        weight_bars(g, x, ly + static_cast<float>(S(12)), w + 1, true);
+                        text(g, cost_word(w + 1), x + static_cast<float>(S(20)), ly + static_cast<float>(S(1)), wide[w] + static_cast<float>(S(4)), static_cast<float>(S(22)), static_cast<float>(S(12)), kText);
+                        x += static_cast<float>(S(21)) + wide[w] + gap;
+                    }
+                    text(g, T(L"How hard your graphics card has to work", L"Quanto a tua placa tem de trabalhar"), sx + pad, sy + static_cast<float>(S(96)), cw,
+                         static_cast<float>(S(22)), static_cast<float>(S(12)), kDim);
+                }
                 const float dy = sy + ah + static_cast<float>(S(12)), dh = sh - ah - static_cast<float>(S(12));
                 fill_round(g, sx, dy, side_w, dh, static_cast<float>(S(14)), kPanel);
                 line_round(g, sx, dy, side_w, dh, static_cast<float>(S(14)), kLine);
-                g.SetClip(gp::RectF(sx, dy, side_w, dh));
+                g_box = {static_cast<LONG>(sx) - 2, static_cast<LONG>(dy) - 2, static_cast<LONG>(sx + side_w) + 3, static_cast<LONG>(dy + dh) + 3};
+                const gp::GraphicsState was = g.Save();
+                g.SetClip(gp::RectF(sx, dy, side_w, dh), gp::CombineModeIntersect);
                 float y = dy + static_cast<float>(S(14));
                 if (!g_side.title.empty()) {
                     y += wrap_text(g, g_side.title.c_str(), sx + pad, y, cw, static_cast<float>(S(17)), kTitle, gp::FontStyleBold) + static_cast<float>(S(8));
-                    y += wrap_text(g, g_side.text.c_str(), sx + pad, y, cw, static_cast<float>(S(13)), kText) + static_cast<float>(S(12));
+                    for (std::size_t from = 0; from < g_side.text.size();) {   // (half a line between two paragraphs)
+                        const std::size_t to = std::min(g_side.text.find(L"\n\n", from), g_side.text.size());
+                        y += wrap_text(g, g_side.text.substr(from, to - from).c_str(), sx + pad, y, cw, static_cast<float>(S(13)), kText) + static_cast<float>(S(to < g_side.text.size() ? 7 : 12));
+                        from = to + 2;
+                    }
                     for (const auto &f : g_side.facts) {
+                        if (y + static_cast<float>(S(20)) > dy + dh) break;   // (a line that does not fit whole is left out)
                         text(g, f.first.c_str(), sx + pad, y, cw * 0.48f, static_cast<float>(S(22)), static_cast<float>(S(13)), kDim);
                         text(g, f.second.c_str(), sx + pad + cw * 0.4f, y, cw * 0.6f, static_cast<float>(S(22)), static_cast<float>(S(13)), kValue, gp::FontStyleRegular,
                              gp::StringAlignmentFar);
                         y += static_cast<float>(S(22));
                     }
                 }
-                if (!g_side.advice.empty()) {   // the resolution for this card, at the bottom of the box
+                float advice = 0;   // the height of the advice (the resolution for this card), at the bottom of the box
+                if (!g_side.advice.empty()) {
                     gp::FontFamily ff(L"Segoe UI");
                     gp::Font font(&ff, static_cast<float>(S(13)), gp::FontStyleRegular, gp::UnitPixel);
                     gp::StringFormat fmt;
                     gp::RectF out;
                     g.MeasureString(g_side.advice.c_str(), -1, &font, gp::RectF(0, 0, cw, 10000.0f), &fmt, &out);
-                    const float ay = std::max(y + static_cast<float>(S(12)), dy + dh - static_cast<float>(S(14)) - out.Height);
+                    advice = out.Height;
+                }
+                {   // the option's choices compared in a picture of the player's own game (compare.inc); it takes the advice's place in the rows
+                    // that are not about the resolution when both do not fit
+                    const float top = y + static_cast<float>(S(6)), end = dy + dh - static_cast<float>(S(14));
+                    const float under = advice > 0 ? advice + static_cast<float>(S(18)) : 0;
+                    const int set = shown && (g_tab == 1 || g_tab == 2 || g_tab == 5) ? compare::set_of_row(*shown) : -1;
+                    const bool keep = set == compare::kRes || end - under - top >= static_cast<float>(S(150));
+                    const float used = compare::draw(g, g_tab == 1 || g_tab == 2 || g_tab == 5 ? shown : nullptr, sx + pad, top, cw, end - (keep ? under : 0) - top);
+                    if (used > 0) y = top + used;
+                    if (used > 0 && !keep) advice = 0;
+                }
+                if (advice > 0) {
+                    const float ay = std::max(y + static_cast<float>(S(12)), dy + dh - static_cast<float>(S(14)) - advice);
                     gp::Pen sep(kLine, 1.0f);
                     g.DrawLine(&sep, sx + pad, ay - static_cast<float>(S(8)), sx + side_w - pad, ay - static_cast<float>(S(8)));
                     wrap_text(g, g_side.advice.c_str(), sx + pad, ay, cw, static_cast<float>(S(13)), kAccent);
                 }
-                g.ResetClip();
+                g.Restore(was);
             }
             if (g_open >= 0 && g_open < static_cast<int>(r.size())) {   // the open list, over everything
                 int current = -1;
                 const std::vector<std::wstring> c = choices(r[static_cast<size_t>(g_open)], current);
                 const float right = px + pw - static_cast<float>(S(24));
-                const float fw = static_cast<float>(S(r[static_cast<size_t>(g_open)].cheats ? 370 : 290)), fh = static_cast<float>(S(32)), ih = static_cast<float>(S(34)), pad = static_cast<float>(S(6));
-                const float rowy = py + static_cast<float>(S(8)) + rowh * static_cast<float>(g_open);
-                const float lh = ih * static_cast<float>(c.size()) + 2 * pad;
-                float ly = rowy + (rowh + fh) / 2 + static_cast<float>(S(4));
-                if (ly + lh > static_cast<float>(H) - static_cast<float>(S(94))) ly = rowy + (rowh - fh) / 2 - static_cast<float>(S(4)) - lh;  // no room below: above
+                const float fw = static_cast<float>(S(r[static_cast<size_t>(g_open)].cheats ? 370 : 290)), fh = rowf, pad = static_cast<float>(S(6));
+                const float rowy = py + static_cast<float>(S(8)) + rowh * static_cast<float>(g_open), lines = static_cast<float>(c.size());
+                const float below = rowy + (rowh + fh) / 2 + static_cast<float>(S(4)), above = rowy + (rowh - fh) / 2 - static_cast<float>(S(4));   // the field's two edges
+                const float first = static_cast<float>(S(8)), last = static_cast<float>(H) - static_cast<float>(S(94));   // from the window's top to its buttons
+                float ih = static_cast<float>(S(34)), lh = ih * lines + 2 * pad;
+                if (below + lh > last && above - lh < first) {   // no room on either side (Volume has 11 lines; it was cut by the window's top, 25/12): closer lines, on the side with more room
+                    ih = std::max(static_cast<float>(S(22)), static_cast<float>(static_cast<int>((std::max(last - below, above - first) - 2 * pad) / lines)));
+                    lh = ih * lines + 2 * pad;
+                }
+                const float ly = std::max(first, std::min(below + lh <= last ? below : above - lh, last - lh));   // below its field, or above when there is no room
                 const float lx = right - fw;
                 g_hits.push_back({{0, 0, static_cast<LONG>(W), static_cast<LONG>(H)}, 1999});
                 fill_round(g, lx + 2, ly + 4, fw, lh, static_cast<float>(S(10)), rgba(0, 0, 0, 90));   // shadow
@@ -1638,9 +2282,19 @@ static void paint(HDC dc) {
                         line_round(g, bx, byy, bs, bs, static_cast<float>(S(3)), chosen ? kAccent : rgba(255, 255, 255, 110));
                         if (chosen) text(g, L"\u2713", bx, byy - static_cast<float>(S(1)), bs, bs, static_cast<float>(S(12)), kDark, gp::FontStyleBold, gp::StringAlignmentCenter);
                     } else if (chosen) text(g, L"\u2713", lx + static_cast<float>(S(10)), iy, static_cast<float>(S(20)), ih, static_cast<float>(S(14)), kAccent, gp::FontStyleBold);
-                    text(g, c[k].c_str(), lx + static_cast<float>(S(34)), iy, fw - static_cast<float>(S(44)), ih, static_cast<float>(S(15)), chosen ? kValue : hot ? kTitle : kText,
-                         chosen ? gp::FontStyleBold : gp::FontStyleRegular, gp::StringAlignmentNear);
-                    if (r[static_cast<size_t>(g_open)].value == &g_set.icons && k > 0) pad_glyphs(g, lx + fw - static_cast<float>(S(12)), iy + ih / 2, static_cast<float>(S(20)), k == 2);
+                    const Row &open = r[static_cast<size_t>(g_open)];
+                    const bool bars = has_weight(open) && weight_of(open, static_cast<int>(k)) > 0 && !(open.preset && k == kPresetCustom);
+                    const int bold = chosen ? gp::FontStyleBold : gp::FontStyleRegular;
+                    const float room = fw - static_cast<float>(S(bars ? 34 + 36 : 44));
+                    float size = static_cast<float>(S(15));
+                    for (gp::RectF out; bars && size > static_cast<float>(S(12)); size -= 0.5f) {   // (a long name goes a little smaller, clear of the bars)
+                        g.MeasureString(c[k].c_str(), -1, &font_of(L"Segoe UI", size, bold), gp::PointF(0, 0), &out);
+                        if (out.Width <= room) break;
+                    }
+                    text(g, c[k].c_str(), lx + static_cast<float>(S(34)), iy, room + static_cast<float>(S(bars ? 4 : 0)), ih, size, chosen ? kValue : hot ? kTitle : kText, bold, gp::StringAlignmentNear);
+                    if (r[static_cast<size_t>(g_open)].value == &g_set.icons && k > 0) pad_glyphs(g, lx + fw - static_cast<float>(S(12)), iy + ih / 2, static_cast<float>(S(20)), static_cast<int>(k) - 1);
+                    if (bars)
+                        weight_bars(g, lx + fw - static_cast<float>(S(32)), iy + ih / 2, weight_of(open, static_cast<int>(k)), true);
                     g_hits.push_back({{static_cast<LONG>(lx), static_cast<LONG>(iy), static_cast<LONG>(lx + fw), static_cast<LONG>(iy + ih)}, 2000 + static_cast<int>(k)});
                 }
             }
@@ -1653,7 +2307,8 @@ static void paint(HDC dc) {
             text(g, T(L"Play", L"Jogar"), playx, by, playw, bh, static_cast<float>(S(20)), kDark, gp::FontStyleBold, gp::StringAlignmentCenter);
             fill_round(g, compx, by, compw, bh, static_cast<float>(S(12)), hc ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 14));
             line_round(g, compx, by, compw, bh, static_cast<float>(S(12)), g_confirm_compile ? kDanger : rgba(255, 255, 255, 60));
-            const bool compiled = fully_built();
+            static Kept<bool> built;
+            const bool compiled = built.get([] { return fully_built(); });
             text(g, g_confirm_compile ? T(L"Click again to confirm", L"Clica outra vez para confirmar")
                  : (!compiled && g_skip_compile) ? T(L"Compile now", L"Compilar agora") : T(L"Compile again", L"Compilar de novo"), compx, by, compw, bh,
                  static_cast<float>(S(g_confirm_compile ? 14 : 15)),
@@ -1672,8 +2327,7 @@ static void paint(HDC dc) {
             g_hits.push_back({{static_cast<LONG>(playx), static_cast<LONG>(by), static_cast<LONG>(playx + playw), static_cast<LONG>(by + bh)}, 900});
             g_hits.push_back({{static_cast<LONG>(compx), static_cast<LONG>(by), static_cast<LONG>(compx + compw), static_cast<LONG>(by + bh)}, 901});
             g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(by), static_cast<LONG>(px + S(150)), static_cast<LONG>(by + (changed ? bh / 2 : bh))}, 902});
-            const bool ready = fully_built();
-            text(g, ready ? T(L"The game is built for this PC.", L"O jogo já está compilado para este PC.")
+            text(g, compiled ? T(L"The game is built for this PC.", L"O jogo já está compilado para este PC.")
                  : (g_skip_compile && program_built()) ? T(L"Effects skipped: they are compiled as they first appear (short pauses).",
                                       L"Efeitos saltados: são compilados quando aparecem pela 1.ª vez (pausas curtas).")
                         : T(L"The first Play builds the game for this PC from your disc (several minutes, only once).",
@@ -1713,6 +2367,69 @@ static void paint(HDC dc) {
                           g_card_weak.c_str(), g_card_strong.c_str());
             std::swprintf(play_on, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_weak.c_str());
             std::swprintf(use_it, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_strong.c_str());
+            wchar_t title60[240] = L"", note60[240] = L"";
+            if (g_ask60 >= 0) {
+                const int low = std::max(g_ask60, 1);
+                std::swprintf(title60, 240, T(L"60 FPS at %dx may be too much for this card", L"60 FPS a %dx pode ser de mais para esta placa"), g_ask60_now);
+                if (g_ask60_ms > 0)
+                    std::swprintf(body, 700, T(L"Your %ls takes about %.0f ms a picture at %dx in heavy scenes. For 60 FPS it has to be 10 ms or less.",
+                                               L"A tua %ls leva cerca de %.0f ms por imagem a %dx nas cenas pesadas. Para 60 FPS tem de levar 10 ms ou menos."), g_card_weak.c_str(), g_ask60_ms, g_ask60_now);
+                else
+                    std::swprintf(body, 700, T(L"This is integrated graphics (%ls), and 60 FPS needs about twice the work.", L"Esta \u00e9 uma gr\u00e1fica integrada (%ls), e os 60 FPS pedem cerca do dobro do trabalho."), g_card_weak.c_str());
+                std::swprintf(play_on, 240, T(L"Lower to %dx and turn on", L"Baixar para %dx e ligar"), low);
+                std::swprintf(use_it, 240, T(L"Turn on anyway at %dx", L"Ligar na mesma a %dx"), g_ask60_now);
+                std::swprintf(note60, 240, g_ask60 ? T(L"Recommended: at %dx it should keep up.", L"Recomendado: a %dx deve chegar.") : T(L"The lightest there is, and it may still not be enough.", L"\u00c9 o mais leve que h\u00e1, e mesmo assim pode n\u00e3o chegar."), low);
+            }
+            const bool moved = g_moved.why >= 0;
+            if (moved) {
+                const wchar_t *const was = preset_label(g_moved.from), *const is = preset_label(g_moved.to);
+                std::swprintf(title60, 240, T(L"Preset changed to %ls", L"Predefinição mudada para %ls"), is);
+                std::swprintf(play_on, 240, T(L"Keep %ls", L"Ficar com %ls"), is);
+                std::swprintf(use_it, 240, T(L"Go back to %ls", L"Voltar a %ls"), was);
+                const Card *used = used_card();
+                const std::wstring card = short_card(used ? used->name : L"");
+                if (g_moved.why == 5) {
+                    std::swprintf(title60, 240, T(L"60 FPS turned off", L"60 FPS desligados"));
+                    std::swprintf(play_on, 240, T(L"Keep it off", L"Deixar desligados"));
+                    std::swprintf(use_it, 240, T(L"Turn 60 FPS on again", L"Voltar a ligar os 60 FPS"));
+                    std::swprintf(body, 700, T(L"The last time you played, this PC did not keep up with 60 FPS, and the game stopped it by itself. The rest of %ls stays on.",
+                                               L"Da última vez que jogaste, este PC não acompanhou os 60 FPS, e o jogo parou-os sozinho. O resto da predefinição %ls continua ligado."), is);
+                } else if (g_moved.why == 6) {
+                    std::swprintf(title60, 240, T(L"HD 3D world turned off", L"Mundo 3D em HD desligado"));
+                    std::swprintf(play_on, 240, T(L"OK", L"OK"));
+                    std::swprintf(body, 700, T(L"The game measured your %ls: it is not fast enough for the HD 3D world. The rest of %ls stays on.",
+                                               L"O jogo mediu a tua %ls: não é rápida que chegue para o Mundo 3D em HD. O resto da predefinição %ls continua ligado."), card.c_str(), is);
+                } else if (g_moved.why == 1)
+                    std::swprintf(body, 700, T(L"The last time you played, your %ls did not keep up with %ls, and the game went down to %dx by itself. %ls is lighter and fits it better.",
+                                               L"Da última vez que jogaste, a tua %ls não acompanhou a predefinição %ls, e o jogo baixou sozinho para %dx. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, kScales[kPresets[g_moved.to].scale], is);
+                else if (g_moved.why == 2)
+                    std::swprintf(body, 700, T(L"The game measured your %ls: it is too slow for everything %ls turns on. %ls is lighter and fits it better.",
+                                               L"O jogo mediu a tua %ls: é lenta demais para tudo o que a predefinição %ls liga. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, is);
+                else if (g_moved.why == 3)
+                    std::swprintf(body, 700, T(L"The screen is another one (%d lines): %ls is the one for it. Before, it was %ls.", L"O ecrã é outro (%d linhas): a predefinição certa para ele é %ls. Antes era %ls."), screen_lines(), is, was);
+                else if (g_moved.why == 4)
+                    std::swprintf(body, 700, T(L"The graphics card is another one (%ls): %ls is the one for it. Before, it was %ls.", L"A placa gráfica é outra (%ls): a predefinição certa para ela é %ls. Antes era %ls."), card.c_str(), is, was);
+                else
+                    std::swprintf(body, 700, T(L"The preset for this PC is now %ls. Before, it was %ls.", L"A predefinição deste PC é agora %ls. Antes era %ls."), is, was);
+            }
+            const bool some = g_ask_all == 2 ? films_made().count > 0 : scenery_made().count > 0, none = g_ask_all == 1 && !scenery_kind();
+            if (g_ask_all == 2) {
+                std::swprintf(title60, 240, T(L"All the HD films at once", L"Preparar todos os filmes em HD"));
+                std::swprintf(body, 700, T(L"The game's films (43 minutes) are read from your disc, cleaned, made four times as large and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.", L"Os filmes do jogo (43 minutos) s\u00e3o lidos do teu disco, limpos, aumentados quatro vezes e guardados neste PC. Ocupam cerca de %ls GB, e n\u00e3o podes jogar enquanto s\u00e3o feitos. Podes parar quando quiseres: o que estiver feito fica, e da pr\u00f3xima vez continua da\u00ed."), L"7");
+                std::swprintf(play_on, 240, films_all_made() ? T(L"Look for what is missing", L"Ver se falta algum") : some ? T(L"Go on", L"Continuar") : T(L"Make them now", L"Fazer agora"));
+                std::swprintf(use_it, 240, T(L"Delete the ones made", L"Apagar os que estão feitos"));
+                std::swprintf(note60, 240, L"%ls", films_time().c_str());
+            } else if (g_ask_all) {
+                std::swprintf(title60, 240, T(L"All the HD scenery at once", L"Preparar todos os cenários em HD"));
+                if (none) std::swprintf(body, 700, T(L"The HD scenery needs a resolution of 2x or more. Choose one in Picture first.", L"Os cenários em HD precisam de uma resolução de 2x ou mais. Escolhe primeiro uma em Imagem."));
+                else
+                    std::swprintf(body, 700, T(L"The game's painted backgrounds (about 3,100) are read from your disc, made sharper and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.",
+                                               L"Os fundos pintados do jogo (cerca de 3100) são lidos do teu disco, feitos mais nítidos e guardados neste PC. Ocupam cerca de %ls GB, e não podes jogar enquanto são feitos. Podes parar quando quiseres: o que estiver feito fica, e da próxima vez continua daí."), scenery_kind() == 2 ? L"0.5" : L"2");
+                std::swprintf(play_on, 240, scenery_all_made() ? T(L"Look for what is missing", L"Ver se falta algum") : some ? T(L"Go on", L"Continuar") : T(L"Make them now", L"Fazer agora"));
+                std::swprintf(use_it, 240, T(L"Delete the ones made", L"Apagar os que estão feitos"));
+                std::swprintf(note60, 240, T(L"About a minute with a fast graphics card, up to 15 without a dedicated one.", L"Cerca de um minuto com uma placa rápida, até 15 sem placa dedicada."));
+            }
+            const bool shown3[3] = {!none, (!g_ask_all || (!none && some)) && g_moved.why != 6, !moved};
             float bodyh = 0;
             {
                 gp::FontFamily ff(L"Segoe UI");
@@ -1723,29 +2440,48 @@ static void paint(HDC dc) {
                 g.MeasureString(body, -1, &font, gp::RectF(0, 0, cw, 10000.0f), &fmt, &out);
                 bodyh = out.Height;
             }
-            const float dh = pad + titleh + static_cast<float>(S(8)) + bodyh + static_cast<float>(S(18)) + 2 * bh + 2 * gap + ch + pad;
+            const float dh = pad + titleh + static_cast<float>(S(8)) + bodyh + static_cast<float>(S(18)) + static_cast<float>(shown3[0] + shown3[1]) * (bh + gap) + (shown3[2] ? ch : -gap) + pad;
             const float dx = (static_cast<float>(W) - dw) / 2, dy = std::max(static_cast<float>(S(16)), (static_cast<float>(H) - dh) / 2);
             fill_round(g, dx + 2, dy + 4, dw, dh, static_cast<float>(S(14)), rgba(0, 0, 0, 110));   // shadow
             fill_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(30, 34, 46));
             line_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(242, 193, 78, 120));
             float y = dy + pad;
-            text(g, T(L"This is not the recommended graphics card", L"Esta n\u00e3o \u00e9 a placa gr\u00e1fica recomendada"), dx + pad, y, cw, titleh,
+            text(g, moved || g_ask60 >= 0 || g_ask_all ? title60 : T(L"This is not the recommended graphics card", L"Esta n\u00e3o \u00e9 a placa gr\u00e1fica recomendada"), dx + pad, y, cw, titleh,
                  static_cast<float>(S(19)), kTitle, gp::FontStyleBold);
             y += titleh + static_cast<float>(S(8));
             wrap_text(g, body, dx + pad, y, cw, static_cast<float>(S(14)), kText);
             y += bodyh + static_cast<float>(S(18));
             struct Choice { const wchar_t *label, *note; gp::Color note_c; float h; };
-            const Choice c3[3] = {
+            Choice c3[3] = {
                 {play_on, T(L"Not recommended: integrated graphics, the game may run slowly.", L"N\u00e3o recomendada: gr\u00e1fica integrada, o jogo pode ficar lento."), kDanger, bh},
                 {use_it, T(L"Recommended: dedicated card. Graphics card goes back to Auto.", L"Recomendada: placa dedicada. A Placa gr\u00e1fica volta a Autom\u00e1tica."), kGood, bh},
                 {T(L"Cancel", L"Cancelar"), nullptr, kText, ch}};
+            if (g_ask60 >= 0) {
+                c3[0].note = note60, c3[0].note_c = g_ask60 ? kGood : kValue;
+                c3[1].note = T(L"The game may run slowly. The extra pictures stop by themselves if it does.", L"O jogo pode ficar lento. Se ficar, as imagens extra param sozinhas."), c3[1].note_c = kDanger;
+            }
+            wchar_t made[120] = L"";
+            if (g_ask_all) {
+                if (g_ask_all == 2) std::swprintf(made, 120, L"%ls", gb(static_cast<long long>(films_made().mb)).c_str());
+                else std::swprintf(made, 120, T(L"%d pictures, %ls. The game makes them again when it needs them.", L"%d imagens, %ls. O jogo volta a fazê-las quando precisar."), scenery_made().count, gb(static_cast<long long>(scenery_made().mb)).c_str());
+                c3[0].note = note60, c3[0].note_c = kGood, c3[1].note = made, c3[1].note_c = kValue;
+                if (none) c3[2].label = T(L"Back", L"Voltar");
+            }
+            if (moved) {
+                const bool down = g_moved.to < g_moved.from || g_moved.why == 5;
+                c3[0].note = g_moved.why == 6 ? T(L"HD scenery and HD films stay on.", L"Os cenários e os filmes em HD continuam ligados.") : T(L"Recommended for this PC.", L"Recomendado para este PC."), c3[0].note_c = kGood;
+                c3[1].note = down ? T(L"The game may run slowly. The launcher does not change it again.", L"O jogo pode ficar lento. O launcher não volta a mudar.") : T(L"The launcher does not change it again.", L"O launcher não volta a mudar.");
+                c3[1].note_c = down ? kDanger : kValue;
+            }
+            const int good_one = moved || g_ask60 >= 0 || g_ask_all ? 0 : 1;
             const bool over = g_hover >= 3200 && g_hover <= 3202;
             for (int k = 0; k < 3; ++k) {
+                if (!shown3[k]) continue;
                 const Choice &o = c3[k];
                 const bool hot = over ? g_hover == 3200 + k : g_card_pick == k;
                 const float bx = dx + pad;
                 fill_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 12));
-                line_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? kAccent : k == 1 ? rgba(120, 214, 150, 120) : rgba(255, 255, 255, 46), hot ? 2.0f : 1.0f);
+                line_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? kAccent : k == good_one ? rgba(120, 214, 150, 120) : rgba(255, 255, 255, 46), hot ? 2.0f : 1.0f);
                 if (o.note) {
                     text(g, o.label, bx + static_cast<float>(S(16)), y + static_cast<float>(S(7)), cw - static_cast<float>(S(32)), static_cast<float>(S(26)),
                          static_cast<float>(S(16)), kTitle, gp::FontStyleBold);
@@ -1761,11 +2497,11 @@ static void paint(HDC dc) {
             const float ph = static_cast<float>(S(286));
             fill_round(g, px, py, pw, ph, static_cast<float>(S(14)), kPanel);
             line_round(g, px, py, pw, ph, static_cast<float>(S(14)), kLine);
-            text(g, T(L"Preparing the game for this PC", L"A preparar o jogo para este PC"), px + static_cast<float>(S(26)), py + static_cast<float>(S(24)), pw - static_cast<float>(S(52)),
+            text(g, g_scenery_run ? g_scenery_run == 2 ? T(L"Making all the HD films", L"A fazer todos os filmes em HD") : T(L"Making all the HD scenery", L"A fazer todos os cenários em HD") : T(L"Preparing the game for this PC", L"A preparar o jogo para este PC"), px + static_cast<float>(S(26)), py + static_cast<float>(S(24)), pw - static_cast<float>(S(52)),
                  static_cast<float>(S(30)), static_cast<float>(S(20)), kTitle);
-            text(g, T(L"The game's code is translated from your disc and compiled for this PC, with its spells and effects.", L"O código do jogo é traduzido do teu disco e compilado para este PC, com as magias e efeitos."), px + static_cast<float>(S(26)),
+            text(g, g_scenery_run ? g_scenery_run == 2 ? T(L"The films are read from your disc, cleaned and made larger on this PC.", L"Os filmes s\u00e3o lidos do teu disco, limpos e aumentados neste PC.") : T(L"The painted backgrounds are read from your disc and made sharper on this PC.", L"Os fundos pintados são lidos do teu disco e feitos mais nítidos neste PC.") : T(L"The game's code is translated from your disc and compiled for this PC, with its spells and effects.", L"O código do jogo é traduzido do teu disco e compilado para este PC, com as magias e efeitos."), px + static_cast<float>(S(26)),
                  py + static_cast<float>(S(58)), pw - static_cast<float>(S(52)), static_cast<float>(S(22)), static_cast<float>(S(14)), kText);
-            text(g, T(L"Only once (and after an update): then nothing makes the game wait while you play.", L"Só uma vez (e depois de uma atualização): depois, o jogo nunca fica à espera enquanto jogas."), px + static_cast<float>(S(26)), py + static_cast<float>(S(80)),
+            text(g, g_scenery_run ? T(L"You can stop at any time: what is made stays, and the next time goes on from there.", L"Podes parar quando quiseres: o que estiver feito fica, e da próxima vez continua daí.") : T(L"Only once (and after an update): then nothing makes the game wait while you play.", L"Só uma vez (e depois de uma atualização): depois, o jogo nunca fica à espera enquanto jogas."), px + static_cast<float>(S(26)), py + static_cast<float>(S(80)),
                  pw - static_cast<float>(S(52)), static_cast<float>(S(22)), static_cast<float>(S(14)), kDim);
             const float bx = px + static_cast<float>(S(26)), bw = pw - static_cast<float>(S(52)), byy = py + static_cast<float>(S(130)), bhh = static_cast<float>(S(14));
             fill_round(g, bx, byy, bw, bhh, bhh / 2, rgba(255, 255, 255, 22));
@@ -1779,7 +2515,7 @@ static void paint(HDC dc) {
             text(g, T(L"Cancel", L"Cancelar"), cx, cy, cw, ch, static_cast<float>(S(14)), kText, gp::FontStyleRegular, gp::StringAlignmentCenter);
             g_hits.push_back({{static_cast<LONG>(cx), static_cast<LONG>(cy), static_cast<LONG>(cx + cw), static_cast<LONG>(cy + ch)}, 903});
             const float sw = static_cast<float>(S(190)), sx = cx - sw - static_cast<float>(S(12));
-            if (program_built()) {
+            if (program_built() && !g_scenery_run) {
             fill_round(g, sx, cy, sw, ch, static_cast<float>(S(10)), g_hover == 906 ? rgba(255, 255, 255, 40) : rgba(255, 255, 255, 22));
             line_round(g, sx, cy, sw, ch, static_cast<float>(S(10)), kAccent);
             text(g, T(L"Skip and play", L"Saltar e jogar"), sx, cy, sw, ch, static_cast<float>(S(14)), kAccent, gp::FontStyleRegular, gp::StringAlignmentCenter);
@@ -1790,10 +2526,8 @@ static void paint(HDC dc) {
             }
         }
     }
-    BitBlt(dc, 0, 0, W, H, mem, 0, 0, SRCCOPY);
-    SelectObject(mem, old);
-    DeleteObject(bmp);
-    DeleteDC(mem);
+    for (const RECT &r : drawn) BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left, r.top, SRCCOPY);
+    g_parts.clear();
 }
 
 // FFX_LAUNCHER_SHOT=<path>: the window drawn into <path>_settings.png and <path>_progress.png, then the program ends (to look at it)
@@ -1882,10 +2616,8 @@ static void choose_textures() {
                 if (exists(folder + L"\\textures_index.tsv") || exists(folder + L"\\replacements") || any(L"\\*.dds") || any(L"\\*.png")) g_textures = folder;
                 else
                     MessageBoxW(g_win,
-                                T(L"This folder has no texture pack.\n\nChoose a PCSX2 pack's \"replacements\" folder, or a pack made from the textures the "
-                                  L"game extracts (\"Extract textures\"), with its textures_index.tsv.",
-                                  L"Esta pasta não tem um pack de texturas.\n\nEscolhe a pasta \"replacements\" de um pack do PCSX2, ou um pack feito a partir "
-                                  L"das texturas que o jogo extrai (\"Extrair texturas\"), com o seu textures_index.tsv."),
+                                T(L"This folder has no texture pack.\n\nChoose a PCSX2 pack's \"replacements\" folder, or a pack with its textures_index.tsv.",
+                                  L"Esta pasta não tem um pack de texturas.\n\nEscolhe a pasta \"replacements\" de um pack do PCSX2, ou um pack com o seu textures_index.tsv."),
                                 L"FFX Recomp", MB_ICONWARNING);
             }
             item->Release();
@@ -1894,6 +2626,18 @@ static void choose_textures() {
     dialog->Release();
 }
 
+// The Frame rate row: 0 the original 50 Hz, 1 60 FPS (pictures in between, the game at its own 50 Hz), 2 60 Hz (the game itself faster)
+static void set_rate(int k) {
+    if (const int now = kScales[scale_index()]; k == 1 && !g_set.fps60 && best_60() < now) {   // it would not keep up: ask first; until the answer nothing changes
+        const Card *c = used_card();
+        g_ask60 = best_60(), g_ask60_now = now, g_ask60_ms = heavy_ms(now);
+        g_card_weak = short_card(c ? c->name : L"");
+        g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
+        return;
+    }
+    if (k == 1) try_60_again();
+    g_set.fps60 = k == 1, g_set.hz60 = k == 2;
+}
 static void open_list(int row);
 static void step(int row, int dir) {
     const std::vector<Row> r = rows();
@@ -1910,6 +2654,18 @@ static void step(int row, int dir) {
         open_list(row);
         return;
     }
+    if (r[row].scenery) {   // all the HD scenery: ask first
+        scenery_made(true);
+        g_ask_all = 1, g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
+        InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
+    if (r[row].films) {   // all the HD films: the same
+        films_made(true);
+        g_ask_all = 2, g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
+        InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
     if (r[row].iso) {
         if (dir < 0) {  // back to the image in games\ffx (when there is one)
             if (!g_disc.empty()) {
@@ -1922,8 +2678,15 @@ static void step(int row, int dir) {
         else choose_textures();
     } else if (r[row].preset) {
         const int p = g_preset_shown;
-        apply_preset(p == kPresetCustom ? (dir > 0 ? 0 : 2) : (p + dir + 3) % 3);
-    } else if (r[row].toggle) { *r[row].toggle = !*r[row].toggle; }
+        apply_preset(p == kPresetCustom ? (dir > 0 ? 0 : kPresetDeck) : (p + dir + kPresetCustom) % kPresetCustom);
+    } else if (r[row].toggle) {
+        *r[row].toggle = !*r[row].toggle;
+        if (r[row].toggle == &g_set.hd) g_set.hd_auto = false;
+        if (r[row].toggle == &g_set.hd && !g_set.hd) g_set.world_hd = false;   // the 3D world goes through the network of the scenery: the two go together
+        if (r[row].toggle == &g_set.world_hd && g_set.world_hd && !g_set.hd && !processor_graphics()) g_set.hd = true, g_set.hd_auto = false;
+    } else if (r[row].rate) {
+        set_rate((g_set.rate + dir + 3) % 3);
+    }
     else {
         const int n = static_cast<int>(r[row].values.size());
         if (r[row].value) *r[row].value = (*r[row].value + dir + n) % n;
@@ -1960,6 +2723,7 @@ static DWORD WINAPI read_progress(void *arg) {
 }
 
 static bool start_prepare() {
+    compare::stop();
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE read_end = nullptr, write_end = nullptr;
     if (!CreatePipe(&read_end, &write_end, &sa, 0)) return false;
@@ -1993,6 +2757,7 @@ static bool start_prepare() {
 
 // The game, started with the settings: from the window (play) or for Recomp Launcher (--play). Returns its exit code (or -1: not started).
 static long run_game(bool wait_and_report) {
+    compare::stop();   // (the program that makes the comparison pictures must be gone before the game starts)
     save_settings();
     const std::wstring exe = game_program();
     move_to_savefiles();
@@ -2003,12 +2768,23 @@ static long run_game(bool wait_and_report) {
     command += g_set.hz60 ? L" --ntsc" : L" --pal";
 #endif
     SetEnvironmentVariableW(L"PS2_GPU_BACKEND", g_set.api ? L"dx12" : L"vulkan");
+    SetEnvironmentVariableW(L"PS2_SCALE_CARD", used_card() ? std::to_wstring(kScales[card_class()]).c_str() : nullptr);   // the highest resolution for this card: Auto and the presets go by it in the quick menu too
+    SetEnvironmentVariableW(L"PS2_WORLD_CARD", no_world() ? L"0" : nullptr);   // measured, and not fast enough for the HD 3D world: the quick menu's presets go without it too
     SetEnvironmentVariableW(L"PS2_LANG", from_utf8(lang_code(g_lang)).c_str());   // the game's quick menu (F1) and key card in the launcher's language
     // the game's own texts (its Game options) in French, Spanish and German (keymap.cpp tr)
     const std::wstring lang_file = g_dir + L"\\assets\\cheats\\options_lang.tsv";
     SetEnvironmentVariableW(L"PS2_LANG_FILE", GetFileAttributesW(lang_file.c_str()) != INVALID_FILE_ATTRIBUTES ? lang_file.c_str() : nullptr);
     SetEnvironmentVariableW(L"PS2_TEX_OVERRIDE_DIR", g_textures.empty() ? nullptr : g_textures.c_str());
-    SetEnvironmentVariableW(L"PS2_TEX_DUMP", g_set.dump ? (g_data + L"\\textures_dump").c_str() : nullptr);
+    {   // HD scenery: its network comes with the game, the pictures made with it stay in the player's cache folder
+        const std::wstring net = g_dir + L"\\assets\\effects\\hd-scenery.net";
+        SetEnvironmentVariableW(L"PS2_HD_SCENERY_NET", GetFileAttributesW(net.c_str()) != INVALID_FILE_ATTRIBUTES ? net.c_str() : nullptr);
+        SetEnvironmentVariableW(L"PS2_HD_SCENERY_DIR", (g_data + L"\\cache\\hd_scenery").c_str());
+        // the films made beforehand, when there are any
+        SetEnvironmentVariableW(L"PS2_HD_FILMS_DIR", films_here() && films_made(true).count > 0 ? films_dir().c_str() : nullptr);
+    }
+    // the game's letters and numbers drawn again (gpu.cpp load_letters): used with any of the HD options on, at 2x and up
+    const std::wstring letters = g_dir + L"\\assets\\letters\\letters.txt";
+    SetEnvironmentVariableW(L"PS2_HD_LETTERS_FILE", GetFileAttributesW(letters.c_str()) != INVALID_FILE_ATTRIBUTES ? letters.c_str() : nullptr);
     SetEnvironmentVariableW(L"PS2_VU_CXX", compiler_exe().c_str());   // the compiler that comes with the game, for what is first seen while playing
     // the Xbox button icons (gpu.cpp load_button_overlays) come with the game in assets\buttons\xbox: the game's folder (cache) has none
     const std::wstring icons = g_dir + L"\\assets\\buttons\\xbox";
@@ -2020,7 +2796,7 @@ static long run_game(bool wait_and_report) {
     // Recomp Achievements (system.cpp): the recomp's id and version for the launcher; it does nothing unless RecompLauncher started the game
     std::string ver = read_text(g_dir + L"\\VERSION");
     while (!ver.empty() && (ver.back() == '\n' || ver.back() == '\r' || ver.back() == ' ')) ver.pop_back();
-    SetEnvironmentVariableW(L"PS2_ACH_ID", L"ffx-recomp");
+    SetEnvironmentVariableW(L"PS2_ACH_ID", nullptr);
     SetEnvironmentVariableW(L"PS2_ACH_VERSION", from_utf8(ver).c_str());
     // the achievement events' rules on the RAM (system.cpp achievements::events) come with the game in assets\achievements
     const std::wstring events = g_dir + L"\\assets\\achievements\\events.txt";
@@ -2034,6 +2810,8 @@ static long run_game(bool wait_and_report) {
     // Al Bhed subtitles translated: host flag 1, which switches the game's test of the primers found (patches/widescreen.toggles) as if
     // all were found, for the text only: the save keeps its primers, and the letters show in the colour of translated Al Bhed
     SetEnvironmentVariableW(L"PS2_HOST_FLAG1", g_set.albhed_text ? L"1" : nullptr);
+    // Skip films: host flag 2, for the game's window only (nothing in the translation reads it)
+    SetEnvironmentVariableW(L"PS2_HOST_FLAG2", g_set.film_skip ? L"1" : nullptr);
     // the rules always go to the game (also with none on): the quick menu's Game options switch the Cheats while the game runs
     SetEnvironmentVariableW(L"PS2_CHEATS_FILE", GetFileAttributesW(cheat_rules.c_str()) == INVALID_FILE_ATTRIBUTES ? nullptr : cheat_rules.c_str());
     // the game's options for the quick menu's Game options page (King, 19/12: from a Steam shortcut the launcher is never seen); the
@@ -2114,10 +2892,10 @@ static bool chosen_card_ok() {
     const std::vector<Card> &list = cards();
     if (g_set.gpu <= 0 || g_set.gpu > static_cast<int>(list.size())) return true;
     const Card &chosen = list[static_cast<size_t>(g_set.gpu - 1)];
-    if (chosen.own_mb >= 1024) return true;
+    if (!chosen.inside) return true;
     const Card *faster = nullptr;
     for (const Card &c : list)
-        if (c.own_mb >= 1024 && (!faster || c.own_mb > faster->own_mb)) faster = &c;
+        if (!c.inside && (!faster || c.own_mb > faster->own_mb)) faster = &c;
     if (!faster) return true;
     g_card_weak = short_card(chosen.name), g_card_strong = short_card(faster->name);
     g_card_ask = true, g_card_pick = 1, g_open = -1, g_lang_open = false, g_hover = -1;
@@ -2137,9 +2915,179 @@ static void play() {
     if (!chosen_card_ok()) return;
     launch();
 }
+// All the HD scenery (gpu.cpp make_all): the game's program with no window, on the graphics card and at the resolution chosen; it writes how far it is to a file, and ends with 0 (done), 3 (the
+// disc could not be read), 4 (the disk is full), 5 (not needed: this card makes them as they appear)
+static std::wstring scenery_tmp() { return cache_dir() + L"\\scenery-run"; }
+static DWORD WINAPI watch_scenery(void *arg) {
+    Proc *p = static_cast<Proc *>(arg);
+    const std::wstring file = scenery_tmp() + L"\\progress.txt";
+    const bool films = g_scenery_run == 2;
+    const ULONGLONG began = GetTickCount64();
+    double first = -1;
+    ULONGLONG first_at = 0;
+    for (;;) {
+        const bool ended = drain(*p);
+        double done = 0, all = 0;
+        unsigned at = 0, count = 0;
+        if (std::sscanf(read_text(file).c_str(), "%lf %lf %u %u", &done, &all, &at, &count) == 4 && all > 0) {
+            const double f = std::min(1.0, done / all);
+            const ULONGLONG now = GetTickCount64();
+            if (first < 0) first = f, first_at = now;
+            wchar_t t[200], left[100] = L"";
+            if (now - first_at > 3000 && f > first + 0.005) {
+                const double s = (now - first_at) / 1000.0 * (1.0 - f) / (f - first);
+                if (s >= 6000) std::swprintf(left, 100, T(L"  \u00b7  about %d hours left", L"  \u00b7  faltam cerca de %d horas"), static_cast<int>(s / 3600 + 0.5));
+                else if (s >= 90) std::swprintf(left, 100, T(L"  \u00b7  about %d minutes left", L"  \u00b7  faltam cerca de %d minutos"), static_cast<int>(s / 60 + 0.5));
+                else std::swprintf(left, 100, T(L"  \u00b7  about %d seconds left", L"  \u00b7  faltam cerca de %d segundos"), static_cast<int>(s / 5 + 1) * 5);
+            }
+            std::swprintf(t, 200, films ? T(L"Film %u of %u", L"Filme %u de %u") : T(L"Picture %u of %u", L"Imagem %u de %u"), at, count);
+            PostMessageW(g_win, WM_APP, static_cast<WPARAM>(f * 1000.0), reinterpret_cast<LPARAM>(new std::wstring(std::wstring(t) + left)));
+        } else if (GetTickCount64() - began < 60000)
+            PostMessageW(g_win, WM_APP, 0, reinterpret_cast<LPARAM>(new std::wstring(T(L"Reading the disc...", L"A ler o disco..."))));
+        if (WaitForSingleObject(p->process, ended ? 1000 : 200) == WAIT_OBJECT_0) break;
+    }
+    drain(*p);
+    make_dirs(saves_dir() + L"\\logs");
+    write_text(saves_dir() + (films ? L"\\logs\\hd_films.log" : L"\\logs\\hd_scenery.log"), p->text);
+    CloseHandle(p->out);
+    delete p;   // (its process is g_child: closed at WM_APP + 1)
+    PostMessageW(g_win, WM_APP + 1, 0, 0);
+    return 0;
+}
+static bool start_making(int what) {   // 1 the scenery, 2 the films
+    compare::stop();
+    save_settings();
+    const std::wstring tmp = scenery_tmp();
+    remove_tree(tmp);
+    make_dirs(tmp);
+    make_dirs(what == 2 ? films_dir() : scenery_dir());
+    std::string keys = read_text(keys_path());
+    keys = ini_set(keys, "scale", "scale = " + std::to_string(what == 2 ? 1 : kScales[scale_index()]));
+    std::vector<std::wstring> env = {L"PS2_WINDOW_HIDDEN=1", L"SDL_AUDIODRIVER=dummy", L"PS2_EE_LIVE=1", L"PS2_HD_SCENERY_NET=" + g_dir + L"\\assets\\effects\\hd-scenery.net", L"PS2_HD_SCENERY_DIR=" + scenery_dir(),
+                                     std::wstring(L"PS2_GPU_BACKEND=") + (g_set.api ? L"dx12" : L"vulkan")};
+    if (what == 2) for (const std::wstring &v : {std::wstring(L"PS2_HD_SCENERY=0"), std::wstring(L"PS2_HD_TEXTURES=0"), std::wstring(L"PS2_FILM_HD=2"), L"PS2_HD_FILMS_ALL=" + disc_arg(), L"PS2_HD_FILMS_DIR=" + films_dir(), L"PS2_HD_FILMS_PROGRESS=" + tmp + L"\\progress.txt"}) env.push_back(v);
+    else for (const std::wstring &v : {std::wstring(L"PS2_HD_SCENERY=1"), L"PS2_HD_SCENERY_ALL=" + disc_arg(), L"PS2_HD_SCENERY_PROGRESS=" + tmp + L"\\progress.txt"}) env.push_back(v);
+    write_text(tmp + L"\\keys.ini", keys);
+    Proc *p = new Proc;
+    if (!start_proc(*p, game_program(), L"--disc " + q(disc_arg()) + L" --window --pal --game-dir " + q(cache_dir()) + L" --memcard " + q(tmp + L"\\card.ps2") + L" --quick-dir " + q(tmp) + L" --no-record",
+                    env)) {
+        delete p;
+        return false;
+    }
+    g_child = p->process;
+    g_done = g_total = 0;
+    g_prog_text.clear();
+    g_prog_error.clear();
+    g_cancelled = false;
+    g_scenery_run = what;
+    g_mode = kPreparing;
+    CloseHandle(CreateThread(nullptr, 0, watch_scenery, p, 0, nullptr));
+    InvalidateRect(g_win, nullptr, FALSE);
+    return true;
+}
+static bool start_scenery() { return start_making(1); }
+static void films_ended(DWORD code) {
+    g_scenery_run = 0;
+    remove_tree(scenery_tmp());
+    films_made(true);
+    if (code == 0) {   // (they are there to be seen)
+        write_text(launcher_ini(), ini_set(read_text(launcher_ini()), "films_all", "films_all = done"));
+        g_set.film_hd = true;
+        save_settings();
+    }
+    if (g_scenery_test >= 0) { g_scenery_test = static_cast<int>(code); return; }
+    if (g_cancelled || code == 0) return;
+    MessageBoxW(g_win, code == 4 ? T(L"Stopped: less than 2 GB are free on the disk. What was made stays.", L"Parou: há menos de 2 GB livres no disco. O que foi feito fica.")
+                     : code == 3 ? T(L"The disc image could not be read to the end. What was made stays.", L"Não foi possível ler a imagem do disco até ao fim. O que foi feito fica.")
+                     : code == 6 ? T(L"This graphics card cannot make the films.", L"Esta placa gr\u00e1fica n\u00e3o consegue fazer os filmes.")
+                     : code == 8 ? T(L"This Windows could not write the films. The N editions of Windows need Microsoft's Media Feature Pack for that. What was made stays.", L"Este Windows n\u00e3o conseguiu gravar os filmes. As edi\u00e7\u00f5es N do Windows precisam do Media Feature Pack da Microsoft. O que foi feito fica.")
+                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_films.log.", L"N\u00e3o terminou. O registo est\u00e1 em recompdata\\savefiles\\logs\\hd_films.log."),
+                L"FFX Recomp", MB_ICONWARNING);
+}
+static void delete_films() {   // only the files made here (their names)
+    WIN32_FIND_DATAW fd;
+    const std::wstring dir = films_dir() + L"\\";
+    const HANDLE h = FindFirstFileW((dir + L"*-*.*").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            const std::wstring n = fd.cFileName;
+            bool ours = n.size() >= 24 && n[16] == L'-';
+            for (size_t k = 0; ours && k < 20; ++k) ours = k == 16 || (n[k] >= L'0' && n[k] <= L'9') || (k < 16 && n[k] >= L'a' && n[k] <= L'f');
+            const std::wstring rest = ours ? n.substr(20) : std::wstring();
+            if (rest == L".mp4" || rest == L".txt" || rest == L".part.mp4" || rest == L".part.txt") DeleteFileW((dir + n).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    write_text(launcher_ini(), ini_set(read_text(launcher_ini()), "films_all", "films_all = none"));
+    films_made(true);
+}
+static void scenery_ended(DWORD code) {
+    g_scenery_run = 0;
+    remove_tree(scenery_tmp());
+    scenery_made(true);
+    std::string l = read_text(launcher_ini());
+    if (code == 0) {
+        std::string v;
+        const std::string kind = std::to_string(scenery_kind()) + "x";
+        if (!ini_get(l, "scenery_all", v)) v.clear();
+        if (v.find(kind) == std::string::npos) l = ini_set(l, "scenery_all", "scenery_all = " + (v.empty() ? kind : v + " " + kind));
+    } else if (code == 5) l = ini_set(l, "scenery_fast", "scenery_fast = " + scenery_mark());
+    write_text(launcher_ini(), l);
+    if (code == 5) g_focus = 0;   // (its row goes away)
+    if (g_scenery_test >= 0) { g_scenery_test = static_cast<int>(code); return; }
+    if (g_cancelled || code == 0) return;
+    MessageBoxW(g_win, code == 5 ? T(L"Not needed on this PC: its graphics card makes each background as the room appears.", L"Não é preciso neste PC: a placa gráfica faz cada cenário no momento em que a sala aparece.")
+                     : code == 4 ? T(L"Stopped: less than 2 GB are free on the disk. What was made stays.", L"Parou: há menos de 2 GB livres no disco. O que foi feito fica.")
+                     : code == 3 ? T(L"The disc image could not be read to the end. What was made stays.", L"Não foi possível ler a imagem do disco até ao fim. O que foi feito fica.")
+                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_scenery.log.", L"Não terminou. O registo está em recompdata\\savefiles\\logs\\hd_scenery.log."),
+                L"FFX Recomp", code == 5 ? MB_ICONINFORMATION : MB_ICONWARNING);
+}
+static void delete_scenery() {   // only the pictures made here (their names), nothing else that may be in the folder
+    WIN32_FIND_DATAW fd;
+    const std::wstring dir = scenery_dir() + L"\\";
+    const HANDLE h = FindFirstFileW((dir + L"*-*-r*-*x.dds").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            unsigned long long a, b;
+            unsigned w, t, bits, k;
+            if (std::swscanf(fd.cFileName, L"%llx-%llx-r%ux%u-%8x-%ux.dds", &a, &b, &w, &t, &bits, &k) == 6 && (k == 2 || k == 4)) DeleteFileW((dir + fd.cFileName).c_str());
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    write_text(launcher_ini(), ini_set(read_text(launcher_ini()), "scenery_all", "scenery_all = none"));
+    scenery_made(true);
+}
 static void card_answer(int k) {   // the question before Play: 0 play on the chosen card, 1 Auto (the dedicated card) and play, 2 back
     g_card_ask = false;
     g_hover = -1;
+    if (g_moved.why >= 0) {   // the preset the launcher changed: 1 the one before (by its number: it stays there), else it is fine
+        if (k == 1 && g_moved.why == 5) {
+            try_60_again(), g_set.fps60 = true;
+            keep_60(true);
+        } else if (k == 1 && g_moved.why != 6) take_preset(g_moved.from), g_set.res = kPresets[g_moved.from].scale + 1;
+        g_moved = {};
+        save_settings();
+        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
+    if (g_ask_all) {   // all the HD scenery, or the films: 0 make it, 1 delete what is made, 2 back
+        const int what = g_ask_all;
+        g_ask_all = 0;
+        if (k == 0 && (what == 2 || scenery_kind())) {
+            if (!program_built()) MessageBoxW(g_win, T(L"The game has to be prepared first: press Play once.", L"Primeiro é preciso preparar o jogo: carrega uma vez em Jogar."), L"FFX Recomp", MB_ICONINFORMATION);
+            else start_making(what);
+        } else if (k == 1 && what == 2 && films_made().count) delete_films();
+        else if (k == 1 && what == 1 && scenery_made().count) delete_scenery();
+        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
+    if (g_ask60 >= 0) {   // 60 FPS: 0 at a lower resolution, 1 anyway, 2 no
+        if (k == 0) g_set.res = std::max(g_ask60, 1);   // (kScales is 1, 2, 3, 4: the choice of a resolution is its number)
+        if (k == 0 || k == 1) try_60_again(), g_set.fps60 = true, g_set.hz60 = false, save_settings();
+        g_ask60 = -1;
+        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
     if (k == 1) { g_set.gpu = 0; save_settings(); }
     if (g_win) InvalidateRect(g_win, nullptr, FALSE);
     if (k == 0 || k == 1) launch();
@@ -2179,6 +3127,8 @@ static void choose(int k) {
         else g_textures.clear();
     } else if (w.preset) {
         apply_preset(k);   // (Custom: nothing changes)
+    } else if (w.rate) {
+        set_rate(k);
     } else if (k >= 0 && k < static_cast<int>(w.values.size())) {
         if (w.value) *w.value = k;
         else set_look_index(k);
@@ -2239,6 +3189,7 @@ static void on_command(int id) {
         g_play_after = false;
         start_prepare();
     } else if (id == 902) {
+        DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false);   // (Auto forgets what it learnt, as with Default settings in the quick menu)
         g_set = default_settings();
         save_settings();
         InvalidateRect(g_win, nullptr, FALSE);
@@ -2271,6 +3222,50 @@ static void on_command(int id) {
     }
 }
 
+// The mouse went from one place to another (ids of g_hits, -1: none): the parts of the window that look different for it
+static std::vector<RECT> parts_of(int was, int id) {
+    std::vector<RECT> r;
+    const auto add = [&](RECT a, int x, int y, int wide = 0) {   // x, y: how much more around it; wide: its text is longer than the place to click
+        if (wide) a.right = std::max(a.right, a.left + static_cast<LONG>(S(static_cast<float>(wide))));
+        r.push_back({std::max(0L, a.left - x), std::max(0L, a.top - y), std::min(static_cast<LONG>(g_back.w), a.right + x), std::min(static_cast<LONG>(g_back.h), a.bottom + y)});
+    };
+    const auto row = [](int i) { return i >= 100 && i < 900 ? (i - 100) / 4 : -1; };
+    for (const Hit &h : g_hits) {
+        const bool list = h.id >= 2000 && h.id < 3000, asked = h.id >= 3200 && h.id <= 3202;
+        if (list || asked) { add(h.r, 3, 3); continue; }   // (an open list or a question: where the mouse is not, the keyboard's choice is lit)
+        if (h.id == 1999 || h.id == 3099 || h.id == 3299) continue;   // (all of the window, around those)
+        if (row(h.id) >= 0 ? row(h.id) == row(was) || row(h.id) == row(id) : h.id == was || h.id == id)
+            add(h.r, 3, row(h.id) >= 0 ? S(10) : 3, h.id == 902 || h.id == 907 ? 250 : h.id == 1101 ? 330 : 0);
+    }
+    const auto lit = [&](int i) { return row(i) >= 0 ? row(i) : g_focus; };
+    if (g_mode == kSettings && lit(was) != lit(id)) add(g_box, 0, 0);   // what the setting does
+    r.erase(std::remove_if(r.begin(), r.end(), [](const RECT &a) { return a.right <= a.left || a.bottom <= a.top; }), r.end());
+    return r;
+}
+static void mouse_over(HWND w, int id) {
+    if (id == g_hover) return;
+    const std::vector<RECT> parts = parts_of(g_hover, id);
+    g_hover = id;
+    for (const RECT &r : parts) InvalidateRect(w, &r, FALSE);
+    UpdateWindow(w);   // (at once, not when the mouse rests)
+}
+static std::vector<RECT> parts_to_draw(HWND w) {   // what Windows wants drawn again
+    std::vector<RECT> r;
+    const HRGN region = CreateRectRgn(0, 0, 0, 0);
+    if (GetUpdateRgn(w, region, FALSE) > NULLREGION) {
+        std::vector<unsigned char> data(GetRegionData(region, 0, nullptr));
+        if (!data.empty() && GetRegionData(region, static_cast<DWORD>(data.size()), reinterpret_cast<RGNDATA *>(data.data()))) {
+            const auto *d = reinterpret_cast<const RGNDATA *>(data.data());
+            const auto *a = reinterpret_cast<const RECT *>(d->Buffer);
+            r.assign(a, a + d->rdh.nCount);
+        }
+    }
+    DeleteObject(region);
+    RECT all;
+    GetClientRect(w, &all);
+    if (r.size() > 40 || (r.size() == 1 && EqualRect(&r[0], &all))) r.clear();   // (all of it)
+    return r;
+}
 static int hit(int x, int y) {
     for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it)
         if (x >= it->r.left && x < it->r.right && y >= it->r.top && y < it->r.bottom) {
@@ -2287,22 +3282,30 @@ static int hit(int x, int y) {
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_PAINT: {
+        const std::vector<RECT> parts = parts_to_draw(w);
         PAINTSTRUCT ps;
         HDC dc = BeginPaint(w, &ps);
-        paint(dc);
+        paint(dc, parts);
         EndPaint(w, &ps);
         return 0;
     }
     case WM_ERASEBKGND: return 1;
+    case WM_TIMER:   // once a second: the Picture tab's comparison shows the next choice (compare.inc)
+        if (wp == 7 && g_mode == kSettings && (g_tab == 1 || g_tab == 2 || g_tab == 5) && !g_card_ask) {
+            compare::start();
+            if (compare::tick()) InvalidateRect(w, g_open < 0 && !g_lang_open ? &g_box : nullptr, FALSE);
+        }
+        return 0;
+    case WM_APP + 9: InvalidateRect(w, g_mode == kSettings && g_open < 0 && !g_lang_open && !g_card_ask ? &g_box : nullptr, FALSE); return 0;   // a comparison is ready
     case WM_MOUSEMOVE: {
         const int h = hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (h != g_hover) { g_hover = h; InvalidateRect(w, nullptr, FALSE); }
+        mouse_over(w, h);
         TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w, 0};
         TrackMouseEvent(&t);
         SetCursor(LoadCursorW(nullptr, h >= 0 && h != 1999 && h != 3299 ? IDC_HAND : IDC_ARROW));
         return 0;
     }
-    case WM_MOUSELEAVE: g_hover = -1; InvalidateRect(w, nullptr, FALSE); return 0;
+    case WM_MOUSELEAVE: mouse_over(w, -1); return 0;
     case WM_SETCURSOR:
         if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, g_hover >= 0 && g_hover != 1999 && g_hover != 3299 ? IDC_HAND : IDC_ARROW)); return TRUE; }
         break;
@@ -2325,9 +3328,10 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (g_mode != kSettings) return 0;
         if (g_card_ask) {   // the question before Play: up / down / Tab choose, Enter / space take, Esc goes back
-            if (wp == VK_UP) g_card_pick = (g_card_pick + 2) % 3;
-            else if (wp == VK_DOWN || wp == VK_TAB) g_card_pick = (g_card_pick + 1) % 3;
-            else if (wp == VK_RETURN || wp == VK_SPACE) { card_answer(g_card_pick); return 0; }
+            const auto there = [](int k) { return g_moved.why >= 0 ? k < (g_moved.why == 6 ? 1 : 2) : !g_ask_all || k == 2 || (g_ask_all == 2 ? k == 0 || films_made().count > 0 : scenery_kind() && (k == 0 || scenery_made().count > 0)); };
+            if (wp == VK_UP) { do g_card_pick = (g_card_pick + 2) % 3; while (!there(g_card_pick)); }
+            else if (wp == VK_DOWN || wp == VK_TAB) { do g_card_pick = (g_card_pick + 1) % 3; while (!there(g_card_pick)); }
+            else if (wp == VK_RETURN || wp == VK_SPACE) { card_answer(there(g_card_pick) ? g_card_pick : 2); return 0; }
             else if (wp == VK_ESCAPE || wp == VK_BACK) { card_answer(2); return 0; }
             g_hover = -1;
             InvalidateRect(w, nullptr, FALSE);
@@ -2354,7 +3358,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (wp == VK_SPACE) { open_list(g_focus); return 0; }
         if (wp == VK_TAB || wp == VK_PRIOR || wp == VK_NEXT) {   // the next tab (Shift+Tab, Page Up: the one before)
             const bool back = wp == VK_PRIOR || (wp == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000));
-            on_command(1200 + (g_tab + (back ? kTabCount - 1 : 1)) % kTabCount);
+            on_command(1200 + tab_beside(g_tab, back ? -1 : 1));
             return 0;
         }
         if (wp == VK_UP) { g_focus = (g_focus + static_cast<int>(rows().size()) - 1) % static_cast<int>(rows().size()); InvalidateRect(w, nullptr, FALSE); }
@@ -2392,6 +3396,15 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_APP + 1: {   // the preparation ended
+        ++g_files;
+        if (g_scenery_run) {   // (or all the HD scenery)
+            DWORD code = 1;
+            if (g_child) { WaitForSingleObject(g_child, 10000); GetExitCodeProcess(g_child, &code); CloseHandle(g_child); g_child = nullptr; }
+            g_mode = kSettings;
+            InvalidateRect(w, nullptr, FALSE);
+            g_scenery_run == 2 ? films_ended(code) : scenery_ended(code);
+            return 0;
+        }
         if (g_child) { WaitForSingleObject(g_child, 10000); CloseHandle(g_child); g_child = nullptr; }
         g_mode = kSettings;
         InvalidateRect(w, nullptr, FALSE);
@@ -2413,7 +3426,10 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (g_child) { g_cancelled = true; TerminateProcess(g_child, 1); }
         DestroyWindow(w);
         return 0;
-    case WM_DESTROY: PostQuitMessage(0); return 0;
+    case WM_DESTROY:
+        compare::stop();
+        PostQuitMessage(0);
+        return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
@@ -2495,6 +3511,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (g_disc.empty() && g_iso.empty()) { say("error no disc image (--game=<file>)"); return kBuildWrongDisc; }
         const int code = build_game(disc_arg(), program_only);
         if (g_build_log) std::fclose(g_build_log);
+        std::string v;
+        if (code == 0 && !ini_get(read_text(keys_path()), "hd_world", v)) {   // no settings yet, or from before 1.0.13: this PC's preset, written before the first start, so that Recomp Launcher's settings page shows it
+            g_iso.clear(), load_iso();   // (launcher.ini's own, not --game's)
+            load_settings(), save_settings();
+        }
         return code;
     }
     // Recomp Launcher's Play opens this launcher, like a start from the folder: the HD texture folder and the choices that Recomp Launcher's
@@ -2513,6 +3534,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         else load_iso();
         load_settings();
         if (!program_built()) return kBuildNotBuilt;
+        if (g_moved.why >= 0) {   // (no window of ours here: the game says it)
+            wchar_t note[300];
+            const Card *used = used_card();
+            if (g_moved.why == 5) std::swprintf(note, 300, T(L"60 FPS turned off: this PC did not keep up", L"60 FPS desligados: este PC não acompanhava"));
+            else if (g_moved.why == 6) std::swprintf(note, 300, T(L"HD 3D world turned off: your %ls is not fast enough for it", L"Mundo 3D em HD desligado: a tua %ls não é rápida que chegue"), short_card(used ? used->name : L"").c_str());
+            else std::swprintf(note, 300, T(L"Preset changed to %ls: it fits your %ls better", L"Predefinição mudada para %ls: serve melhor à tua %ls"), preset_label(g_moved.to), short_card(used ? used->name : L"").c_str());
+            SetEnvironmentVariableW(L"PS2_START_NOTE", note);
+        }
         const long code = run_game(false);
         return code < 0 ? kBuildNotBuilt : static_cast<int>(code);
     }
@@ -2537,6 +3566,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     }
     move_to_savefiles();
     load_settings();
+    wchar_t said[MAX_PATH];
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SAY", said, MAX_PATH)) {   // (tests) the preset of this PC, and the settings as they were read; then they are written
+        const auto on = [](bool b) { return b ? "on" : "off"; };
+        const std::string t = std::string("pc=") + kPresetNames[pc_preset()] + " auto=" + std::to_string(kScales[auto_scale()]) + "x preset=" + kPresetNames[current_preset()] + " scale=" + (g_set.res ? std::to_string(kScales[g_set.res - 1]) : "auto") +
+                              " aa=" + std::to_string(g_set.aa) + " look=" + std::to_string(g_set.look) + " text=" + std::to_string(g_set.text) + " hd=" + on(g_set.hd) + (g_set.hd_auto ? "(auto)" : "") + " world=" + on(g_set.world_hd) + " films=" + on(g_set.film_hd) +
+                              " distant=" + std::to_string(g_set.distant) + " detail=" + on(g_set.detail) + " deck=" + on(g_set.deck) + " fps60=" + on(g_set.fps60) + (g_moved.why >= 0 ? std::string(" MOVED from ") + kPresetNames[g_moved.from] + ", why " + std::to_string(g_moved.why) : "") + "\n";
+        save_settings();
+        write_text(said, t);
+        return 0;
+    }
     gp::GdiplusStartupInput gsi;
     gp::GdiplusStartup(&g_gdiplus, &gsi, nullptr);
 
@@ -2562,9 +3601,139 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll"))
         if (auto set = reinterpret_cast<DwmSet>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) set(g_win, 20, &dark, sizeof dark);
     wchar_t shot[MAX_PATH];
+    if (GetEnvironmentVariableW(L"FFX_COMPARE_SHOT", shot, MAX_PATH)) {   // (tests) every comparison, made and drawn into <path>_<option>_<choice>.png
+        g_tab = 1;
+        compare::start();
+        for (int i = 0; i < 6000 && compare::g_busy; ++i) Sleep(100);
+        for (int lang = 0; lang < 2 * kLangCount; ++lang) {   // (the Picture tab, then the HD one)
+            set_lang(lang % kLangCount), g_tab = lang < kLangCount ? 1 : 5;
+            const std::vector<Row> pr = rows();
+            for (size_t i = 0; i < pr.size(); ++i) {
+                const int s = compare::set_of_row(pr[i]);
+                if (s < 0) continue;
+                g_focus = static_cast<int>(i);
+                g_hover = -1;
+                compare::g_shown = -1;
+                save_shot(std::wstring(shot) + L"_" + from_utf8(lang_code(lang % kLangCount)) + L"_" + from_utf8(compare::set_of(s).name) + L"_0.png");
+                for (size_t k = 1; lang % kLangCount == 1 && k < compare::set_of(s).shots.size(); ++k) {
+                    compare::tick();
+                    save_shot(std::wstring(shot) + L"_pt_" + from_utf8(compare::set_of(s).name) + L"_" + std::to_wstring(k) + L".png");
+                }
+            }
+        }
+        compare::stop();
+        return 0;
+    }
+    if (GetEnvironmentVariableW(L"FFX_SCENERY_TEST", shot, MAX_PATH)) {   // (tests) all the HD scenery as if asked for: stopped once, gone on with, deleted; pictures of the window and what happened into <path>_*
+        std::string told;
+        const auto tell = [&](const char *what) {
+            const SceneryMade &m = scenery_made(true);
+            std::string all, fast;
+            ini_get(read_text(launcher_ini()), "scenery_all", all), ini_get_raw(read_text(launcher_ini()), "scenery_fast", fast);
+            told += std::string(what) + ": " + std::to_string(m.count) + " pictures " + std::to_string(m.kind) + "x, " + std::to_string(static_cast<int>(m.mb)) + " MB; scenery_all=" + all + " scenery_fast=" + fast + " row=" + to_utf8(scenery_not_needed() ? L"not needed" : scenery_all_made() ? L"all made" : L"make") + " tmp=" + (exists(scenery_tmp()) ? "there" : "gone") + "\n";
+            write_text(std::wstring(shot) + L"_said.txt", told);
+        };
+        g_tab = 5, g_scenery_test = 0;
+        tell("before");
+        for (int round = 0; round < 2; ++round) {
+            const ULONGLONG began = GetTickCount64();
+            if (!start_scenery()) { told += "did not start\n"; break; }
+            int n = 0;
+            MSG msg;
+            while (g_scenery_run && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+                if (msg.message == WM_APP && n < 3 && GetTickCount64() - began > 5000u * (n + 1)) {
+                    save_shot(std::wstring(shot) + L"_" + std::to_wstring(round) + L"_" + std::to_wstring(n++) + L".png");
+                    told += "  " + std::to_string(GetTickCount64() - began) + " ms: " + std::to_string(g_done) + " " + to_utf8(g_prog_text) + "\n";
+                }
+                if (!round && n == 2 && !g_cancelled) on_command(903);   // Cancel
+            }
+            told += "  ended with " + std::to_string(g_scenery_test) + " after " + std::to_string(GetTickCount64() - began) + " ms\n";
+            tell(round ? "gone on with" : "stopped");
+        }
+        delete_scenery();
+        tell("deleted");
+        return 0;
+    }
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CHECK", shot, MAX_PATH)) {   // (tests) every way of the mouse, drawn in parts, against the whole window drawn; and what each took
+        std::string told;
+        HDC screen = GetDC(nullptr);
+        LARGE_INTEGER f;
+        QueryPerformanceFrequency(&f);
+        const auto now = [&] { LARGE_INTEGER l; QueryPerformanceCounter(&l); return 1000.0 * static_cast<double>(l.QuadPart) / static_cast<double>(f.QuadPart); };
+        const auto look = [&](HDC dc, HBITMAP b, int W, int H) {
+            std::vector<unsigned> px(static_cast<size_t>(W) * static_cast<size_t>(H));
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader, bi.bmiHeader.biWidth = W, bi.bmiHeader.biHeight = -H, bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32;
+            GdiFlush();
+            GetDIBits(dc, b, 0, static_cast<UINT>(H), px.data(), &bi, DIB_RGB_COLORS);
+            for (unsigned &p : px) p &= 0xFFFFFF;
+            return px;
+        };
+        unsigned seed = 1;
+        long long tried = 0, wrong = 0;
+        for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
+            g_scale = scale;
+            SetWindowPos(g_win, nullptr, 0, 0, S(kW) + 60, S(window_height()) + 90, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            RECT rc;
+            GetClientRect(g_win, &rc);
+            HDC a = CreateCompatibleDC(screen), b = CreateCompatibleDC(screen);
+            HBITMAP ba = CreateCompatibleBitmap(screen, rc.right, rc.bottom), bb = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
+            SelectObject(a, ba), SelectObject(b, bb);
+            double part = 0, whole = 0, worst = 0;
+            long long n = 0;
+            for (int lang = 0; lang < (scale == 1.0f ? kLangCount : 2); ++lang)
+                for (int state = 0; state < kTabCount + 5; ++state) {
+                    set_lang(lang), g_mode = kSettings, g_open = -1, g_lang_open = g_card_ask = false, g_ask_all = 0, g_ask60 = -1, g_hover = -1, g_focus = 0, g_pick = 0, g_tab = std::min(state, kTabCount - 1);
+                    if (state == kTabCount) g_tab = 1, g_open = 0;
+                    else if (state == kTabCount + 1) g_tab = 0, g_open = static_cast<int>(rows().size()) - 1;
+                    else if (state == kTabCount + 2) g_lang_open = true;
+                    else if (state == kTabCount + 3) g_tab = 1, g_card_ask = true, g_card_pick = 1, g_card_weak = L"Radeon(TM) Graphics", g_card_strong = L"RTX 4090";
+                    else if (state == kTabCount + 4) g_mode = kControls;
+                    paint(a);
+                    for (int turn = 0; turn < 60; ++turn) {
+                        const size_t k = (seed = seed * 1103515245u + 12345u) / 65536u % (g_hits.size() + 1);
+                        const int id = k < g_hits.size() ? g_hits[k].id : -1;
+                        if (id == g_hover) continue;
+                        const std::vector<RECT> parts = parts_of(g_hover, id);
+                        const double t0 = now();
+                        g_hover = id;
+                        if (!parts.empty()) paint(a, parts);
+                        const double t1 = now();
+                        paint(b);
+                        const double t2 = now();
+                        part += t1 - t0, whole += t2 - t1, worst = std::max(worst, t1 - t0), ++n, ++tried;
+                        const auto pa = look(a, ba, rc.right, rc.bottom), pb = look(b, bb, rc.right, rc.bottom);
+                        if (pa == pb) continue;
+                        ++wrong;
+                        size_t d = pa.size(), many = 0;
+                        int most = 0;
+                        for (size_t q = 0; q < pa.size(); ++q) {
+                            if (pa[q] == pb[q]) continue;
+                            d = std::min(d, q), ++many;
+                            for (int c = 0; c < 24; c += 8) most = std::max(most, std::abs(static_cast<int>(pa[q] >> c & 255) - static_cast<int>(pb[q] >> c & 255)));
+                        }
+                        if (wrong < 40) told += "scale " + std::to_string(scale) + " language " + std::to_string(lang) + " state " + std::to_string(state) + " turn " + std::to_string(turn) + " to " + std::to_string(id) + ": " + std::to_string(many) + " pixels, at most " + std::to_string(most) + " of 255, first at " + std::to_string(d % static_cast<size_t>(rc.right)) + " " + std::to_string(d / static_cast<size_t>(rc.right)) + "\n";
+                        BitBlt(a, 0, 0, rc.right, rc.bottom, b, 0, 0, SRCCOPY);
+                    }
+                }
+            char line[200];
+            std::snprintf(line, 200, "%.2f (%ld x %ld): %lld moves, %.2f ms each, worst %.2f; the whole window %.2f ms\n", static_cast<double>(scale), rc.right, rc.bottom, n, part / static_cast<double>(n), worst, whole / static_cast<double>(n));
+            told += line;
+        }
+        told += std::to_string(tried) + " moves, " + std::to_string(wrong) + " different from the whole window drawn\n";
+        write_text(shot, told);
+        return wrong ? 1 : 0;
+    }
     if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SHOT", shot, MAX_PATH)) {
         wchar_t ut[64];
         if (GetEnvironmentVariableW(L"FFX_UPDATE_TEST", ut, 64)) check_updates();   // (no network in the shots)
+        if (g_moved.why >= 0) {   // the launcher as it opens after a preset changed by itself
+            g_tab = 1, g_card_ask = true, g_card_pick = 0;
+            for (int l = 0; l < 2; ++l) set_lang(l), save_shot(std::wstring(shot) + (l ? L"_opened_pt.png" : L"_opened_en.png"));
+            g_tab = 0, g_card_ask = false, g_moved = {};
+        }
         set_lang(0);
         save_shot(std::wstring(shot) + L"_settings_en.png");
         set_lang(1);
@@ -2576,8 +3745,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             for (size_t i = 0; i < pr.size(); ++i)
                 if (pr[i].value == &g_set.res) g_focus = static_cast<int>(i);
             save_shot(std::wstring(shot) + L"_tab1_" + from_utf8(lang_code(l)) + L".png");
-            g_tab = 3, g_focus = 0;
-            save_shot(std::wstring(shot) + L"_tab3_" + from_utf8(lang_code(l)) + L".png");
+            g_tab = 5, g_focus = 0;
+            save_shot(std::wstring(shot) + L"_tab5_" + from_utf8(lang_code(l)) + L".png");
+            g_tab = 4, g_focus = 0;
+            save_shot(std::wstring(shot) + L"_tab4_" + from_utf8(lang_code(l)) + L".png");
             g_tab = 0;
         }
         set_lang(1);
@@ -2591,9 +3762,87 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             save_shot(std::wstring(shot) + L"_tab" + std::to_wstring(t) + L"_en.png");
             set_lang(1);
         }
+        for (int l = 0; l < 2; ++l) {   // the question before 60 FPS: a card inside the processor at 2x (its time as measured here: a battle, 28.8 ms)
+            set_lang(l), g_tab = 2;
+            g_card_weak = L"Radeon(TM) Graphics", g_ask60 = 1, g_ask60_now = 2, g_ask60_ms = 28.8, g_card_ask = true, g_card_pick = 0, g_hover = -1;
+            save_shot(std::wstring(shot) + (l ? L"_ask60_pt.png" : L"_ask60_en.png"));
+            g_card_ask = false, g_ask60 = -1;
+        }
+        for (int l = 0; l < kLangCount; ++l) {   // the question about all the HD scenery, and its row in focus
+            set_lang(l), g_tab = 5;
+            const std::vector<Row> fr = rows();
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].scenery) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + L"_scenery_" + from_utf8(lang_code(l)) + L".png");
+            g_ask_all = 1, g_card_ask = true, g_card_pick = 0, g_hover = -1;
+            save_shot(std::wstring(shot) + L"_sceneryask_" + from_utf8(lang_code(l)) + L".png");
+            g_ask_all = 0, g_card_ask = false, g_focus = 0;
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].films) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + L"_films_" + from_utf8(lang_code(l)) + L".png");
+            g_ask_all = 2, g_card_ask = true, g_card_pick = 0, g_hover = -1;
+            save_shot(std::wstring(shot) + L"_filmsask_" + from_utf8(lang_code(l)) + L".png");
+            g_ask_all = 0, g_card_ask = false, g_tab = 3;
+            const std::vector<Row> cr = rows();
+            for (size_t i = 0; i < cr.size(); ++i)
+                if (cr[i].value == &g_set.icons) g_focus = static_cast<int>(i);
+            const int icons_kept = g_set.icons;
+            g_set.icons = 4;
+            save_shot(std::wstring(shot) + L"_icons_" + from_utf8(lang_code(l)) + L".png");
+            g_set.icons = icons_kept, g_tab = 1, g_focus = 0;
+        }
+        for (int l = 0; l < kLangCount; ++l) {   // the Game tab with Skip films in focus, in every language
+            set_lang(l), g_tab = 0;
+            const std::vector<Row> fr = rows();
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].toggle == &g_set.film_skip) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + L"_tab0_" + from_utf8(lang_code(l)) + L".png");
+        }
+        for (int l = 0; l < kLangCount; ++l) {   // 60 Hz chosen (its warning), the list open, in every language
+            const bool f = g_set.fps60, h = g_set.hz60;
+            set_lang(l), g_tab = 2, g_focus = 0, g_set.fps60 = false, g_set.hz60 = true;
+            save_shot(std::wstring(shot) + L"_60hz_" + from_utf8(lang_code(l)) + L".png");
+            g_open = 0, g_pick = 2;
+            save_shot(std::wstring(shot) + L"_rates_" + from_utf8(lang_code(l)) + L".png");
+            g_open = -1, g_set.fps60 = f, g_set.hz60 = h;
+        }
+        set_lang(0);
+        for (int t = 0; t < kTabCount; ++t) {   // every list open: each has to fit in the window
+            g_tab = t;
+            const std::vector<Row> lr = rows();
+            for (size_t i = 0; i < lr.size(); ++i)
+                if (lists(lr[i])) {
+                    int current = -1;
+                    choices(lr[i], current);
+                    g_open = g_focus = static_cast<int>(i), g_pick = std::max(current, 0);
+                    save_shot(std::wstring(shot) + L"_list_" + std::to_wstring(t) + L"_" + std::to_wstring(i) + L".png");
+                }
+            g_open = -1, g_focus = 0;
+        }
+        for (int l = 0; l < 2; ++l) {   // the HD 3D world row in focus
+            set_lang(l), g_tab = 5;
+            const std::vector<Row> fr = rows();
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].toggle == &g_set.world_hd) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + (l ? L"_world_pt.png" : L"_world_en.png"));
+        }
+        for (int l = 0; l < 2; ++l) {   // the HD films row in focus
+            set_lang(l), g_tab = 5;
+            const std::vector<Row> fr = rows();
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].toggle == &g_set.film_hd) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + (l ? L"_filmhd_pt.png" : L"_filmhd_en.png"));
+        }
+        for (int l = 0; l < 2; ++l) {   // the 60 FPS row in focus
+            set_lang(l), g_tab = 2;
+            const std::vector<Row> fr = rows();
+            for (size_t i = 0; i < fr.size(); ++i)
+                if (fr[i].rate) g_focus = static_cast<int>(i);
+            save_shot(std::wstring(shot) + (l ? L"_60fps_pt.png" : L"_60fps_en.png"));
+        }
         {   // the Advanced tab with the Graphics card row in focus (21/12)
             set_lang(1);
-            g_tab = 3;
+            g_tab = 4;
             const std::vector<Row> ar = rows();
             for (size_t i = 0; i < ar.size(); ++i)
                 if (ar[i].value == &g_set.gpu) g_focus = static_cast<int>(i);
@@ -2614,6 +3863,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             save_shot(std::wstring(shot) + L"_cardask_mouse_pt.png");
             g_hover = -1, g_card_ask = false;
         }
+        g_tab = 1, g_card_ask = true, g_card_pick = 0, g_hover = -1;
+        for (int l = 0; l < kLangCount; ++l) {   // the preset that changed by itself: said when the launcher opens
+            set_lang(l);
+            for (const Moved &m : {Moved{2, 1, 1}, Moved{2, 1, 2}, Moved{2, 1, 3}, Moved{1, 2, 4}, Moved{2, 2, 5}, Moved{2, 2, 6}}) {
+                g_moved = m;
+                save_shot(std::wstring(shot) + L"_moved" + std::to_wstring(m.why) + L"_" + from_utf8(lang_code(l)) + L".png");
+            }
+        }
+        g_moved = {}, g_card_ask = false;
+        set_lang(1);
         {   // the Picture tab with the Resolution row in focus: its cost and the advice for the card (gpu_profile.txt)
             g_tab = 1;
             const std::vector<Row> pr = rows();
@@ -2623,6 +3882,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             set_lang(0);
             save_shot(std::wstring(shot) + L"_resolution_en.png");
             set_lang(1);
+            {   // the same with the integrated graphics chosen by hand: the VRAM box and the advice are that card's (24/12)
+                const int chosen = g_set.gpu;
+                for (size_t i = 0; i < cards().size(); ++i)
+                    if (cards()[i].inside) g_set.gpu = static_cast<int>(i) + 1;
+                save_shot(std::wstring(shot) + L"_resolution_integrated_pt.png");
+                set_lang(0);
+                save_shot(std::wstring(shot) + L"_resolution_integrated_en.png");
+                set_lang(1);
+                g_set.gpu = chosen;
+            }
             g_focus = 0;
             g_open = 0;   // the Preset list open
             int current = 0;
@@ -2656,9 +3925,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         save_shot(std::wstring(shot) + L"_progress_pt.png");
         set_lang(0);
         save_shot(std::wstring(shot) + L"_progress_en.png");
+        set_lang(1);
+        g_scenery_run = 2, g_done = 238, g_total = 1000, g_prog_text = L"Filme 12 de 49  \u00b7  faltam cerca de 19 minutos";
+        save_shot(std::wstring(shot) + L"_filmsrun_pt.png");
+        g_scenery_run = 1, g_done = 412, g_total = 1000, g_prog_text = L"Imagem 1289 de 3119  \u00b7  faltam cerca de 4 minutos";
+        save_shot(std::wstring(shot) + L"_sceneryrun_pt.png");
         gp::GdiplusShutdown(g_gdiplus);
         return 0;
     }
+    if (g_moved.why >= 0) g_tab = 1, g_card_ask = true, g_card_pick = 0;   // (the preset goes with the PC, and it changed: said once)
+    SetTimer(g_win, 7, 1000, nullptr);   // the Picture tab's comparisons (WM_TIMER)
     ShowWindow(g_win, show == SW_HIDE ? SW_SHOWNORMAL : show);
     UpdateWindow(g_win);
     update_at_start();

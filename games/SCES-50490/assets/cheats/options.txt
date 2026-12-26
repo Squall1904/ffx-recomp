@@ -2,8 +2,8 @@
 # the same ones and read what the game writes to keys.ini. One a line:
 #   flag <n> <keys.ini name> | English | Portuguese [| note in English | note in Portuguese]
 #   cheat <name in cheats.txt> <keys.ini name> | English | Portuguese [| note | nota]
+flag 2 film_skip | Skip films | Saltar filmes | Triangle (Y) twice while a film plays; nothing shows until the first press | Triângulo (Y) duas vezes durante o filme; nada aparece até à primeira vez
 flag 1 albhed_subtitles | Al Bhed subtitles translated | Legendas Al Bhed traduzidas | Al Bhed speech shown translated, in pink; your save keeps the primers you found | As falas em Al Bhed aparecem traduzidas, a rosa; o save fica com os primers que encontraste
 cheat ap2 cheat_ap2 | Double AP (cheat) | AP a dobrar (cheat) | A cheat on makes this run's achievements casual | Um cheat ligado torna casuais as conquistas desta sessão
 cheat apshare cheat_apshare | AP for the whole party (cheat) | AP para toda a equipa (cheat) | A cheat on makes this run's achievements casual | Um cheat ligado torna casuais as conquistas desta sessão
 cheat gil2 cheat_gil2 | Double gil (cheat) | Gil a dobrar (cheat) | A cheat on makes this run's achievements casual | Um cheat ligado torna casuais as conquistas desta sessão
-cheat albhed cheat_albhed | All Al Bhed Primers (cheat, added to your save) | Todos os Al Bhed Primers (cheat, no save) | Added to your save; a cheat on makes this run's achievements casual | Fica no save; um cheat ligado torna casuais as conquistas desta sessão

@@ -21,12 +21,15 @@ Other versions (for example the USA SLUS-20312) do not work with this build.
 
 How to play
 -----------
-Double-click "FFX Recomp.exe" (you can make a shortcut to it on the desktop). Its window has four tabs: Game (the disc image:
-the .iso in games\ffx, or click it to choose one in another folder; volume, Al Bhed subtitles, cheats), Picture (preset,
-picture look, anti-aliasing, picture shape, resolution, text and menus, texture detail, distant textures, full screen, Show FPS,
-Show VRAM, refresh rate), Controls (keys, button icons) and Advanced (graphics API, graphics card, HD textures, extract
-textures, the 60 Hz tip). On the right it says what the setting in focus does and costs, the video memory of your choices, and
-the resolution recommended for your graphics card. The flag at the top right chooses the language (English, Portuguese,
+Double-click "FFX Recomp.exe" (you can make a shortcut to it on the desktop). Its window has five tabs: Game (the disc image:
+the .iso in games\ffx, or click it to choose one in another folder; volume, Skip films, Al Bhed subtitles, cheats), Picture (preset,
+resolution, HD scenery (and, on slower cards, a button to make it all at once), HD 3D world, HD films (and a button to make them all at once), HD textures, anti-aliasing, picture look, text and menus, texture detail, distant
+textures), Display (frame rate, full screen, picture shape, Show FPS, Show VRAM), Controls (keys, button icons) and Advanced (graphics
+API, graphics card). The three small bars beside an option say how much it asks of the graphics card: little, some or
+a lot. On the right it says what the setting in focus does and costs, the video memory of everything that is on (an estimate), and
+the resolution recommended for your graphics card; in the Picture and HD tabs also a piece of your last quick save (F5), enlarged, with
+each choice of that setting in turn (made on your PC the first time you open the tab: about half a minute, and only again after
+a new quick save). The flag at the top right chooses the language (English, Portuguese,
 French, Spanish, German, Italian); next to the version, "Check for updates" looks on GitHub for a newer one. At the bottom: "Play", and "Compile again" (builds the game again from
 the disc, if something in recompdata was damaged). Tab / Shift+Tab or Page Up / Page Down change the tab.
 
@@ -51,21 +54,21 @@ With RecompLauncher
 
 During the game
 - F1, or L3 + R3 on the controller: the quick menu (save/load states, game speed, volume, Game options ›, Picture ›,
-  Controls ›, Default settings, Restart the game, quit). With a controller it shows the controller's buttons; L1 / R1 (or Tab)
+  Display ›, Controls ›, Default settings, Restart the game, quit). With a controller it shows the controller's buttons; L1 / R1 (or Tab)
   change the language. "Restart the game" goes back to the start of the game, as if switched on again (press it twice;
   what is not saved is lost; the memory card and achievements are kept).
 - F5: quick save state.   F8: load the last one. In the quick menu (F1), Quick load picks an older one (left / right),
   with a small picture of the moment it was saved.
 - F2: picture look.   F3: picture shape.   F6, or L3 alone on a controller: game speed (fast forward: 1x, 2x, 4x and back to 1x;
-  sound muted while faster).   F11: full screen.   « (the key left of Backspace): show FPS.
+  while faster only the music plays, at its usual speed; the voices and effects are silent, and films too).   F11: full screen.   « (the key left of Backspace): show FPS.
 - Tutorials of the menus (for example the Sphere Grid one on the Al Bhed ship): Triangle / Y twice skips them too, on any
   page (not in Zanarkand and not in battles).
-- Films (FMV): press Triangle / Y to skip. "Press [button] to skip" shows in the bottom right corner for 3 seconds when a
-  film starts; the first press shows "Press [button] again to skip", and a second press within 5 seconds ends the film.
+- Films (FMV): with "Skip films" on (launcher, Game tab, or F1 > Game options; off by default), Triangle / Y twice ends the film.
+  Nothing shows when a film starts; the first press shows "Press [button] again to skip" for 5 seconds. Off: films play to the end.
 
 Cheats (launcher, and F1 › Game options while you play; off by default): Double AP, AP for the whole party (every character who has joined gets
-the AP of the battle, fighting or not), Double gil, All Al Bhed Primers (added to your save). Tick any number of them in the list. Achievements
-earned with a cheat on count as casual.
+the AP of the battle, fighting or not), Double gil. The screen after a battle shows what you really get. Tick any number of them in the list.
+Achievements earned with a cheat on count as casual.
 
 Al Bhed subtitles translated (launcher, F1 › Game options and RecompLauncher, off by default): Al Bhed speech shows already translated, in the
 pink of learned letters, as with all 26 primers. Only what is shown changes: your save keeps the primers you found, and achievements count as usual.
@@ -79,20 +82,46 @@ Controls
   Change them in the launcher ("Controls": click a line, press the key) or in the quick menu ("Change keys").
 
 Default settings (also restored by "Default settings" in the quick menu):
-picture look Sharp, anti-aliasing SMAA, stretch, text and menus Sharpest, texture detail on, distant textures normal,
-full screen on, volume 100%, button icons Auto, show FPS off, show VRAM off, graphics card Automatic, refresh rate 50 Hz
-(the original European speed; launcher only), resolution Auto: by your main screen's height (2x up to 900 lines, 3x up to
-1200, 4x above), and at most 2x on a graphics chip inside the processor (laptops, Steam Deck). On a small screen (Steam Deck)
-the game starts on the Light preset (2x, FXAA, sharp text).
+the preset for your PC (below), stretch, full screen on, volume 100%, button icons Auto, show FPS off, show VRAM off, graphics card
+Automatic. The resolution is on Auto: by your main screen's height (2x up to 900 lines, 3x up to 1200, 4x above) and by your graphics
+card (at most 2x inside the processor or with less than 4 GB, at most 3x with less than 8 GB, a step more than the screen needs with
+8 GB or more), and a step lower by itself if the card does not keep up.
 
-Presets (launcher and F1 › Picture): Light (2x), Balanced (3x) and Quality (4x) set resolution, anti-aliasing, look and text at
-once; the one that fits your card says "recommended". Changing one setting by hand shows Custom. Changed settings are marked
-with a dot in the launcher, and "Reset this tab" puts only that tab back to the defaults.
+Presets (launcher and F1 › Picture) set resolution, anti-aliasing, look, text, texture detail, distant textures, the HD options and
+60 FPS at once. The launcher picks one the first time it opens, by your screen and your graphics card:
+- Light: 2x, FXAA, sharp text, no HD. For graphics inside the processor and cards with less than 4 GB.
+- Balanced: 3x, SMAA, HD scenery. For the other dedicated cards.
+- Quality: 4x, SMAA, smooth distant textures, everything HD (scenery, 3D world, films) and 60 FPS. For cards with 8 GB or more.
+- Steam Deck: 2x, FXAA, sharp text, HD scenery: everything the Deck takes without giving anything up.
+Until you change something, the preset goes with your PC: with another screen, another card, or a card that did not keep up, the launcher
+picks again, tells you why, and can go back with one click. If the PC does not keep up with 60 FPS, or its card is not fast enough for
+the HD 3D world, only that is turned off, and it says so too. In the list, the one that fits your PC says "recommended". Changing one of
+its settings by hand shows Custom. Changed settings are marked with a dot in the launcher, and "Reset this tab" puts only that tab back
+to the defaults.
 
+HD scenery (launcher and F1 › Picture; in the Balanced, Quality and Steam Deck presets): the painted backgrounds and crowds made sharper on your PC, from your own game, by a
+small neural network. A fast graphics card makes them as the room appears, and nothing is kept. On a slower one, integrated graphics and
+the Steam Deck included, each one is made the first time you see it, in the time the game leaves free (a second or more; until then the
+game's own picture shows), and kept in recompdata\cache\hd_scenery (about 3 MB each at 3x and 4x, less at 2x; the folder can be deleted,
+they are made again). On those cards the launcher can also make all of them in one go: "All the HD scenery at once", in the Picture
+tab. From 2x up. Where an HD texture pack has a picture, the pack's is used. Used from the next start of the game.
+HD 3D world (launcher and F1 › Picture; in the Quality preset): the same for the textures of the 3D world: characters, floors, walls and
+objects. They are made while you play, from your own game. Only with a fast dedicated graphics card; the dark screen before a
+room can last up to 0.8 s longer. From 2x up. Where an HD texture pack has a picture, the pack's is used. It goes together with HD
+scenery: turning it on turns that on too. The menus go with it: faces, windows and arrows. Used from the next start.
+With HD scenery on, at 2x and up, the game's letters, numbers, subtitles and damage numbers are drawn again too, sharp at any size.
+HD films (launcher and F1 › Picture; in the Quality preset): the films on the disc are small (640 x 416), full of compression noise, and most of
+them show stripes where something moves, because the disc mixes two pictures of the film in one. They are put back together, so fast
+scenes stay whole, and the graphics card cleans each picture and makes it larger while the film plays: four times
+on a very fast card (RTX 4090), twice on other dedicated cards. On integrated graphics they stay as they are. Used from the next start.
+"All the HD films at once" (launcher, HD tab, on Windows with a dedicated card) makes the films beforehand, four times as large,
+and keeps them in recompdata\cache\hd_films (about 7 GB; the folder can be deleted). It takes about half an hour on an RTX 4090 and
+hours on slower cards; stop when you like, the next time goes on from there. Then they play in HD with almost no work for the card.
+(Four short films of another size are always made while they play.)
 Texture detail (launcher and F1 › Picture, on by default): the last step brings out the detail inside the textures (walls,
 clothes, the ground), without halos; light on the graphics card.
 Distant textures (launcher and F1 › Picture): Smooth reads a texture seen small at four places, so floors and walls far away
-stop shimmering (about +20% graphics work; used from the next start). Normal (the default) reads it once, like the console.
+stop shimmering (about +20% graphics work; used from the next start; in the Quality preset). Normal reads it once, like the console.
 
 Show VRAM (launcher and F1 › Picture): a line in the corner with the video memory in use (the game's and the card's); under the
 FPS box when Show FPS is on.
@@ -110,14 +139,27 @@ one to try (your choice is not changed).
 Show FPS (launcher, quick menu, or the « key): a small box in the top left corner with the frames per second, the frame time
 and a line of the last frames. Green while the game keeps its own speed (50 FPS in the original 50 Hz), amber or red when it slows.
 
-50 Hz on a 60 Hz screen: one picture in five is shown twice, so motion is a bit uneven. The game says so at the start; for
-smoother motion choose 60 Hz in the launcher, or set the screen to 50 Hz if it can. "Tip for 60 Hz screens" in the launcher
-turns that note off.
+Frame rate (launcher › Display): 50 Hz (the original), 60 FPS or 60 Hz. The last two are not the same thing.
+60 FPS (also in F1 › Display; in the Quality preset): the game draws 25 pictures a second and shows each one twice. This
+makes new pictures in between, one for each refresh of a 60 Hz screen, and everything moves more smoothly. The speed of the
+game, the sound and the voices stay as they are. It takes about twice the work of the graphics card, and more of the
+processor: for a dedicated card. The launcher warns when your card may not keep up, and if the game slows down while you play,
+the new pictures stop by themselves. In the game it goes on and off at once. It is almost complete: small glitches may still appear
+now and then.
+60 Hz: the whole game runs 20% faster, at the speed of the USA version. It costs the graphics card very little, so it suits integrated
+graphics on a 60 Hz screen, but the dialogues can get out of sync.
 
-Button icons (launcher and quick menu): Auto, PlayStation or Xbox. Auto shows PlayStation buttons with a DualShock or
-DualSense, and Xbox buttons with any other controller (or none); it changes when you plug in another controller.
+50 Hz on a 60 Hz screen: one picture in five is shown twice, so motion is a bit uneven. The game says so at the start; for
+smoother motion choose 60 FPS or 60 Hz in the launcher, or set the screen to 50 Hz if it can. The line refresh_note = off in
+recompdata\savefiles\keys.ini turns that note off.
+
+Button icons (launcher and quick menu): Auto, PlayStation, Xbox, Nintendo or Keyboard. Auto shows what you are playing with: PlayStation buttons with a DualShock or
+DualSense, Nintendo ones with a Switch Pro Controller or Joy-Cons, Xbox buttons with any other controller, and your own keys when you play with the keyboard;
+it changes by itself as you change. With an HD option on, the PlayStation ones are drawn in HD.
 With Xbox icons the game's buttons, the controller on the help pages and the R1 / R2 marks of the battle order list
 (on the right) are shown as Xbox ones (RB, RT, ...).
+Nintendo layout (launcher and F1 › Controls, on by default; only for a Nintendo controller or Nintendo icons): A, on the right,
+confirms and B cancels, as in the game's Switch version. Off: the button at the bottom (B) confirms.
 
 Anti-aliasing (launcher and quick menu)
 - Off; Edges (FXAA): smooths the staircase along edges; Temporal (TAA): steadies edges that flicker when the
@@ -132,9 +174,10 @@ HD textures
 In the launcher click "HD textures" and choose the folder of a texture pack. The left arrow turns them off.
 Packs are not included: they are large (a full FFX pack is about 8 GB) and made by other people.
 - Packs made for PCSX2 work as they are: choose their "replacements" folder (.dds or .png files named by PCSX2).
-- To make your own: turn on "Extract textures (for HD packs)" and play; every texture the game draws is saved as a .png in
-  games\ffx\textures_dump (with a list, textures_index.tsv). Copy that folder, replace the .png files you want with bigger ones
-  (2x, 4x or 8x, same picture shape) and choose it as the pack.
+- To make your own: create a text file called env.txt in recompdata\savefiles with the line PS2_TEX_DUMP=C:\MyTextures (a folder
+  of yours) and play; every texture the game draws is saved there as a .png (with a list, textures_index.tsv). Delete env.txt when
+  you have them. Copy that folder, replace the .png files you want with bigger ones (2x, 4x or 8x, same picture shape) and choose
+  it as the pack.
 The new pictures are read while the game runs: one that is not ready yet is drawn with the game's own texture for a moment.
 When a texture of the game is not found in the pack by its PCSX2 name (the game can keep the same picture in more than one
 way in its video memory), it is looked for by its picture among the pack's textures of the same size: the first time this
@@ -159,10 +202,9 @@ Folders
       states\            the save states
       keys.ini           keys and options (the launcher and the quick menu write here)
       logs\              a log of each session (for troubleshooting)
-    launcher.ini         the launcher's own choices (disc image, refresh rate, graphics API, HD textures)
+    launcher.ini         the launcher's own choices (disc image, 50 or 60 Hz, graphics API, HD textures)
     build\               the game built for this PC (ps2run.exe) and build.log
     cache\               the spells and effects compiled for this PC; made again if deleted
-    textures_dump\       the textures saved by "Extract textures"
   What an earlier version kept in savefiles\ or games\ffx is moved here when the launcher starts.
 
 Nothing needs to be installed on the PC. Code the first start did not find (if any) is translated while the game runs, once.
@@ -171,6 +213,48 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.13
+- 60 FPS: new pictures in between the game's own; the game's speed, sound and voices stay as they are.
+- HD scenery: the painted backgrounds and crowds made sharper on your PC, from your own game.
+  A fast graphics card makes them itself, as the room appears; on slower cards the launcher shows "All the HD scenery at once" under HD scenery (HD tab).
+- HD 3D world: the textures of characters, floors, walls and objects made sharper on your PC while you play, and those of the menus.
+- The game's letters, numbers, subtitles and damage numbers drawn again, sharp at any size, with HD scenery on.
+- HD films: the films cleaned and made larger by the graphics card, while they play or all at once beforehand (launcher).
+- The prompts show your own keys when you play with the keyboard. PlayStation buttons in HD with an HD option on.
+- Presets with everything in them: Light (no HD), Balanced (HD scenery), Quality (everything HD and 60 FPS) and Steam Deck. The launcher
+  picks yours the first time, by your screen and graphics card.
+- Fixed: large shadows with stripes at 2x and up, such as Anima's.
+- The AP and gil cheats show what you really get on the screen after a battle. The cheat that added all the Al Bhed Primers is gone
+  ("Al Bhed subtitles translated" does it without touching your save or achievements).
+- At 2x and 4x speed the music plays on at its usual speed (it was silent). Voices, effects and films stay silent.
+- The launcher and the quick menu have a Display page. In the launcher, 50 Hz, 60 FPS and 60 Hz are one choice there ("Frame rate").
+- "Extract textures" is no longer in the launcher: see "HD textures" above for those who make packs.
+- Skip films is now an option (launcher, Game tab, and F1 > Game options), off by default: turn it on if you used to skip them.
+  The "Press [button] to skip" note at the start of every film is gone.
+- Nintendo button icons, and the Nintendo layout (A on the right confirms, as in the Switch version; can be turned off).
+- Fixed: skies and far backgrounds that shimmered at 2x and up (small squares in one picture, smooth in the next), such as the sky
+  inside Sin and Zanarkand behind the battles on the highway.
+- Fixed: thin pieces of characters that flickered between two faces, such as the tip of Kimahri's hair in the campfire scene.
+- Smooth outlines on the painted scenery at 2x and up (the crowd in the stadium, statues, railings, the airship): the layers were cut
+  in stairs of whole console pixels, now they follow the painted outline. Part of "Text and menus" (Sharp and Sharpest).
+- Painted scenery is lighter to draw (stadium 16.1 to 12.8 ms a picture on the graphics chip inside a desktop Ryzen at 2x).
+- Boss battle entries need far less from the graphics card: the big "X" (about 1 900 lines of light that all cross one spot) is
+  added up many lines at a time (the heaviest pictures: about 20 to 7 ms on an RTX 4090 at 4x, 64 to 48 ms on the graphics chip
+  inside a desktop Ryzen at 2x). The picture is the same, bit for bit.
+- HD texture packs: a room opens with its textures in place, and without drops: the pack's pictures are read while the screen is still dark.
+- HD texture packs: the line down the middle of Tidus' face in close-ups is gone (the pack's own files stay as they are).
+- HD texture packs: textures the game keeps changing a little (the letters of the subtitles, for example) no longer
+  flicker between the game's picture and the pack's.
+- Quick saves (F5) no longer stop the picture (they took 50 to 100 ms; now 5 to 7 ms). Your older ones still load; the new ones do
+  not load in older versions.
+- No stop when the game loads a part of its program for the first time.
+- The sound starts again cleanly after fast forward, a loaded quick save or a skipped film.
+- Launcher: the Picture and HD tabs compare each option's choices in a picture of your own game (your last quick save, F5), enlarged. The
+  pictures are made on your PC when you open the tab; none comes with the game.
+- Launcher: the VRAM box, "Auto" and the recommended resolution are those of the graphics card you choose.
+- Launcher: three small bars beside each option show how much it asks of the graphics card; the VRAM box adds up everything that is on, before the
+  first play too.
+
 1.0.12
 - Faster battle entries: the big "X" at the start of story battles (about 2 000 lines over the whole picture) is drawn only
   where each line is: about a third less graphics time at 4x on a fast card, and weak graphics chips no longer stall or reset there.

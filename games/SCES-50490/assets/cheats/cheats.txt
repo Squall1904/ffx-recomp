@@ -3,16 +3,19 @@
 # Yuna, Auron, Kimahri, Wakka, Lulu, Rikku; +0x10 total AP (u32), +0x14 AP towards the next Sphere Level (u32), +0x28 bit 0x10 joined.
 # Found 2026-12-18 from the user's saves: a Nemesis win (55 000 AP) raised member 1's +0x10 by 55 000 and left +0x14 at 11 000.
 
-# Double AP: every AP a character earns counts twice (the extra goes to the total and towards the next Sphere Level)
-gain  ap2      u32 0x31EAB0 stride 0x94 count 7 pair 4 times 2
+# The AP of a battle (found 2026-12-26 in the game's program, 0x1DC850 and 0x1DC888): 0x31FC70 what each member is to get (u32 each), 0x31FC28 what was there before the battle, 0x31FBF0 who was in it
+# (one byte each: the rows of the results screen), 0x31FC14 who did something in it. At the end the game takes the AP back from whoever did nothing, and the results screen hands out what is left, level by level.
 
-# AP for the whole party: AP earned by some characters in a battle is earned by every character who has joined, fighting or not
-share apshare  u32 0x31EAB0 stride 0x94 count 7 pair 4 if u8 0x18 &0x10
+# Double AP: the AP of a battle counts twice, before it is handed out (up to 1.0.12 the extra went to the totals by itself and did not show in the results)
+gain  ap2      u32 0x31FC70 stride 4 count 18 times 2
 
-# Double gil: every gil earned counts twice (gil at save data +0x3D48; the game's limit is 999 999 999)
-gain  gil2     u32 0x31D218 times 2 max 999999999
+# AP for the whole party: every character who has joined counts as one who was in the battle and did something; what was there "before" follows what is there now, so nobody loses it
+set   apshare  u8  0x31FBF0 stride 1 count 7 = 1 who u8 0x31EAC8 0x94 &0x10
+set   apshare  u8  0x31FC14 stride 1 count 7 = 1 who u8 0x31EAC8 0x94 &0x10
+copy  apshare  u32 0x31FC28 from 0x31FC70 stride 4 count 7 who u8 0x31EAC8 0x94 &0x10
 
-# Al Bhed: all 26 Al Bhed Primers (bit field at save data +0x3D10, one bit per primer; the count at +0xC4C), so all Al Bhed is translated
-set   albhed   u32 0x31D1E0 |= 0x03FFFFFF
-set   albhed   u8  0x31A11C = 26
-
+# Double gil: what each enemy leaves counts twice as it falls (0x31FCBC, the gil of the battle so far: found 2026-12-26 in the game's program, 0x1DD0BC adds to it), so the
+# results screen shows it and counts it into the total by itself. The rest of the gil earned (chests, sales, stolen) counts twice in the total (save data +0x3D48; the game's
+# limit is 999 999 999); "paid" keeps the battle's part from counting twice again. The game empties 0x31FCBC when it goes back to the field.
+gain  gil2     u32 0x31FCBC times 2 max 999999999
+gain  gil2     u32 0x31D218 times 2 max 999999999 paid u32 0x31FCBC

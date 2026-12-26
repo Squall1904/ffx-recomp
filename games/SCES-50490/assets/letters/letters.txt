@@ -1,0 +1,5 @@
+# the letters and the numbers of the game drawn by us (M PLUS 2, SIL Open Font License; see letters.LICENSE.txt)
+sheet 128 1024 198 818419b04e6a8eb3 letters.png 14 18 2
+sheet 128 256 256 1cd8252c3bf8ff9b numbers.png
+# the damage numbers (STIX Two Text Bold, SIL Open Font License; see letters.LICENSE.txt)
+cells 256 256 112 64 5 2 12 16 8406a13f33bc76f1 digits.png 84 13

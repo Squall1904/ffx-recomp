@@ -20,8 +20,9 @@ disc image while building.
 
 - The compiler that goes into the release (the game is compiled with it on the player's PC), at `deps/llvm-mingw`:
 
-      cp -r "<your LLVM-MinGW folder>" deps/llvm-mingw
-      bash framework/ps2/scripts/trim_compiler.sh deps/llvm-mingw
+      bash framework/ps2/scripts/copy_compiler.sh deps "<your LLVM-MinGW folder>"
+      bash framework/ps2/scripts/trim_compiler.sh deps/compiler
+      mv deps/compiler deps/llvm-mingw
 
 ## Build
 

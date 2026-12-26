@@ -1,12 +1,18 @@
 # Final Fantasy X: the versions of the draw program seen in play tests (gs.wgsl V_* bits as gpu.cpp raster_variant; "m": with a
-# mipmap table). The game builds them at the start beside the game (gpu.cpp warm_variants, PS2_GPU_VARIANT_LIST), so the first
-# battle entry after an update does not wait for them. Made 21/12 from the logs of the tests (descent, 20 saves, battles).
-# 23/12: most batches that carried a mipmap table now go without it (gpu.cpp mip_unused): the plain twin of every "m" version too.
+# mipmap table; "a": for shapes that only add light, the "X" of the boss battles). The game builds them at the start beside the game
+# (gpu.cpp warm_variants, PS2_GPU_VARIANT_LIST), in this order, so the first battle entry after an update does not wait for them. Made
+# 21/12 from the logs of the tests (descent, 20 saves, battles); 24/12: the "a" ones, and the ones with lines (slow to build) last.
+# 24/12 (2): "l" for big layers of painted scenery alone, and the ones without the code for cells.
+# 24/12 (3): nine more, asked for in two long sessions.
 060
 061
 062
 063
 065
+065 l
+075
+075 l
+121
 069
 06B
 06D
@@ -16,22 +22,9 @@
 07B
 07D
 07F
-0A0
-0A1
-0A9
-0E0
-0E1
-0E3
-0E9
-0EF
-0F1
-0F9
-0FD
 120
-121
 122
 123
-12F
 133
 13F
 160
@@ -39,41 +32,83 @@
 163
 165
 169
-16B
 16D
 16F
 171
 173
+175
+177
 179
-17B
 17D
 17F
+17B
+16B
+167
+17B a
+123 a
+061 a
+071 a
+163 a
+173 a
+069 a
+079 a
+133 a
+16B a
+0A1 a
+060 m
+061 m
+063 m
+065 m
+069 m
+06B m
+06D m
+071 m
+075 m
+079 m
+07D m
+07F m
+120 m
+121 m
+123 m
+12F m
+133 m
+13F m
+161 m
+163 m
+165 m
+167 m
+169 m
+16B m
+16D m
+16F m
+173 m
+175 m
+177 m
+179 m
+17B m
+17D m
+17F m
+0E0
+0E1
+0E3
+0E9
+0F1
+0F9
 1A3
-1AF
-1B3
-1BF
 1E0
 1E1
 1E2
 1E3
 1E9
 1EB
-1EF
 1F1
 1F3
 1F9
 1FB
-1FD
-060 m
-061 m
-063 m
-069 m
-06B m
-06D m
-071 m
-079 m
-07D m
-07F m
+1B3
+1F7
+0A0
+0A1
 0A0 m
 0A1 m
 0A9 m
@@ -84,23 +119,6 @@
 0EF m
 0F9 m
 0FD m
-120 m
-121 m
-123 m
-12F m
-133 m
-13F m
-161 m
-163 m
-169 m
-16B m
-16D m
-16F m
-173 m
-179 m
-17B m
-17D m
-17F m
 1A3 m
 1AF m
 1B3 m
@@ -111,6 +129,9 @@
 1EB m
 1EF m
 1F3 m
+1F5 m
+1F7 m
 1F9 m
 1FB m
 1FD m
+0F5 m

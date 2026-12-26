@@ -42,18 +42,24 @@ Everything the game writes (memory card, settings, save states, logs, the build)
   saves, as on the PS2.
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, sharp text and menus.
 - Picture shapes: the original 4:3, or stretched to fill the screen (F3).
-- 50 Hz (original PAL speed) or 60 Hz.
+- 50 Hz (original PAL speed) or 60 Hz (the whole game 20% faster, as in the USA version).
+- **60 FPS (optional):** new pictures in between the game's own; the speed of the game, the sound and the voices stay as they are. For a
+  dedicated graphics card. Almost complete: small glitches may still appear.
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
+- HD scenery and HD 3D world (optional): the painted backgrounds and the textures of the 3D world made sharper on
+  your PC, from your own game, by small neural networks on your graphics card.
 - PCSX2 HD texture packs work as they are (see below).
-- Xbox or PlayStation button icons (automatic by controller).
+- Xbox, PlayStation or Nintendo button icons (automatic by controller), with the Nintendo layout (A confirms) as an option.
 - Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), restart the game from the quick menu.
 - Launcher and quick menu in English, Portuguese, French, Spanish, German and Italian.
-- Presets (Light 2x, Balanced 3x, Quality 4x) with a recommendation for your graphics card; Texture detail; Show FPS / Show VRAM.
-- Game speed (fast forward) 2x to 4x from the quick menu, or F6 / L3 on a controller to go round 1x, 2x, 4x.
+- The launcher compares the choices of each picture option in a picture of your own game (your last quick save), made on your PC.
+- The launcher shows how heavy each option is for the graphics card, and the video memory of everything that is on.
+- Presets (Light 2x, Balanced 3x, Quality 4x, Steam Deck): the launcher picks the one for your PC the first time it opens, and says so if it has to change it; Texture detail; Show FPS / Show VRAM.
+- Game speed (fast forward) 2x to 4x from the quick menu, or F6 / L3 on a controller to go round 1x, 2x, 4x; the music keeps its usual speed.
 - Quick load in the quick menu: choose any of your quick saves, with a picture of each.
-- Skip films and menu tutorials: Triangle / Y twice.
-- Cheats in the launcher and the quick menu (off by default): Double AP, AP for the whole party, Double gil, All Al Bhed Primers.
+- Skip menu tutorials with Triangle / Y twice, and films too with "Skip films" on (off by default).
+- Cheats in the launcher and the quick menu (off by default): Double AP, AP for the whole party, Double gil.
 - Supports Recomp Achievements.
 
 See `README.txt` in the release for all options and the list of fixes.

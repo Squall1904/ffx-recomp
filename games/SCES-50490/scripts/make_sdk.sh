@@ -58,6 +58,9 @@ T=$G/build/THIRD-PARTY-NOTICES.txt
   echo "--- Recomp Achievements (in the engine) ---"; cat "$E/third_party/recompachievements/LICENSE"; echo
   echo "--- rcheevos (in Recomp Achievements) ---"; cat "$E/third_party/recompachievements/third_party/rcheevos/LICENSE"; echo
   echo "--- cJSON (in Recomp Achievements) ---"; cat "$E/third_party/recompachievements/third_party/cjson/LICENSE"; echo
+  echo "--- Real-ESRGAN (assets/effects/hd-scenery.net, hd-films.net) ---"; cat "$G/assets/effects/hd-scenery.LICENSE.txt"; echo
+  echo "--- ArtCNN (in the engine: the small network of the HD films) ---"; cat "$E/runtime/src/gs/gpu/film_net.LICENSE.txt"; echo
+  echo "--- M PLUS 2, M PLUS 1p and STIX Two Text (assets/letters) ---"; cat "$G/assets/letters/letters.LICENSE.txt"; echo
   echo "--- DirectX Shader Compiler (bin/dxcompiler.dll, bin/dxil.dll) ---"
   cat "$E/third_party/dxc/LICENCE-MIT.txt"; echo; cat "$E/third_party/dxc/LICENSE-LLVM.txt"; echo; cat "$E/third_party/dxc/LICENSE-MS.txt"; echo
   cat << 'NOTE'

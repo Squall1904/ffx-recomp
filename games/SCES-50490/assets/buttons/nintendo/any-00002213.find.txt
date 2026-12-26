@@ -1,0 +1,4 @@
+# FFX Recomp: the "R 1" / "R 2" boxes of the battle's turn list (CTB). No texels of the game here: the atlas is found by a hash of the
+# palette indices of the boxes (the same in every battle), as framework.md 4.4 says.
+size 256 256
+indices 176 224 189 234 4f51ebd0d7ead904

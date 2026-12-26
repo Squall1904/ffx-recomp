@@ -1,6 +1,6 @@
 {
   "out": "games/SCES-50490/output/FFX Recomp",
-  "zip": "ffx-recomp-1.0.12-windows-x64.zip",
+  "zip": "ffx-recomp-1.0.13-windows-x64.zip",
   "files": [
     {
       "from": "games/SCES-50490/launcher/build/FFX Recomp.exe",
@@ -63,6 +63,26 @@
     {
       "from": "games/SCES-50490/assets/buttons/xbox",
       "to": "assets/buttons/xbox"
+    },
+    {
+      "from": "games/SCES-50490/assets/buttons/nintendo",
+      "to": "assets/buttons/nintendo"
+    },
+    {
+      "from": "games/SCES-50490/assets/buttons/nintendo_b",
+      "to": "assets/buttons/nintendo_b"
+    },
+    {
+      "from": "games/SCES-50490/assets/buttons/playstation",
+      "to": "assets/buttons/playstation"
+    },
+    {
+      "from": "games/SCES-50490/assets/buttons/keyboard",
+      "to": "assets/buttons/keyboard"
+    },
+    {
+      "from": "games/SCES-50490/assets/letters",
+      "to": "assets/letters"
     },
     {
       "from": "games/SCES-50490/assets/achievements",

@@ -16,7 +16,13 @@
         }
       ],
       "check": {
-        "ids": ["SCES-50490", "SCES-50491", "SCES-50492", "SCES-50493", "SCES-50494"]
+        "ids": [
+          "SCES-50490",
+          "SCES-50491",
+          "SCES-50492",
+          "SCES-50493",
+          "SCES-50494"
+        ]
       },
       "dumps": [
         {
@@ -208,10 +214,10 @@
       "id": "scale",
       "label": "Resolution",
       "group": "Picture",
-      "help": "Times the console's resolution. Auto picks it by your screen (at most 2x on a graphics chip inside the processor, like a Steam Deck or a laptop). Higher is sharper and needs more from the graphics card.",
+      "help": "Times the console's resolution. Auto picks it by your screen and your graphics card (at most 2x on a graphics chip inside the processor or with less than 4 GB, 3x with less than 8 GB). Higher is sharper and needs more from the graphics card.",
       "choices": [
         {
-          "label": "Auto (by screen)",
+          "label": "Auto (by screen and card)",
           "set": {
             "scale": "auto"
           }
@@ -272,6 +278,81 @@
       ],
       "defaults": {
         "sharp_2d": "sharpest"
+      }
+    },
+    {
+      "id": "hd_scenery",
+      "label": "HD scenery",
+      "group": "Picture",
+      "help": "The painted backgrounds and crowds made sharper on your PC, from your own game. A fast graphics card makes them as the room appears; on others each one is made the first time it shows (a second or more). From 2x up.",
+      "choices": [
+        {
+          "label": "Auto (on with a dedicated graphics card)",
+          "set": {
+            "hd_scenery": "auto"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hd_scenery": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "hd_scenery": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "hd_scenery": "auto"
+      }
+    },
+    {
+      "id": "hd_world",
+      "label": "HD 3D world",
+      "group": "Picture",
+      "help": "The textures of the 3D world (characters, floors, walls, objects) made sharper on your PC while you play, at 2x and up. Only for a fast dedicated graphics card; rooms can take up to 0.8 s longer to open. Turns HD scenery on too. Used from the next start.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "hd_world": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "hd_world": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "hd_world": "off"
+      }
+    },
+    {
+      "id": "hd_films",
+      "label": "HD films",
+      "group": "Picture",
+      "help": "The films cleaned and made larger by your graphics card while they play, at 2x and up: four times on a very fast card (RTX 4090), twice on other dedicated cards. FFX Recomp's own launcher can also make them all beforehand. Used from the next start.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "film_hd": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "film_hd": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "film_hd": "off"
       }
     },
     {
@@ -343,6 +424,53 @@
       }
     },
     {
+      "id": "fps60",
+      "label": "60 FPS",
+      "group": "Picture",
+      "help": "New pictures in between the game's own. Good: smoother motion, with the same speed, sound and dialogues. Bad: about twice the work for the graphics card, so it is for a dedicated one. Almost complete: small glitches may still appear. Not the same as 60 Hz, and not together with it.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "fps60": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "fps60": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "fps60": "off"
+      }
+    },
+    {
+      "id": "refresh",
+      "label": "Refresh rate",
+      "group": "Picture",
+      "in": "launcher",
+      "help": "50 Hz is the European original. 60 Hz runs the whole game 20% faster, like the USA version. Good: even motion on a 60 Hz screen, light on the graphics card. Bad: the dialogues can get out of sync. For smoother motion at the same speed, use 60 FPS.",
+      "choices": [
+        {
+          "label": "50 Hz (original PAL)",
+          "set": {
+            "refresh": "50"
+          }
+        },
+        {
+          "label": "60 Hz (game 20% faster)",
+          "set": {
+            "refresh": "60"
+          }
+        }
+      ],
+      "defaults": {
+        "refresh": "50"
+      }
+    },
+    {
       "id": "fps",
       "label": "Show FPS",
       "group": "Picture",
@@ -389,34 +517,10 @@
       }
     },
     {
-      "id": "refresh",
-      "label": "Refresh rate",
-      "group": "Game",
-      "in": "launcher",
-      "help": "50 Hz is the European game's own speed, with voices in step. 60 Hz plays at the speed of the USA release.",
-      "choices": [
-        {
-          "label": "50 Hz (original PAL)",
-          "set": {
-            "refresh": "50"
-          }
-        },
-        {
-          "label": "60 Hz",
-          "set": {
-            "refresh": "60"
-          }
-        }
-      ],
-      "defaults": {
-        "refresh": "50"
-      }
-    },
-    {
       "id": "icons",
       "label": "Button icons",
       "group": "Game",
-      "help": "Auto shows the icons of the controller you use.",
+      "help": "Auto shows what you play with: the buttons of your controller, or your keys on the keyboard.",
       "choices": [
         {
           "label": "Auto",
@@ -435,10 +539,45 @@
           "set": {
             "icons": "xbox"
           }
+        },
+        {
+          "label": "Nintendo",
+          "set": {
+            "icons": "nintendo"
+          }
+        },
+        {
+          "label": "Keyboard",
+          "set": {
+            "icons": "keyboard"
+          }
         }
       ],
       "defaults": {
         "icons": "auto"
+      }
+    },
+    {
+      "id": "nintendo",
+      "label": "Nintendo layout",
+      "group": "Game",
+      "help": "With a Nintendo controller: on, A confirms, as in the game's Switch version. Off, the button at the bottom confirms.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "nintendo_layout": "on"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "nintendo_layout": "off"
+          }
+        }
+      ],
+      "defaults": {
+        "nintendo_layout": "on"
       }
     },
     {
@@ -454,6 +593,29 @@
       },
       "defaults": {
         "volume": "100"
+      }
+    },
+    {
+      "id": "film_skip",
+      "label": "Skip films",
+      "group": "Game",
+      "help": "While a film plays, press Triangle (Y) twice to skip it. Nothing shows on the film until the first press. Off: films always play to the end. Tutorials can be skipped either way.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "film_skip": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "film_skip": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "film_skip": "off"
       }
     },
     {
@@ -603,6 +765,6 @@
       "ram": "16 GB",
       "storage": "3 GB, plus about 8 GB for an optional HD texture pack"
     },
-    "notes": "The launcher measures your graphics card while you play and recommends a resolution for it. Steam Deck: Light preset (2x)."
+    "notes": "The launcher picks a preset by your screen and graphics card the first time: Light (2x), Balanced (3x, HD scenery), Quality (4x, everything HD, 60 FPS) or Steam Deck. It then measures the card while you play."
   }
 }
