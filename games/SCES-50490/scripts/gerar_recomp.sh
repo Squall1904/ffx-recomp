@@ -9,7 +9,9 @@
 #   5 output + zip                      framework/common/scripts/package.py games/SCES-50490/package.json --zip (sem código do jogo)
 #   6 teste da release                  "FFX Recomp.exe --prepare" do output (compila o jogo a partir do ISO, como no PC do jogador)
 #                                       para tests/_rl/data, depois o ps2run que fez, sem janela, 1500 frames
+# --no-disc: só o zip, sem o disco (GitHub Actions, .github/workflows/release.yml): scripts/build_engine.sh em vez dos passos 1 a 3, sem o passo 6
 set -u
+NODISC=; [ "${1:-}" != --no-disc ] || NODISC=1
 G=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)   # games/SCES-50490
 P=$(cd "$G/../.." && pwd)                            # a pasta do projecto (a que tem games/)
 # o framework: ao lado de games/ (repositório público) ou duas pastas acima (PC do autor); FFX_FRAMEWORK=<pasta> para outro sítio
@@ -34,6 +36,10 @@ if [ -f "$F/_locks/lock_build.sh" ]; then   # só no PC do autor
   trap build_lock_exit EXIT
 fi
 
+if [ -n "$NODISC" ]; then
+echo "-- 1 a 3. sem disco: só o motor (build_engine.sh; registo em registos/engine.txt)"
+LLVM_MINGW="$TC" FFX_FRAMEWORK="$F" bash "$G/scripts/build_engine.sh" > "$L/engine.txt" 2>&1 || { tail -30 "$L/engine.txt"; fail "build_engine.sh"; }
+else
 echo "-- 1. ISO"
 "${py[@]}" -I "$F/common/scripts/verify_iso.py" "$ISO" --toml "$G/game.toml" || fail "ISO"
 
@@ -59,9 +65,10 @@ t0=$(date +%s)
 ( cd "$E" && bash scripts/port.sh ffxpal "$ISO" --native-only --no-explore ) > "$L/port.txt" 2>&1 || { tail -30 "$L/port.txt"; fail "port.sh"; }
 echo "port.sh: $(( $(date +%s) - t0 )) s"; grep "^== \|round\|Play it" "$L/port.txt" | cut -c1-160
 [ -f "$B/native/ps2run.exe" ] || fail "não há build/native/ps2run.exe"
+fi
 
 echo "-- 3b. SDK da release (sem código do jogo)"
-bash "$G/scripts/make_sdk.sh" > "$L/sdk.txt" 2>&1 || { cat "$L/sdk.txt"; fail "make_sdk.sh"; }
+bash "$G/scripts/make_sdk.sh" ${NODISC:+--no-disc} > "$L/sdk.txt" 2>&1 || { cat "$L/sdk.txt"; fail "make_sdk.sh"; }
 tail -3 "$L/sdk.txt"
 
 echo "-- 4. launcher"
@@ -79,6 +86,8 @@ O="$G/output/FFX Recomp"
 "${py[@]}" -I "$F/common/scripts/package.py" "$G/package.json" --zip || fail "package.py"
 # o mesmo recomplauncher.json vai para a raiz do repositório (framework.md 8.3): sobe para o GitHub junto com o README
 if [ -d "$G/release/repo" ]; then cp "$G/release/recomplauncher.json" "$G/release/repo/recomplauncher.json" || fail "copiar recomplauncher.json para release/repo"; fi   # só no PC do autor
+
+[ -z "$NODISC" ] || { echo "== build feito sem disco, por testar $(date '+%H:%M:%S'): $O"; exit 0; }
 
 echo "-- 6. teste da release: compilar a partir do ISO (como no PC do jogador) e arrancar"
 T=$G/tests/_rl; mkdir -p "$T"
