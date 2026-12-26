@@ -79,6 +79,20 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/tools"
           cd "$RUNNER_TEMP/tools"
+          # Git Bash on the runner can come without unzip, which this step and the engine's scripts use: Python does it then
+          if ! command -v unzip > /dev/null; then
+            cat > unzip <<'SH'
+          #!/usr/bin/env bash
+          zip= dir=.
+          while [ $# -gt 0 ]; do
+            case "$1" in -d) dir=$2; shift ;; -*) ;; *) zip=$1 ;; esac
+            shift
+          done
+          exec python -I -m zipfile -e "$zip" "$dir"
+          SH
+            chmod +x unzip
+            export PATH="$PWD:$PATH"
+          fi
           get() { # <url> <sha256>
             local file=${1##*/}
             curl -fsSL --retry 5 --retry-all-errors -o "$file" "$1"
