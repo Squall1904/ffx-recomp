@@ -2489,7 +2489,16 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             if (point && abs(dv) >= abs(dy) * 0.999) {
                 uy = f32(y);
             }
-            let cx = f32(x);
+            // A compressed HD letter has fractional ends. Test each display
+            // sample at its centre and map it into this glyph alone. Adjacent
+            // cells of the sheet may contain ink right up to their edges.
+            var cx = f32(x);
+            if (is_hd_override && (data[p + 1u] & 0x800u) != 0u) {
+                cx = px + 0.5 / f32(SCALE);
+                let ratio = dx / du;
+                let inset = 0.5 / f32(1u << ((s.dec >> 28u) & 7u));
+                ux = clamp(cx, x0 + inset * ratio, x0 + dx - inset * ratio) - 0.5 * ratio;
+            }
             let cy = f32(y);
             if (SCALE > 1u && (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy))) {
                 return;
