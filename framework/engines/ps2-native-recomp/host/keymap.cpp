@@ -257,7 +257,7 @@ std::string with_scale(const std::string &file_text, int scale) { return with_li
 std::string with_taa(const std::string &file_text, bool on) { return with_line(file_text, "taa", std::string("taa = ") + (on ? "on" : "off")); }
 std::string with_fps(const std::string &file_text, bool on) { return with_line(file_text, "fps", std::string("fps = ") + (on ? "on" : "off")); }
 std::string with_vram(const std::string &file_text, bool on) { return with_line(file_text, "vram", std::string("vram = ") + (on ? "on" : "off")); }
-std::string with_vsync(const std::string &file_text, bool on) { return with_line(file_text, "vsync", std::string("vsync = ") + (on ? "on" : "off")); }
+std::string with_vsync(const std::string &file_text, int how) { return with_line(file_text, "vsync", std::string("vsync = ") + (how == 2 ? "always" : how ? "on" : "off")); }
 std::string with_nintendo(const std::string &file_text, bool on) { return with_line(file_text, "nintendolayout", std::string("nintendo_layout = ") + (on ? "on" : "off")); }
 std::string with_detail(const std::string &file_text, bool on) { return with_line(file_text, "detail", std::string("detail = ") + (on ? "on" : "off")); }
 std::string with_hd_scenery(const std::string &file_text, int pick) { return with_line(file_text, "hdscenery", std::string("hd_scenery = ") + (pick < 0 ? "auto" : pick ? "on" : "off")); }
@@ -532,9 +532,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         }
         if (name == "vsync") {
             const std::string v = squash(value);
-            if (v == "on" || v == "1" || v == "yes") config.vsync = 1;
+            if (v == "always") config.vsync = 2;
+            else if (v == "auto" || v == "on" || v == "1" || v == "yes") config.vsync = 1;   // ("on" is auto: what 1.0.14 wrote for everybody)
             else if (v == "off" || v == "0" || v == "no") config.vsync = 0;
-            else bad("vsync is on or off, ignored");
+            else bad("vsync is on, always or off, ignored");
             continue;
         }
         if (name == "detail") {
@@ -759,7 +760,8 @@ std::string default_file_text() {
         "# on or off (the default); the quick menu (F1) and the launcher write it here (21/12: apart from Show FPS).\n"
         "# vram = off\n"
         "\n# V-Sync: only whole pictures go to the screen, at its refresh, so nothing looks cut when it moves (tearing). off: a little\n"
-        "# less delay. on (the default) or off; the quick menu (F1) and the launcher write it here; used at once.\n"
+        "# less delay. on (the default; Auto in the menus): but not where it would make the game wait (AMD cards in Windows). always, on or off;\n"
+        "# the quick menu (F1) and the launcher write it here; used at once.\n"
         "# vsync = on\n"
         "\n# Texture detail: the last step brings out the detail inside the textures (no halos; a little more work for the graphics\n"
         "# chip). on (the default) or off; the quick menu (F1) and the launcher write it here; used at once.\n"
@@ -773,8 +775,8 @@ std::string default_file_text() {
         "# Deck, off with other integrated graphics. The quick menu (F1) and the launcher write it here; used when the game starts.\n"
         "# hd_scenery = auto\n"
         "\n# HD 3D world: the textures of the 3D world (characters, floors, walls, objects) made sharper on this PC while you play, at 2x and\n"
-        "# up. on or off (the default). For a fast dedicated graphics card. The quick menu (F1) and the launcher write it here; used when the\n"
-        "# game starts.\n"
+        "# up. on or off (the default). A fast graphics card has them ready as a room opens, a middle one adds them little by little, a slow one\n"
+        "# cannot make them. The quick menu (F1) and the launcher write it here; used when the game starts.\n"
         "# hd_world = off\n"
         "\n# HD films: the films made sharper on this PC while they play. on or off (the default). For a dedicated graphics card. The quick menu\n"
         "# (F1) and the launcher write it here; used when the game starts.\n"

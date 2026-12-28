@@ -53,7 +53,7 @@ Everything the game writes (memory card, settings, save states, logs, the build)
   dedicated graphics card. Almost complete: small glitches may still appear.
 - **HD (optional):** the painted scenery, the textures of the 3D world, the menus and the films are made sharper on your PC, from your
   own game, by small neural networks on your graphics card. The letters, numbers and subtitles are drawn again and stay sharp at any
-  size. The 3D world and the films need a dedicated graphics card.
+  size. The 3D world needs a fast graphics card (on a middle one its textures come in little by little), and the films a dedicated one.
 - **Five languages:** play with the English, French, German, Italian or Spanish disc, with the game's dialogue, subtitles
   and menus in your disc's language. The launcher sees which disc it is and builds the game for it.
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, sharp text and menus.

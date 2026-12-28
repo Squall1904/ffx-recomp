@@ -1010,6 +1010,10 @@ std::uint32_t g_gather_fb = ~0u;       // the picture being drawn is a page of t
 bool g_page_wide = false;              // the shape wide_hud looked at last is a page's: 21/26 wide, not 3/4 (its scissor too)
 bool g_smooth = false;                 // it is a copy of a picture, drawn larger: read between its samples, whatever the game's filter
 
+// The strip a game writes the subtitles of a film on (wide_hud): its buffer, its lines, when it was made black, and how many lines its copy goes down (up: less than none)
+std::uint32_t g_strip_fb = ~0u;
+std::int64_t g_strip = 0, g_strip_up = 0;
+std::uint64_t g_strip_at = 0;
 // The shape's vertices squeezed into `out` (true), or false to draw them as they are.
 [[gnu::noinline]] bool wide_hud(const State &s, int needed, Vertex *out) {
     // 16:9 only (stretch is the console's own picture, stretched); with bars on 2D screens those are shown in 4:3, as they are
@@ -1040,6 +1044,13 @@ bool g_smooth = false;                 // it is a copy of a picture, drawn large
     bool level = true;
     for (int i = 1; i < needed; ++i) level &= s.queue[i].z == s.queue[0].z;
     const bool window = (g_scene & 32u) && g_draw_path == 3 && textured && uv && palette && prim == 4u && depth == 2u && level;   // of a menu over a map
+    if (textured && !page && !ps2::g_options.wide_bars && g_strip_up && g_group_clock - g_strip_at <= 8 && fbp != g_strip_fb && (static_cast<std::uint32_t>(c.tex0) & 0x3FFFu) == g_strip_fb * 32u) {   // that strip onto the film
+        for (int i = 0; i < needed; ++i) out[i] = s.queue[i], out[i].y = static_cast<std::uint32_t>(std::clamp<std::int64_t>(static_cast<std::int64_t>(s.queue[i].y) + g_strip_up * 16, 0, 0xFFFF));
+#ifdef PS2_GPU
+        g_hud_marks = 0;
+#endif
+        return g_side = 0, true;
+    }
     if (!page && !one && !window) {
         if (tested && (depth >= 2u || (g_draw_path == 3 && textured && !over))) return false;   // the scene's own 2D
         if (g_as_is.load(std::memory_order_relaxed) >> ((static_cast<std::uint32_t>(g_draw_path) & 1u) << 4 | prim << 1 | (textured ? 1u : 0u)) & 1u) return false;
@@ -1056,12 +1067,19 @@ bool g_smooth = false;                 // it is a copy of a picture, drawn large
     std::int64_t lo = INT64_MAX, hi = INT64_MIN;
     for (int i = 0; i < needed; ++i) lo = std::min<std::int64_t>(lo, s.queue[i].x), hi = std::max<std::int64_t>(hi, s.queue[i].x);
     // from side to side of the 4:3 picture: fades, copies of the picture, backgrounds (a menu's are plain; its pictures as wide as that are part of the page)
-    const std::int64_t line = shown_middle_line(), top_y = static_cast<std::int64_t>((c.xyoffset >> 32) & 0xFFFFu), middle = !ps2::g_options.wide_bars && line ? top_y + line * 16 : 0;
+    const std::int64_t line = shown_middle_line(), top_y = static_cast<std::int64_t>((c.xyoffset >> 32) & 0xFFFFu), whole_middle = !ps2::g_options.wide_bars && line ? top_y + line * 16 : 0;
     std::int64_t top = INT64_MAX, low = INT64_MIN;
     for (int i = 0; i < needed; ++i) top = std::min<std::int64_t>(top, s.queue[i].y), low = std::max<std::int64_t>(low, s.queue[i].y);
+    // The subtitles of a film: written on a strip of its own, the last lines of the picture, that the game then copies onto the film. The film is cut when it is shown, so they move up with what is left of it (28/12)
+    const bool shown = fbp == g_shown_fb[0] || fbp == g_shown_fb[1];
+    if (!textured && !page && !shown && prim == 6u && line && lo <= center - width / 2 + 32 && hi >= center + width / 2 - 32 && top <= top_y + 32) g_strip_fb = fbp, g_strip = (low - top_y + 8) / 16, g_strip_at = g_group_clock, g_strip_up = 0;
+    const auto cut_when_shown = [&](std::uint32_t fb) { return fb != ~0u && g_flat_of[fb]; };
+    const bool subtitle = whole_middle && !page && textured && palette && !shown && fbp == g_strip_fb && g_group_clock - g_strip_at <= 8 && g_strip >= 32 && g_strip <= line && (cut_when_shown(g_shown_fb[0]) || cut_when_shown(g_shown_fb[1]));
+    if (subtitle) g_strip_up = static_cast<std::int64_t>(std::lround(static_cast<double>((g_strip - line) * 1600 - g_strip * 1300 - lowered(ten, (g_strip - line) * 1600 - g_strip * 1300)) / 1600.0));
+    const std::int64_t middle = subtitle ? top_y + g_strip * 13 : whole_middle;   // (its line 104 of 128: among the letters)
     const bool whole = lo <= center - width / 2 + 32 && hi >= center + width / 2 - 32, all = top <= top_y + 32 && low >= top_y + line * 32 - 32;
     if (whole && all && !((pm >> 6) & 1u)) g_flat_of[fbp] = g_scene & 1u, g_film_at[fbp] = 0;   // a picture starts
-    const bool cut = middle && g_flat_of[fbp];   // it will be cut at the top and the bottom
+    const bool cut = middle && (subtitle || g_flat_of[fbp]);   // it will be cut at the top and the bottom
     if (copy) {   // that picture was cut, a menu's is not: as much larger here
         if (!whole || !middle || cut) return false;
         for (int i = 0; i < needed; ++i) out[i] = s.queue[i], out[i].y = static_cast<std::uint32_t>(std::clamp<std::int64_t>(middle + let_out(ten, static_cast<std::int64_t>(s.queue[i].y) - middle), 0, 0xFFFF));

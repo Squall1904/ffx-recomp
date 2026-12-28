@@ -19,6 +19,36 @@ struct Place {
     std::uint32_t hi = 128;       // (mode 1) the largest alpha of the game's texture
 };
 
+// A picture laid over another one in a buffer, on the chip: w x h words of ours, their colours already multiplied by their top byte (how much they cover, 0 to 255), over the ones from word `to` on,
+// `pitch` words a row. What is below keeps its own top byte.
+class Over {
+public:
+    bool init(WGPUDevice device);
+    void release();
+    bool ready() const { return pipe_ != nullptr; }
+    void run(WGPUCommandEncoder enc, const std::vector<std::uint32_t> &words, std::uint32_t w, std::uint32_t h, WGPUBuffer out, std::uint32_t to, std::uint32_t pitch);
+
+private:
+    WGPUDevice device_ = nullptr;
+    WGPUBindGroupLayout layout_ = nullptr;
+    WGPUComputePipeline pipe_ = nullptr;
+};
+
+// Texels of a picture made larger that become like another one of their row (or of their column, `down`), averaged along it: in the buffer the picture begins at word `to`, `pitch` words a row, 2^shift pixels a texel.
+class Even {
+public:
+    struct Texel { std::uint32_t at, from; };   // at: x | y << 16; from: the other one's x (y), | 1 << 31: down
+    bool init(WGPUDevice device);
+    void release();
+    bool ready() const { return pipe_ != nullptr; }
+    void run(WGPUCommandEncoder enc, const std::vector<Texel> &texels, WGPUBuffer out, std::uint32_t to, std::uint32_t pitch, std::uint32_t shift);
+
+private:
+    WGPUDevice device_ = nullptr;
+    WGPUBindGroupLayout layout_ = nullptr;
+    WGPUComputePipeline pipe_ = nullptr;
+};
+
 struct Fill { std::uint32_t at, w, h, shift, to; };   // w x h words from word `at` on, each made 2^shift x 2^shift, to word `to`
 
 class Net {

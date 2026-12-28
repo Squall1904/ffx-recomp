@@ -59,7 +59,7 @@ struct Config {
     int refresh_note = -1;     // the note at the start on a 60 Hz screen with the game at 50 Hz: 0 off (launcher, Advanced), else on
     int fps = -1;              // the speed box (frames a second and time a frame) in the corner: 1 on, 0 off, -1 no line (off)
     int vram = -1;             // the video memory line in the corner (under the speed box when it is on): 1 on, 0 off, -1 no line (off)
-    int vsync = -1;            // whole pictures only on the screen: 1 on, 0 off, -1 no line (on)
+    int vsync = -1;            // whole pictures only on the screen: 2 always, 1 auto, 0 off, -1 no line (auto)
     int fullscreen = -1;       // full screen at the start (F11 and the quick menu write it): 1 on, 0 off, -1 when the file has no line (on)
     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
     int shape = -1;            // the picture shape (F3): 0 4:3, 1 16:9, 2 stretch to the window, 3 16:10; -1 no line
@@ -98,7 +98,7 @@ std::string with_speed(const std::string &file_text, int speed);
 std::string with_fullscreen(const std::string &file_text, bool on);
 std::string with_fps(const std::string &file_text, bool on);
 std::string with_vram(const std::string &file_text, bool on);
-std::string with_vsync(const std::string &file_text, bool on);
+std::string with_vsync(const std::string &file_text, int how);
 // the 'detail' line (texture detail, used at once) and the 'distant_textures' line (smooth or normal, used at the next start)
 std::string with_detail(const std::string &file_text, bool on);
 std::string with_nintendo(const std::string &file_text, bool on);  // the 'nintendo_layout' line

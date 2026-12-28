@@ -126,6 +126,7 @@ Presets (launcher and F1 › Picture) set resolution, anti-aliasing, look, text,
 - Balanced: 3x, SMAA, HD scenery. For the other dedicated cards.
 - Quality: 4x, SMAA, smooth distant textures, everything HD (scenery, 3D world, films) and 60 FPS. For cards with 8 GB or more.
 - Steam Deck: 2x, FXAA, sharp text, HD scenery, a 16:10 picture: everything the Deck takes without giving anything up.
+  With a European disc, set the Deck's screen to 50 Hz (the ... button, Performance): the game runs at 50, and at 60 or 90 the motion is uneven.
 Until you change something, the preset goes with your PC: with another screen, another card, or a card that did not keep up, the launcher
 picks again, tells you why, and can go back with one click. If the PC does not keep up with 60 FPS, or its card is not fast enough for
 the HD 3D world, only that is turned off, and it says so too. In the list, the one that fits your PC says "recommended". Changing one of
@@ -189,8 +190,8 @@ graphics on a 60 Hz screen, but the dialogues can get out of sync.
 smoother motion choose 60 FPS or 60 Hz in the launcher, or set the screen to 50 Hz if it can. The line refresh_note = off in
 recompdata\savefiles\keys.ini turns that note off.
 
-V-Sync (launcher and F1 › Display; on): only whole pictures go to the screen. Off, there is a little less delay, but the picture can look cut
-in two when it moves (tearing), most of all with an AMD card.
+V-Sync (launcher and F1 › Display; Auto): only whole pictures go to the screen. Auto has it on, except on graphics cards that would make the game wait for the
+screen (AMD in Windows). On keeps it on there too. Off is the least delay, but the picture can look cut in two when it moves (tearing).
 
 Button icons (launcher and quick menu): Auto, PlayStation, Xbox, Nintendo or Keyboard. Auto shows what you are playing with: PlayStation buttons with a DualShock or
 DualSense, Nintendo ones with a Switch Pro Controller or Joy-Cons, Xbox buttons with any other controller, and your own keys when you play with the keyboard;
@@ -264,6 +265,21 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.15
+- Less delay between a button and the picture: the buttons are read right before the game uses them, not a refresh earlier, and a finished picture waits only as long as
+  your PC needs to show them evenly. With 60 FPS on, a hitch could leave the picture up to 68 ms behind the game for more than a minute: no longer.
+- Fixed, on AMD cards in Windows: with V-Sync on (new in 1.0.14), many pictures never reached the screen when the card had much to do: uneven motion, and more delay.
+  V-Sync has a new choice, Auto, which is the one from the start: off on those cards, as until 1.0.13, and on everywhere else. If the picture looks cut when it moves,
+  choose On: it now loses fewer pictures.
+- 60 FPS on a graphics card that is too slow for it: it now rests, as it already did when the game slowed down, instead of showing fewer pictures than the game itself makes.
+- Steam Deck: the game says once, and the launcher too, that the screen at 50 Hz gives the smoothest motion with a European disc.
+- Fixed: the subtitles of the films were missing in 16:9 and cut in half in 16:10. They are now where those of the other scenes are.
+- Fixed: the black line under the names in the menus had small steps with the HD options on.
+- With HD letters, the subtitles of the films have a smooth black border, as the other subtitles have. (Seen and solved first by x86ln on GitHub.)
+- The words on the buttons of the airship's map (List, Input, Search) are drawn again, in the five languages of the European discs.
+- HD 3D world can be turned on with a middle graphics card, in the launcher or in F1: its textures come in little by little. The presets still leave it off there.
+- On Intel graphics in Linux, one way of drawing that stopped the game at the start is no longer used.
+
 1.0.14
 - Much lighter to draw, above all the big effects (Demi, Ultima, the summons): a third to a half less work for the graphics card, and the same picture.
 - Smoother on slower processors: the drawing used to wait for the second showing of each picture, up to half of the time it had for the next one.

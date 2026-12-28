@@ -366,7 +366,7 @@
       "id": "hd_world",
       "label": "HD 3D world",
       "group": "Picture",
-      "help": "The textures of the 3D world (characters, floors, walls, objects) made sharper on your PC while you play, at 2x and up. Only for a fast dedicated graphics card; rooms can take up to 0.8 s longer to open. Turns HD scenery on too. Used from the next start.",
+      "help": "The textures of the 3D world (characters, floors, walls, objects) made sharper on your PC while you play, at 2x and up. A fast graphics card has them ready as a room opens (up to 0.8 s longer), a middle one adds them little by little, a slow one cannot make them. Turns HD scenery on too. Used from the next start.",
       "choices": [
         {
           "label": "Off",
@@ -585,12 +585,18 @@
       "id": "vsync",
       "label": "V-Sync",
       "group": "Picture",
-      "help": "Only whole pictures go to the screen, at its own pace. Off: a little less delay, but the picture may look cut when it moves (tearing).",
+      "help": "Only whole pictures go to the screen, at its own pace. Auto: on, but off on graphics cards that would make the game wait for the screen (AMD in Windows). Off: the least delay, but the picture may look cut when it moves (tearing).",
       "choices": [
+        {
+          "label": "Auto",
+          "set": {
+            "vsync": "on"
+          }
+        },
         {
           "label": "On",
           "set": {
-            "vsync": "on"
+            "vsync": "always"
           }
         },
         {

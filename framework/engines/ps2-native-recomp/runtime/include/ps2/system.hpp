@@ -172,6 +172,8 @@ void browser_yield();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged
+std::int64_t pads_read_at(bool taken);   // when the controller was last read, or (taken) when the buttons the game has now were (steady_clock; PS2_LAG_LOG)
+void note_pads_read();
 void set_pad_buttons(std::uint16_t pressed, int pad = 0);
 void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
 void set_pad_pressure(int button, std::uint8_t value, int pad = 0);

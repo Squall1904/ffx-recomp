@@ -296,6 +296,186 @@ bool Net::init(WGPUDevice device, WGPUQueue queue, const hdmade::Net &net, bool 
     return true;
 }
 
+const char *over_text() {
+    return "struct O { w: u32, h: u32, to: u32, pitch: u32 }\n"
+           "@group(0) @binding(0) var<storage, read> src: array<u32>;\n"
+           "@group(0) @binding(1) var<storage, read_write> dst: array<u32>;\n"
+           "@group(0) @binding(4) var<uniform> p: O;\n"
+           "@compute @workgroup_size(8, 8)\n"
+           "fn over(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+           "    if (g.x >= p.w || g.y >= p.h) { return; }\n"
+           "    let s = src[g.y * p.w + g.x];\n"
+           "    let k = 255u - (s >> 24u);\n"
+           "    if (k == 255u) { return; }\n"
+           "    let at = p.to + g.y * p.pitch + g.x;\n"
+           "    let d = dst[at];\n"
+           "    let under = (vec3<u32>(d & 255u, (d >> 8u) & 255u, (d >> 16u) & 255u) * k + 127u) / 255u;\n"
+           "    let c = min(under + vec3<u32>(s & 255u, (s >> 8u) & 255u, (s >> 16u) & 255u), vec3<u32>(255u));\n"
+           "    dst[at] = c.x | (c.y << 8u) | (c.z << 16u) | (d & 0xFF000000u);\n"
+           "}\n";
+}
+
+bool Over::init(WGPUDevice device) {
+    if (pipe_) return true;
+    device_ = device;
+    WGPUBindGroupLayoutEntry e[3];
+    const WGPUBufferBindingType kind[3] = {WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_Uniform};
+    for (std::uint32_t i = 0; i < 3; ++i) e[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, e[i].binding = i == 2 ? 4 : i, e[i].visibility = WGPUShaderStage_Compute, e[i].buffer.type = kind[i];
+    WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount = 3, ld.entries = e;
+    layout_ = wgpuDeviceCreateBindGroupLayout(device_, &ld);
+    if (!layout_) return false;
+    WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
+    src.code = view(over_text());
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &src.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(device_, &md);
+    if (!module) return release(), false;
+    WGPUPipelineLayoutDescriptor pd = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    pd.bindGroupLayoutCount = 1, pd.bindGroupLayouts = &layout_;
+    WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(device_, &pd);
+    WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    cd.layout = pl, cd.compute.module = module, cd.compute.entryPoint = view("over");
+    pipe_ = wgpuDeviceCreateComputePipeline(device_, &cd);
+    wgpuPipelineLayoutRelease(pl), wgpuShaderModuleRelease(module);
+    if (!pipe_) release();
+    return pipe_ != nullptr;
+}
+
+void Over::release() {
+    if (pipe_) wgpuComputePipelineRelease(pipe_), pipe_ = nullptr;
+    if (layout_) wgpuBindGroupLayoutRelease(layout_), layout_ = nullptr;
+}
+
+void Over::run(WGPUCommandEncoder enc, const std::vector<std::uint32_t> &words, std::uint32_t w, std::uint32_t h, WGPUBuffer out, std::uint32_t to, std::uint32_t pitch) {
+    if (!pipe_ || !w || !h || words.size() < static_cast<std::size_t>(w) * h) return;
+    const std::uint32_t p[4] = {w, h, to, pitch};
+    const auto filled = [&](const void *data, std::uint64_t bytes, WGPUBufferUsage use) {
+        WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+        d.usage = use, d.size = bytes, d.mappedAtCreation = true;
+        WGPUBuffer b = wgpuDeviceCreateBuffer(device_, &d);
+        if (!b) return b;
+        if (void *at = wgpuBufferGetMappedRange(b, 0, bytes)) std::memcpy(at, data, bytes);
+        wgpuBufferUnmap(b);
+        return b;
+    };
+    WGPUBuffer from = filled(words.data(), static_cast<std::uint64_t>(w) * h * 4, WGPUBufferUsage_Storage), what = filled(p, sizeof p, WGPUBufferUsage_Uniform);
+    if (from && what) {
+        WGPUBindGroupEntry e[3];
+        const WGPUBuffer b[3] = {from, out, what};
+        for (std::uint32_t i = 0; i < 3; ++i) e[i] = WGPU_BIND_GROUP_ENTRY_INIT, e[i].binding = i == 2 ? 4 : i, e[i].buffer = b[i], e[i].size = WGPU_WHOLE_SIZE;
+        WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+        d.layout = layout_, d.entryCount = 3, d.entries = e;
+        if (WGPUBindGroup g = wgpuDeviceCreateBindGroup(device_, &d)) {
+            WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+            wgpuComputePassEncoderSetPipeline(pass, pipe_);
+            wgpuComputePassEncoderSetBindGroup(pass, 0, g, 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(pass, (w + 7) / 8, (h + 7) / 8, 1);
+            wgpuComputePassEncoderEnd(pass);
+            wgpuComputePassEncoderRelease(pass);
+            wgpuBindGroupRelease(g);
+        }
+    }
+    if (from) wgpuBufferRelease(from);
+    if (what) wgpuBufferRelease(what);
+}
+
+const char *even_text() {
+    return "struct O { n: u32, to: u32, pitch: u32, shift: u32 }\n"
+           "@group(0) @binding(0) var<storage, read> src: array<vec2<u32>>;\n"
+           "@group(0) @binding(1) var<storage, read_write> dst: array<u32>;\n"
+           "@group(0) @binding(4) var<uniform> p: O;\n"
+           "@compute @workgroup_size(64)\n"
+           "fn even(@builtin(global_invocation_id) g: vec3<u32>) {\n"
+           "    if (g.x >= p.n) { return; }\n"
+           "    let t = src[g.x];\n"
+           "    let s = 1u << p.shift;\n"
+           "    let o = vec2<u32>(t.x & 0xFFFFu, t.x >> 16u) * s;\n"
+           "    let f = (t.y & 0xFFFFu) * s;\n"
+           "    let down = (t.y >> 31u) != 0u;\n"
+           "    let along = select(1u, p.pitch, down);\n"
+           "    let across = select(p.pitch, 1u, down);\n"
+           "    let at = p.to + o.y * p.pitch + o.x;\n"
+           "    let model = select(p.to + o.y * p.pitch + f, p.to + f * p.pitch + o.x, down);\n"
+           "    for (var k = 0u; k < s; k = k + 1u) {\n"
+           "        var sum = vec4<u32>();\n"
+           "        for (var j = 0u; j < s; j = j + 1u) { let c = dst[model + k * across + j * along]; sum = sum + ((vec4<u32>(c) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)); }\n"
+           "        let m = (sum + vec4<u32>(s / 2u)) >> vec4<u32>(p.shift);\n"
+           "        for (var j = 0u; j < s; j = j + 1u) { dst[at + k * across + j * along] = m.x | (m.y << 8u) | (m.z << 16u) | (m.w << 24u); }\n"
+           "    }\n"
+           "}\n";
+}
+
+bool Even::init(WGPUDevice device) {
+    if (pipe_) return true;
+    device_ = device;
+    WGPUBindGroupLayoutEntry e[3];
+    const WGPUBufferBindingType kind[3] = {WGPUBufferBindingType_ReadOnlyStorage, WGPUBufferBindingType_Storage, WGPUBufferBindingType_Uniform};
+    for (std::uint32_t i = 0; i < 3; ++i) e[i] = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, e[i].binding = i == 2 ? 4 : i, e[i].visibility = WGPUShaderStage_Compute, e[i].buffer.type = kind[i];
+    WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
+    ld.entryCount = 3, ld.entries = e;
+    layout_ = wgpuDeviceCreateBindGroupLayout(device_, &ld);
+    if (!layout_) return false;
+    WGPUShaderSourceWGSL src = WGPU_SHADER_SOURCE_WGSL_INIT;
+    src.code = view(even_text());
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &src.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(device_, &md);
+    if (!module) return release(), false;
+    WGPUPipelineLayoutDescriptor pd = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    pd.bindGroupLayoutCount = 1, pd.bindGroupLayouts = &layout_;
+    WGPUPipelineLayout pl = wgpuDeviceCreatePipelineLayout(device_, &pd);
+    WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+    cd.layout = pl, cd.compute.module = module, cd.compute.entryPoint = view("even");
+    pipe_ = wgpuDeviceCreateComputePipeline(device_, &cd);
+    wgpuPipelineLayoutRelease(pl), wgpuShaderModuleRelease(module);
+    if (!pipe_) release();
+    return pipe_ != nullptr;
+}
+
+void Even::release() {
+    if (pipe_) wgpuComputePipelineRelease(pipe_), pipe_ = nullptr;
+    if (layout_) wgpuBindGroupLayoutRelease(layout_), layout_ = nullptr;
+}
+
+void Even::run(WGPUCommandEncoder enc, const std::vector<Texel> &texels, WGPUBuffer out, std::uint32_t to, std::uint32_t pitch, std::uint32_t shift) {
+    if (!pipe_) return;
+    for (int down = 0; down < 2; ++down) {   // (the columns after the rows: they read what the rows wrote)
+        std::vector<Texel> some;
+        for (const Texel &t : texels) if (static_cast<int>(t.from >> 31) == down) some.push_back(t);
+        if (some.empty() || some.size() > 65535u * 64u) continue;
+        const std::uint32_t p[4] = {static_cast<std::uint32_t>(some.size()), to, pitch, shift};
+        const auto filled = [&](const void *data, std::uint64_t bytes, WGPUBufferUsage use) {
+            WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+            d.usage = use, d.size = bytes, d.mappedAtCreation = true;
+            WGPUBuffer b = wgpuDeviceCreateBuffer(device_, &d);
+            if (!b) return b;
+            if (void *at = wgpuBufferGetMappedRange(b, 0, bytes)) std::memcpy(at, data, bytes);
+            wgpuBufferUnmap(b);
+            return b;
+        };
+        WGPUBuffer from = filled(some.data(), some.size() * sizeof(Texel), WGPUBufferUsage_Storage), what = filled(p, sizeof p, WGPUBufferUsage_Uniform);
+        if (from && what) {
+            WGPUBindGroupEntry e[3];
+            const WGPUBuffer b[3] = {from, out, what};
+            for (std::uint32_t i = 0; i < 3; ++i) e[i] = WGPU_BIND_GROUP_ENTRY_INIT, e[i].binding = i == 2 ? 4 : i, e[i].buffer = b[i], e[i].size = WGPU_WHOLE_SIZE;
+            WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            d.layout = layout_, d.entryCount = 3, d.entries = e;
+            if (WGPUBindGroup g = wgpuDeviceCreateBindGroup(device_, &d)) {
+                WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
+                wgpuComputePassEncoderSetPipeline(pass, pipe_);
+                wgpuComputePassEncoderSetBindGroup(pass, 0, g, 0, nullptr);
+                wgpuComputePassEncoderDispatchWorkgroups(pass, (p[0] + 63) / 64, 1, 1);
+                wgpuComputePassEncoderEnd(pass);
+                wgpuComputePassEncoderRelease(pass);
+                wgpuBindGroupRelease(g);
+            }
+        }
+        if (from) wgpuBufferRelease(from);
+        if (what) wgpuBufferRelease(what);
+    }
+}
+
 void Net::drop_groups() {
     for (WGPUBindGroup *g : {&first_, &ab_, &ba_, &in_, &off_, &out_})
         if (*g) wgpuBindGroupRelease(*g), *g = nullptr;

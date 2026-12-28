@@ -25,6 +25,8 @@ T = {
 'off': ('désactivé', 'desactivado', 'aus', 'disattivo', 'オフ'),
 'These are the default keys already.': ('Ce sont déjà les touches par défaut.', 'Ya son las teclas predeterminadas.', 'Das sind bereits die Standardtasten.', 'Questi sono già i tasti predefiniti.', 'すでに初期設定のキーです。'),
 'The default keys are back.': ('Les touches par défaut sont rétablies.', 'Se han restaurado las teclas predeterminadas.', 'Die Standardtasten sind wiederhergestellt.', 'I tasti predefiniti sono stati ripristinati.', 'キーを初期設定に戻しました。'),
+'Preparing resolution %s': ('Préparation de la résolution %s', 'Preparando la resolución %s', 'Auflösung %s wird vorbereitet', 'Preparazione della risoluzione %s', '解像度%sをコンパイル中'),
+'getting ready': ('en préparation', 'preparando', 'wird vorbereitet', 'in preparazione', 'コンパイル中'),
 'Compiling effects ': ('Compilation des effets ', 'Compilando efectos ', 'Effekte werden kompiliert ', 'Compilazione effetti ', 'エフェクトをコンパイル中 '),
 'Resume': ('Reprendre', 'Continuar', 'Fortsetzen', 'Riprendi', '再開'),
 'Quick save': ('Sauvegarde rapide', 'Guardado rápido', 'Schnellspeichern', 'Salvataggio rapido', 'クイックセーブ'),

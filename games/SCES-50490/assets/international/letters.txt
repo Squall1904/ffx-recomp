@@ -1,5 +1,5 @@
 # the letters and the numbers of the Japanese International disc (SLPS-25088), drawn by us as those of the European ones (..\letters\letters.txt, letters.LICENSE.txt): the same, with ! + - = where this disc has them
-sheet 128 1024 198 352c0966cdfdb7ea letters-int.png 14 18 2 shade
+sheet 128 1024 198 352c0966cdfdb7ea letters-int.png 14 18 2 1 shade
 sheet 128 256 256 a54a673ae6b6a48c ../letters/numbers.png shade
 # the damage numbers
 cells 256 256 112 64 5 2 12 16 8406a13f33bc76f1 ../letters/digits.png 84 13
@@ -128,6 +128,46 @@ name 256 16 188 16 9d14182de60d6be6 ../letters/names.png 768 3648
 name 256 16 188 16 fbfb49934b2cf02d ../letters/names.png 0 3712
 name 256 16 188 16 b7ac939b421f3b33 ../letters/names.png 768 3712
 name 256 16 132 16 be74480aa11578d2 ../letters/names.png 0 3776
+# The words on the buttons of that map (List, Input, Search), over what the network makes of each button: label, as name
+label 128 32 96 30 ff4952f3225e82c6 ../letters/labels.png 0 0
+label 128 32 96 30 8ffa3f4e9ad52d4e ../letters/labels.png 0 0
+label 128 32 96 30 c00bfb472f7bcfc7 ../letters/labels.png 0 0
+label 128 32 96 30 12c4f4f63108bd82 ../letters/labels.png 384 0
+label 128 32 96 30 0648bb7f6f3a8e77 ../letters/labels.png 384 0
+label 128 32 96 30 06da24af63fbb99b ../letters/labels.png 384 0
+label 128 32 96 30 c4a599ff5f9df798 ../letters/labels.png 768 0
+label 128 32 96 30 d07c056e47f3e378 ../letters/labels.png 768 0
+label 128 32 96 30 67d1f46997b6ae55 ../letters/labels.png 768 0
+label 128 32 96 30 99bb01d2cecfaa46 ../letters/labels.png 0 120
+label 128 32 96 30 c1be857e75b417cd ../letters/labels.png 0 120
+label 128 32 96 30 2c06d8faab160170 ../letters/labels.png 0 120
+label 128 32 96 30 7b588f988b887573 ../letters/labels.png 384 120
+label 128 32 96 30 2fb04af0c790eaee ../letters/labels.png 384 120
+label 128 32 96 30 eccb28278fc3f504 ../letters/labels.png 384 120
+label 128 32 96 30 3cf8f102f06b71f7 ../letters/labels.png 768 120
+label 128 32 96 30 4e97b8427e746ec3 ../letters/labels.png 0 240
+label 128 32 96 30 ed8800d43c43dca3 ../letters/labels.png 0 240
+label 128 32 96 30 3b5d7880a1fc03ee ../letters/labels.png 384 240
+label 128 32 96 30 55ec1b5717ecfd6f ../letters/labels.png 384 240
+label 128 32 96 30 7e5c14164668511f ../letters/labels.png 384 240
+label 128 32 96 30 fd467d203fb3a789 ../letters/labels.png 768 240
+label 128 32 96 30 07abaadff0295fed ../letters/labels.png 768 240
+label 128 32 96 30 4bb09873810f5db5 ../letters/labels.png 768 240
+label 128 32 96 30 8b496c8bce159388 ../letters/labels.png 0 360
+label 128 32 96 30 59bd7a5b87fd5c37 ../letters/labels.png 0 360
+label 128 32 96 30 5977620a0c4e8149 ../letters/labels.png 0 360
+label 128 32 96 30 090502ad44d8a0ee ../letters/labels.png 384 360
+label 128 32 96 30 fb1894cdad7526a0 ../letters/labels.png 384 360
+label 128 32 96 30 a4eaa6a81e842290 ../letters/labels.png 384 360
+label 128 32 96 30 f45fcbfde1ca9deb ../letters/labels.png 768 360
+label 128 32 96 30 11a2e2702342d925 ../letters/labels.png 768 360
+label 128 32 96 30 60942752ab2c8690 ../letters/labels.png 768 360
+label 128 32 96 30 8059cba9da736874 ../letters/labels.png 0 480
+label 128 32 96 30 8f25ac08e3a20f0a ../letters/labels.png 0 480
+label 128 32 96 30 b18ebb70c53e75c9 ../letters/labels.png 0 480
+label 128 32 96 30 02eb4042a81993d9 ../letters/labels.png 384 480
+label 128 32 96 30 b4131f3715ebb769 ../letters/labels.png 384 480
+label 128 32 96 30 183ec900431b9212 ../letters/labels.png 384 480
 style slim
-sheet 128 1024 198 352c0966cdfdb7ea slim-letters-int.png 14 18 2
+sheet 128 1024 198 352c0966cdfdb7ea slim-letters-int.png 14 18 2 1
 sheet 128 256 256 a54a673ae6b6a48c ../letters/slim-numbers.png

@@ -5,7 +5,7 @@
 // {data}): savefiles (memory card, keys.ini, save states, logs), launcher.ini, build, cache.
 // Recomp Launcher: "--prepare --game=<disc> --data <folder>" builds with no window ("progress" lines on stdout), "--play --game=<disc>
 // --data <folder>" starts the game at once with the saved settings (no window of its own) and returns the game's exit code.
-// Built with llvm-mingw: clang++ -O2 -municode -mwindows -static launcher.cpp launcher_res.o -lgdiplus -o "FFX Recomp.exe"
+// Built with llvm-mingw: clang++ -O2 -municode -mwindows -static launcher.cpp launcher_res.o -lgdiplus -lole32 -luuid -lshell32 -lwinhttp -o "FFX Recomp.exe"
 // -DFFX_PAL builds the one for the European disc (SCES_504.90): it adds the 50 / 60 Hz choice (--ntsc).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <windowsx.h>
 #include <objidl.h>
+#include <winhttp.h>
 #include <shellapi.h>
 #include <shobjidl.h>
 using std::max;
@@ -227,7 +228,7 @@ struct Settings {
     bool refresh_note = true;  // the game's note at the start on a 60 Hz screen with the game at 50 Hz (keys.ini "refresh_note"; Advanced)
     bool fps = false;    // the speed box in the game's corner (keys.ini "fps"; the quick menu's "Show FPS")
     bool vram = false;   // the video memory line in the game's corner (keys.ini "vram"; the quick menu's "Show VRAM"; 21/12)
-    bool vsync = true;   // whole pictures only on the screen (keys.ini "vsync"; the quick menu's "V-Sync"; a player with an AMD card saw them cut, 27/12)
+    int vsync = 0;       // whole pictures only on the screen (keys.ini "vsync"; the quick menu's "V-Sync"): 0 auto (where the card does it without making the game wait, gpu.cpp choose_present_mode), 1 on, 2 off
     bool hd = false;     // the painted scenery made HD on this PC (keys.ini "hd_scenery"; gpu.cpp init_made), at 2x and up
     bool hd_auto = true; // ... as the graphics card asks (keys.ini "auto"): on, but off with integrated graphics; false once it was switched by hand
     bool detail = true;  // texture detail (on by default since 22/12): the last step brings out the textures' own detail (keys.ini "detail"; blit.wgsl detail_look)
@@ -375,7 +376,7 @@ static void take_preset(int p) {   // all of it but the resolution
     g_set.hd = k.hd, g_set.hd_auto = k.hd == hd_by_card();
     g_set.world_hd = k.world && !on_deck() && !no_world(), g_set.film_hd = k.film && !on_deck();
     g_set.deck = p == kPresetDeck;
-    if (g_set.deck) g_set.vsync = true;
+    if (g_set.deck && g_set.vsync == 2) g_set.vsync = 0;
     if (g_set.deck && on_deck()) g_set.shape = 2;   // (its screen's)
     g_set.fps60 = k.fps60 && !no_60();
     if (g_set.fps60 || g_set.deck) g_set.hz60 = false;   // (one or the other)
@@ -893,7 +894,10 @@ static void keep_60(bool on) {   // launcher.ini: the player wants 60 FPS even s
 }
 static bool slow_card();   // the game has measured it, and it is not fast enough for the HD 3D world (below)
 static bool full_at_4x();   // ... and 4x leaves it no room for the heavy moments (gpu.cpp card_measured)
-static bool no_world() { return slow_card(); }
+static bool world_too_slow();   // ... and not even in the middle: such a card cannot make it at all (gpu.cpp world_most). Between the two its textures come in little by little: that is the player's choice
+static bool keeps_world();   // launcher.ini "keep_world": he turned it on by hand on a card of the middle, and it stays on
+static void keep_world(bool on);
+static bool no_world() { return slow_card() && (world_too_slow() || !keeps_world()); }
 // Small cards of their own that also come with 4 GB: 3x is too much for them. Measured on a player's GTX 1050 of 4 GB (issue #3): 10.8 ms a picture at 2x and 14.9 in the heavy moments, so about 20 and 28 at 3x, and the game
 // gives 20 at 50 Hz. The model has to end where the name does or before a letter ("RX 550" is not an RX 5500).
 static bool small_card(const std::wstring &name) {
@@ -949,6 +953,7 @@ static void follow_pc(bool older, const std::string &l) {
     if (on_deck()) return;
     std::string v;
     const bool other = another_card(l);
+    if (g_set.world_hd && no_world() && !world_too_slow() && !other && ini_get(l, "preset_without", v) && v.find("world") != std::string::npos) keep_world(true);   // (off when it was written here last, and on now: turned on in the quick menu)
     if (const bool without_60 = g_set.fps60 && no_60(), without_world = g_set.world_hd && no_world(); (without_60 || without_world) && !other) {   // what this PC does not keep up with goes, when it came with the preset
         if (const int p = current_preset(); p < kPresetDeck && (g_set.res != 0 || p == pc_preset())) {
             if (without_60) g_set.fps60 = false;
@@ -961,7 +966,7 @@ static void follow_pc(bool older, const std::string &l) {
     int is[kPresetDeck];
     for (int p = 0; p < kPresetDeck; ++p) is[p] = preset_edges(p) && (older || preset_rest(p));
     g_without_60 = g_without_world = false;
-    if (other) DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false);   // (learnt on the card before)
+    if (other) DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false), keep_world(false);   // (learnt on the card before)
     for (int p = 0; p < kPresetDeck; ++p) {
         if (!is[p]) continue;
         const int now = older ? g_set.res == 0 ? pc_preset() : g_set.res == kPresets[p].scale + 1 && (p < 2 || card_class() == 3) ? p : -1
@@ -1007,7 +1012,7 @@ static void load_settings() {
     if (ini_get(k, "fullscreen", v)) g_set.fullscreen = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "fps", v)) g_set.fps = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "vram", v)) g_set.vram = v == "on" || v == "1" || v == "yes";
-    if (ini_get(k, "vsync", v)) g_set.vsync = !(v == "off" || v == "0" || v == "no");
+    if (ini_get(k, "vsync", v)) g_set.vsync = v == "off" || v == "0" || v == "no" ? 2 : v == "always" ? 1 : 0;   // ("on" is auto: what 1.0.14 wrote for everybody)
     if (ini_get(k, "detail", v)) g_set.detail = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "distanttextures", v)) g_set.distant = v == "smooth" || v == "on" || v == "1" ? 1 : 0;
     if (ini_get(k, "refreshnote", v)) g_set.refresh_note = !(v == "off" || v == "0" || v == "no");
@@ -1093,7 +1098,7 @@ static void save_settings() {
     k = ini_set(k, "fullscreen", std::string("fullscreen = ") + (g_set.fullscreen ? "on" : "off"));
     k = ini_set(k, "fps", std::string("fps = ") + (g_set.fps ? "on" : "off"));
     k = ini_set(k, "vram", std::string("vram = ") + (g_set.vram ? "on" : "off"));
-    k = ini_set(k, "vsync", std::string("vsync = ") + (g_set.vsync ? "on" : "off"));
+    k = ini_set(k, "vsync", std::string("vsync = ") + (g_set.vsync == 2 ? "off" : g_set.vsync ? "always" : "on"));
     k = ini_set(k, "hdscenery", std::string("hd_scenery = ") + (g_set.hd_auto ? "auto" : g_set.hd ? "on" : "off"));
     k = ini_set(k, "preset", std::string("preset = ") + (g_set.deck ? "deck" : "none"));   // (only the Steam Deck one has a name of its own; the others are what the lines above say)
     k = ini_set(k, "hd_world", std::string("hd_world = ") + (g_set.world_hd ? "on" : "off"));
@@ -1249,6 +1254,16 @@ static bool full_at_4x() {
     return slow_card() || (c && !c->inside && (c->name.find(L"AMD") != std::wstring::npos || c->name.find(L"Radeon") != std::wstring::npos) && card_speed(to_utf8(c->name) + ", " + (g_set.api ? "Direct3D 12" : "Vulkan") + ", ") >= 80);
 }
 static const std::string &launcher_lines() { static Kept<std::string> k; return k.get([] { return read_text(launcher_ini()); }); }
+static bool world_too_slow() {
+    const Card *c = used_card();
+    return c && card_speed(to_utf8(c->name) + ", " + (g_set.api ? "Direct3D 12" : "Vulkan") + ", ") > 400;
+}
+static bool keeps_world() { std::string v; return ini_get(launcher_lines(), "keep_world", v) && v == "on"; }
+static void keep_world(bool on) {
+    std::string v;
+    const std::string l = read_text(launcher_ini());
+    if (on || ini_get(l, "keep_world", v)) write_text(launcher_ini(), ini_set(l, "keep_world", on ? "keep_world = on" : "keep_world = off")), ++g_files;
+}
 static bool scenery_all_made() { std::string v; return ini_get(launcher_lines(), "scenery_all", v) && v.find(std::to_string(scenery_kind()) + "x") != std::string::npos && scenery_made().count > 0; }
 // ---- all the HD films at once (film_all.inc): the films are read from the disc, made and kept in cache\\hd_films, 30 seconds a file (an .mp4 and its list): then they play in HD on any card
 static std::wstring g_films_shown;   // what its row shows
@@ -1317,7 +1332,7 @@ static std::vector<Row> all_rows() {
         {T(L"Texture detail", L"Detalhe das texturas"), {}, nullptr, &g_set.detail},
         {T(L"Distant textures", L"Texturas ao longe"), {T(L"Normal", L"Normais"), T(L"Smooth", L"Suaves")}, &g_set.distant, nullptr},
         {T(L"Full screen", L"Ecrã inteiro"), {}, nullptr, &g_set.fullscreen},
-        {L"V-Sync", {}, nullptr, &g_set.vsync},
+        {L"V-Sync", {L"Auto", T(L"On", L"Ligado"), T(L"Off", L"Desligado")}, &g_set.vsync, nullptr},
         {T(L"Show FPS", L"Mostrar FPS"), {}, nullptr, &g_set.fps},
         {T(L"Show VRAM", L"Mostrar VRAM"), {}, nullptr, &g_set.vram},
     };
@@ -1410,7 +1425,7 @@ static std::vector<Row> all_rows() {
         if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip) w.tab = 0;
         else if (w.controls || w.value == &g_set.icons || w.toggle == &g_set.nintendo) w.tab = 3;
         else if (w.value == &g_set.api || w.value == &g_set.gpu) w.tab = 4;
-        else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.toggle == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
+        else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.value == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
         else if (w.folder || w.scenery || w.films || w.toggle == &g_set.hd || w.toggle == &g_set.world_hd || w.toggle == &g_set.film_hd || w.value == &g_set.letters) w.tab = 5;
         else w.tab = 1;
     }
@@ -1657,7 +1672,7 @@ static void info_for(const Row *r) {
             else fact(mem, L"+0 GB");
         };
         if (r->preset) {
-            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom.", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado.");
+            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom. For the smoothest motion with a European disc, set the screen to 50 Hz (the ... button, Performance).", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado. Para o movimento mais fluido com um disco europeu, p\u00f5e o ecr\u00e3 a 50 Hz (bot\u00e3o ..., Desempenho).");
             else say(L"Sets resolution, anti-aliasing, text, HD options and 60 FPS at once. The first one is picked for your screen and graphics card. Changing one by hand shows Custom.",
                 L"Muda de uma vez resolução, anti-aliasing, texto, opções HD e 60 FPS. A primeira é escolhida para o teu ecrã e a tua placa. Mudar uma à mão mostra Personalizado.");
             fact(T(L"Light", L"Leve"), T(L"2x · no HD", L"2x · sem HD"));
@@ -1759,8 +1774,8 @@ static void info_for(const Row *r) {
             fact(gpu, T(L"Little, as rooms open", L"Pouco, ao abrir salas"));
             if (sc >= 2) adds(memory(true, g_set.world_hd, g_set.film_hd, g_set.fps60), memory(false, g_set.world_hd, g_set.film_hd, g_set.fps60));
         } else if (r->toggle == &g_set.world_hd) {
-            say(L"The textures of the 3D world (characters, floors, walls, objects) and of the menus (faces, windows, icons) made sharper on this PC while you play, from your own game. Only with a fast dedicated graphics card; when a room opens, the dark screen can last up to 0.8 s longer. From 2x up; where an HD texture pack has a picture, the pack's is used.",
-                L"As texturas do mundo 3D (personagens, chão, paredes, objetos) e dos menus (caras, janelas, ícones) mais nítidas, feitas neste PC enquanto jogas, a partir do teu jogo. Só com uma placa gráfica dedicada rápida; ao abrir uma sala, o ecrã escuro pode durar até 0,8 s a mais. A partir de 2x; onde um pack HD tem imagem, fica a do pack.");
+            say(L"The textures of the 3D world (characters, floors, walls, objects) and of the menus (faces, windows, icons) made sharper on this PC while you play, from your own game. With a fast graphics card they are ready as a room opens (the dark screen can last up to 0.8 s longer); with a middle one they come in little by little, in its first seconds; a slow one cannot make them. From 2x up; where an HD texture pack has a picture, the pack's is used.",
+                L"As texturas do mundo 3D (personagens, chão, paredes, objetos) e dos menus (caras, janelas, ícones) mais nítidas, feitas neste PC enquanto jogas, a partir do teu jogo. Numa placa gráfica rápida já lá estão quando a sala abre (o ecrã escuro pode durar até 0,8 s a mais); numa média vão aparecendo aos poucos, nos primeiros segundos; uma lenta não as consegue fazer. A partir de 2x; onde um pack HD tem imagem, fica a do pack.");
             fact(gpu, T(L"Some, as rooms open", L"Algum, ao abrir salas"));
             if (sc >= 2) adds(memory(true, true, g_set.film_hd, g_set.fps60), memory(g_set.hd, false, g_set.film_hd, g_set.fps60));
         } else if (r->toggle == &g_set.film_hd) {
@@ -1780,9 +1795,9 @@ static void info_for(const Row *r) {
             say(L"Smooth: a texture seen small, like a floor running into the distance, is read at four places and averaged, so its pattern does not shimmer. Normal reads it once, like the console.",
                 L"Suaves: uma textura vista pequena, como um chão que se perde ao longe, é lida em quatro sítios e a média tira-lhe o tremido. Normais: lida uma vez, como na consola.");
             fact(gpu, cost_word(g_set.distant ? 1 : 0));
-        } else if (r->toggle == &g_set.vsync) {
-            say(L"Only whole pictures go to the screen, at its own pace.\n\nOff: a little less delay, but the picture may look cut when it moves (tearing).",
-                L"Só vão imagens inteiras para o ecrã, ao ritmo dele.\n\nDesligado: um pouco menos de atraso, mas a imagem pode parecer cortada quando mexe (tearing).");
+        } else if (r->value == &g_set.vsync) {
+            say(L"Only whole pictures go to the screen, at its own pace.\n\nAuto: on, but off on graphics cards that would make the game wait for the screen (AMD in Windows).\n\nOff: the least delay, but the picture may look cut when it moves (tearing).",
+                L"Só vão imagens inteiras para o ecrã, ao ritmo dele.\n\nAuto: ligado, menos nas placas gráficas que fariam o jogo esperar pelo ecrã (AMD em Windows).\n\nDesligado: o menor atraso, mas a imagem pode parecer cortada quando mexe (tearing).");
             fact(gpu, cost_word(0));
         } else if (r->toggle == &g_set.fps) {
             say(L"A box in the corner with the pictures a second and the time of each one.",
@@ -2365,7 +2380,7 @@ static void draw_chevron(gp::Graphics &g, float cx, float cy, float size, const 
 }
 
 // ---- the version, and a look for a newer one on GitHub (VODKA's launcher: "Check for updates", for those who play an old version).
-// Once a day by itself when the launcher opens, or on a click; only the release's name is read (api.github.com, urlmon), nothing is sent
+// Once a day by itself when the launcher opens, or on a click; only the release's name is read (api.github.com, WinHTTP), nothing is sent
 // but the request. FFX_UPDATE_TEST=<tag> (tests) answers with that tag without the network.
 static const wchar_t *const kRepo = L"Squall1904/ffx-recomp";
 enum UpdateState { kUpIdle, kUpChecking, kUpLatest, kUpNewer, kUpFailed };
@@ -2395,6 +2410,28 @@ static void update_answer(const std::wstring &tag) {   // newer than this one, o
     g_update = version_numbers(tag) > version_numbers(version_text()) ? kUpNewer : kUpLatest;
 }
 static long long today() { return static_cast<long long>(std::time(nullptr) / 86400); }
+// What GitHub says about the latest release, read over HTTPS into memory: no file is downloaded. Empty when there is no answer
+static std::string latest_release() {
+    std::string out;
+    const HINTERNET net = WinHttpOpen(L"FFX Recomp", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, nullptr, nullptr, 0);
+    if (!net) return out;
+    WinHttpSetTimeouts(net, 10000, 10000, 15000, 15000);
+    if (const HINTERNET host = WinHttpConnect(net, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0)) {
+        if (const HINTERNET ask = WinHttpOpenRequest(host, L"GET", (std::wstring(L"/repos/") + kRepo + L"/releases/latest").c_str(), nullptr, nullptr, nullptr, WINHTTP_FLAG_SECURE | WINHTTP_FLAG_REFRESH)) {
+            DWORD code = 0, size = sizeof code;
+            if (WinHttpSendRequest(ask, nullptr, 0, nullptr, 0, 0, 0) && WinHttpReceiveResponse(ask, nullptr) &&
+                WinHttpQueryHeaders(ask, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &code, &size, nullptr) && code == 200) {
+                char part[4096];
+                DWORD got = 0;
+                while (out.size() < 262144 && WinHttpReadData(ask, part, sizeof part, &got) && got) out.append(part, got);
+            }
+            WinHttpCloseHandle(ask);
+        }
+        WinHttpCloseHandle(host);
+    }
+    WinHttpCloseHandle(net);
+    return out;
+}
 static void check_updates() {
     if (g_update == kUpChecking) return;
     wchar_t test[64];
@@ -2403,25 +2440,12 @@ static void check_updates() {
     InvalidateRect(g_win, nullptr, FALSE);
     std::thread([] {
         std::wstring tag;
-        wchar_t dir[MAX_PATH], file[MAX_PATH];
-        if (GetTempPathW(MAX_PATH, dir) && GetTempFileNameW(dir, L"ffx", 0, file)) {
-            using Download = HRESULT(WINAPI *)(LPUNKNOWN, LPCWSTR, LPCWSTR, DWORD, LPVOID);
-            if (HMODULE um = LoadLibraryW(L"urlmon.dll")) {
-                if (auto dl = reinterpret_cast<Download>(reinterpret_cast<void *>(GetProcAddress(um, "URLDownloadToFileW")))) {
-                    const std::wstring url = std::wstring(L"https://api.github.com/repos/") + kRepo + L"/releases/latest?t=" + std::to_wstring(GetTickCount64());
-                    if (SUCCEEDED(dl(nullptr, url.c_str(), file, 0, nullptr))) {
-                        const std::string j = read_text(file);
-                        const size_t k = j.find("\"tag_name\"");
-                        const size_t colon = k == std::string::npos ? k : j.find(':', k);
-                        const size_t q1 = colon == std::string::npos ? colon : j.find('"', colon);
-                        const size_t q2 = q1 == std::string::npos ? q1 : j.find('"', q1 + 1);
-                        if (q2 != std::string::npos && q2 > q1 + 1 && q2 - q1 < 40) tag = from_utf8(j.substr(q1 + 1, q2 - q1 - 1));
-                    }
-                }
-                FreeLibrary(um);
-            }
-            DeleteFileW(file);
-        }
+        const std::string j = latest_release();
+        const size_t k = j.find("\"tag_name\"");
+        const size_t colon = k == std::string::npos ? k : j.find(':', k);
+        const size_t q1 = colon == std::string::npos ? colon : j.find('"', colon);
+        const size_t q2 = q1 == std::string::npos ? q1 : j.find('"', q1 + 1);
+        if (q2 != std::string::npos && q2 > q1 + 1 && q2 - q1 < 40) tag = from_utf8(j.substr(q1 + 1, q2 - q1 - 1));
         PostMessageW(g_win, WM_APP + 7, 0, reinterpret_cast<LPARAM>(new std::wstring(tag)));
     }).detach();
 }
@@ -2919,8 +2943,10 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                 } else if (g_moved.why == 6) {
                     std::swprintf(title60, 240, T(L"HD 3D world turned off", L"Mundo 3D em HD desligado"));
                     std::swprintf(play_on, 240, T(L"OK", L"OK"));
-                    std::swprintf(body, 700, T(L"The game measured your %ls: it is not fast enough for the HD 3D world. The rest of %ls stays on.",
-                                               L"O jogo mediu a tua %ls: não é rápida que chegue para o Mundo 3D em HD. O resto da predefinição %ls continua ligado."), card.c_str(), is);
+                    std::swprintf(body, 700, world_too_slow() ? T(L"The game measured your %ls: it is not fast enough for the HD 3D world. The rest of %ls stays on.",
+                                                                  L"O jogo mediu a tua %ls: não é rápida que chegue para o Mundo 3D em HD. O resto da predefinição %ls continua ligado.")
+                                                              : T(L"The game measured your %ls: on it, the textures of the HD 3D world come in little by little, so %ls goes without it. To have it all the same, turn it on in the HD tab, and it stays on.",
+                                                                  L"O jogo mediu a tua %ls: nela, as texturas do Mundo 3D em HD vão aparecendo aos poucos, por isso a predefinição %ls passa sem ele. Se o quiseres na mesma, liga-o no separador HD, e fica ligado."), card.c_str(), is);
                 } else if (g_moved.why == 1)
                     std::swprintf(body, 700, T(L"The last time you played, your %ls did not keep up with %ls, and the game went down to %dx by itself. %ls is lighter and fits it better.",
                                                L"Da última vez que jogaste, a tua %ls não acompanhou a predefinição %ls, e o jogo baixou sozinho para %dx. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, kScales[kPresets[g_moved.to].scale], is);
@@ -3299,6 +3325,7 @@ static void step(int row, int dir) {
 #endif
     } else if (r[row].toggle) {
         *r[row].toggle = !*r[row].toggle;
+        if (r[row].toggle == &g_set.world_hd) keep_world(g_set.world_hd && slow_card());
         if (r[row].toggle == &g_set.hd) g_set.hd_auto = false;
         if (r[row].toggle == &g_set.hd && !g_set.hd) g_set.world_hd = false;   // the 3D world goes through the network of the scenery: the two go together
         if (r[row].toggle == &g_set.world_hd && g_set.world_hd && !g_set.hd && !processor_graphics()) g_set.hd = true, g_set.hd_auto = false;
@@ -4228,7 +4255,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             wchar_t note[300];
             const Card *used = used_card();
             if (g_moved.why == 5) std::swprintf(note, 300, T(L"60 FPS turned off: this PC did not keep up", L"60 FPS desligados: este PC não acompanhava"));
-            else if (g_moved.why == 6) std::swprintf(note, 300, T(L"HD 3D world turned off: your %ls is not fast enough for it", L"Mundo 3D em HD desligado: a tua %ls não é rápida que chegue"), short_card(used ? used->name : L"").c_str());
+            else if (g_moved.why == 6) std::swprintf(note, 300, world_too_slow() ? T(L"HD 3D world turned off: your %ls is not fast enough for it", L"Mundo 3D em HD desligado: a tua %ls não é rápida que chegue") : T(L"HD 3D world off: on your %ls it comes in little by little", L"Mundo 3D em HD desligado: na tua %ls vai aparecendo aos poucos"), short_card(used ? used->name : L"").c_str());
             else std::swprintf(note, 300, T(L"Preset changed to %ls: it fits your %ls better", L"Predefinição mudada para %ls: serve melhor à tua %ls"), preset_label(g_moved.to), short_card(used ? used->name : L"").c_str());
             SetEnvironmentVariableW(L"PS2_START_NOTE", note);
         }
@@ -4426,7 +4453,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         if (GetEnvironmentVariableW(L"FFX_UPDATE_TEST", ut, 64)) check_updates();   // (no network in the shots)
         if (g_moved.why >= 0) {   // the launcher as it opens after a preset changed by itself
             g_tab = 1, g_card_ask = true, g_card_pick = 0;
-            for (int l = 0; l < 2; ++l) set_lang(l), save_shot(std::wstring(shot) + (l ? L"_opened_pt.png" : L"_opened_en.png"));
+            for (int l = 0; l < kLangCount; ++l) set_lang(l), save_shot(std::wstring(shot) + L"_opened_" + from_utf8(lang_code(l)) + L".png");
             g_tab = 0, g_card_ask = false, g_moved = {};
         }
         set_lang(0);
@@ -4519,12 +4546,12 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                 }
             g_open = -1, g_focus = 0;
         }
-        for (int l = 0; l < 2; ++l) {   // the HD 3D world row in focus
+        for (int l = 0; l < kLangCount; ++l) {   // the HD 3D world row in focus
             set_lang(l), g_tab = 5;
             const std::vector<Row> fr = rows();
             for (size_t i = 0; i < fr.size(); ++i)
                 if (fr[i].toggle == &g_set.world_hd) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + (l ? L"_world_pt.png" : L"_world_en.png"));
+            save_shot(std::wstring(shot) + L"_world_" + from_utf8(lang_code(l)) + L".png");
         }
         for (int l = 0; l < 2; ++l) {   // the HD films row in focus
             set_lang(l), g_tab = 5;

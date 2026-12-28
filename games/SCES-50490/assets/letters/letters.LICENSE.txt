@@ -3,7 +3,7 @@ own; some of the letters (A, I, M, Q, W, a, f, t, w, 3, 4, 7) are drawn by us to
 
 slim-letters.png and slim-numbers.png: the same in another design, made with the font M PLUS 2 (and M PLUS 1p for two arrows), under the same licence.
 
-names.png: the names of the places on the map of the airship, made with the font Inter (Black), under the same licence.
+names.png and labels.png: the names of the places on the map of the airship and the words on its buttons, made with the font Inter (Black), under the same licence.
 
 Copyright 2017 The Barlow Project Authors (https://github.com/jpt/barlow)
 Copyright 2021 The M+ FONTS Project Authors (https://github.com/coz-m/MPLUS_FONTS)

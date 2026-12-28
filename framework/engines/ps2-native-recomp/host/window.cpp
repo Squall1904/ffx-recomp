@@ -73,6 +73,8 @@ void set_mods(bool shown);  // the pictures of the mods the game was started wit
 std::uint32_t mods_loaded(); // ... how many mods have pictures
 void adapter_ids(std::uint32_t &vendor, std::uint32_t &device);   // the chosen card's PCI ids (0 when unknown)
 std::string adapter_name();                                        // and its name
+void note_buttons(std::uint64_t frame, std::int64_t read_at);      // ... and goes on with the buttons read then
+void set_while_waiting(void (*read)());                            // called while the drawing thread waits for the screen
 void note_emulation_wait(double ms);                               // each vblank: how long the game waited for the drawing thread
 void waits_ms(double (&out)[6]);                                   // who waited for whom since the start (the log's speed lines)
 std::uint64_t let_go();                                            // the pictures shown again that did not wait for their turn: this PC draws slowly
@@ -395,7 +397,8 @@ Uint32 g_note_until = 0;
 // show_speed keeps the numbers; menu_paint lays the box over the picture when neither the menu nor a note is shown.
 bool g_fps_on = false;
 bool g_vram_on = false;
-bool g_vsync_on = true;   // V-Sync (keys.ini "vsync", the quick menu's V-Sync): whole pictures only
+int g_vsync_pick = 1;   // V-Sync (keys.ini "vsync", the quick menu's V-Sync), whole pictures only: 0 off, 1 auto, 2 on
+void pick_vsync(int how);
 bool g_vram_refresh = false;   // Show VRAM was just switched on: the line is read at the next look, not a second later   // the video memory line in the corner (keys.ini "vram", the quick menu's Show VRAM; apart from the FPS box since 21/12)
 bool key_is_bound(int scancode);   // a game button has this key (keys.ini): it does not also switch the FPS box
 constexpr int kFtFrames = 120;
@@ -1363,6 +1366,7 @@ void poll_port(int port) {
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
+    if (!port) ps2::note_pads_read();
     if (state == last[port]) return;
     last[port] = state;
     if (g_pad_log) {
@@ -1438,6 +1442,11 @@ bool g_hd_locked = false;
 // the films made HD (gpu.cpp film::init, keys.ini 'film_hd'), from the next start; 60 FPS (gpu.cpp mid, keys.ini 'fps60'), at once
 bool g_film_run = false, g_film_pick = false, g_film_locked = false;
 bool g_world_run = false, g_world_pick = false, g_world_locked = false;   // the 3D world made HD (gpu.cpp g_tex_made, keys.ini 'hd_world'), from the next start
+void pick_vsync(int how) {
+    g_vsync_pick = g_keys.vsync = how;
+    ps2::gs::gpu::set_vsync(how);
+    rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, g_vsync_pick); }, "V-Sync");
+}
 // the game's letters drawn again (gpu.cpp load_letters, keys.ini 'hd_letters'), shown or not at once: 1 on, 2 slim (their other design), 0 off, -1 auto (with any of the HD options)
 int g_letters_pick = -1;
 bool g_letters_locked = false;
@@ -1540,7 +1549,8 @@ void menu_paint(bool show_again) {
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         v.show_fps = g_fps_on;
         v.show_vram = g_vram_on;
-        v.vsync = g_vsync_on;
+        v.vsync = g_vsync_pick;
+        v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
         v.speed = g_speed;
         v.load_choice = load_choice_text();
@@ -1956,11 +1966,7 @@ void take_preset(int p) {
         apply_shape(3), g_keys.shape = 3;
         rewrite_keys_file([](const std::string &t) { return keymap::with_shape(t, 3); }, "picture shape");
     }
-    if (p == kPresetDeck && !g_vsync_on) {   // (its own compositor shows whole pictures anyway)
-        g_vsync_on = true, g_keys.vsync = 1;
-        ps2::gs::gpu::set_vsync(true);
-        rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, true); }, "V-Sync");
-    }
+    if (p == kPresetDeck && !g_vsync_pick) pick_vsync(1);   // (its own compositor shows whole pictures anyway)
     if (!g_detail_now) {
         g_detail_now = true, g_keys.detail = 1;
         ps2::gs::gpu::set_detail(true);
@@ -2129,12 +2135,12 @@ void menu_command(quickmenu::Command c, int step) {
             set_notice("PS2_HD_TEXTURES is set");
             break;
         }
-        if (!g_world_pick && ps2::os::env("PS2_GPU_INTEGRATED") == "1") {
-            set_notice(keymap::tr("HD 3D world is off: it needs a fast dedicated graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica dedicada r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais"));
+        if (!g_world_pick && on_deck()) {   // (other integrated graphics are measured at the next start: some are as fast as a card of the middle)
+            set_notice(keymap::tr("HD 3D world is off: it needs a faster graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica mais r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais"));
             break;
         }
         g_world_pick = !g_world_pick;
-        if (g_world_pick && !hd_state(g_hd_pick) && !g_hd_locked) {   // (it goes through the network of the HD scenery)
+        if (g_world_pick && !hd_state(g_hd_pick) && !g_hd_locked && ps2::os::env("PS2_GPU_INTEGRATED") != "1") {   // (it goes through the network of the HD scenery)
             g_hd_pick = g_keys.hd_scenery = 1;
             rewrite_keys_file([](const std::string &t) { return keymap::with_hd_scenery(t, 1); }, "HD scenery");
         }
@@ -2208,10 +2214,7 @@ void menu_command(quickmenu::Command c, int step) {
         if (!g_menu.is_open()) menu_paint(false);
         break;
     case Command::vsync:
-        g_vsync_on = !g_vsync_on;
-        g_keys.vsync = g_vsync_on ? 1 : 0;
-        ps2::gs::gpu::set_vsync(g_vsync_on);
-        rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, g_vsync_on); }, "V-Sync");
+        pick_vsync((g_vsync_pick + (step < 0 ? 2 : 1)) % 3);   // auto, on, off
         break;
     case Command::vram:
         g_vram_on = !g_vram_on;
@@ -2284,11 +2287,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_vram_text.clear();
         g_keys.vram = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_vram(t, false); }, "Show VRAM");
-        if (!g_vsync_on) {
-            g_vsync_on = true, g_keys.vsync = 1;
-            ps2::gs::gpu::set_vsync(true);
-            rewrite_keys_file([](const std::string &t) { return keymap::with_vsync(t, true); }, "V-Sync");
-        }
+        if (g_vsync_pick != 1) pick_vsync(1);
         g_icons_choice = -1;
         g_keys.icons = -1;
         g_nintendo_layout = !circle_confirms();
@@ -2621,7 +2620,7 @@ void show_notice() {
     }
     if (static bool told = false; !told && ps2::gs::gpu::g_world_refused && g_note_text.empty() && !g_menu.is_open()) {   // the HD 3D world is not for this card, or not at 1x
         told = true;
-        g_note_text = keymap::tr("HD 3D world is off: it needs a fast dedicated graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica dedicada r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais");
+        g_note_text = keymap::tr("HD 3D world is off: it needs a faster graphics card and at least 2x resolution", "Mundo 3D em HD desligado: precisa de uma placa gr\xC3\xA1" "fica mais r\xC3\xA1pida e de resolu\xC3\xA7\xC3\xA3o 2x ou mais");
         g_note_until = SDL_GetTicks() + 10000;
         menu_paint(false);
     }
@@ -2833,6 +2832,14 @@ void poll() {
     if (g_menu_redraw) menu_show_again();
     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
+}
+
+// Between two passes of poll(), while this thread waits for the turn of a picture: only the game's own buttons. What else a button can do (the menus, the skips) waits for poll()
+void poll_buttons() {
+    if (g_menu.is_open() || g_block_input[0] || g_block_input[1] || g_tutorial_skip_from || g_skip_until || ps2::tutorial_shown() || ps2::tutorial_session() || ps2::iop::kernel::film_streaming()) return;
+    SDL_PumpEvents();
+    poll_port(0);
+    poll_port(1);
 }
 
 void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
@@ -4037,8 +4044,8 @@ bool open_window(bool fullscreen) {
     load_game_options();
     g_fps_on = g_keys.fps == 1 || ps2::os::env("PS2_SHOW_FPS") == "1";
     g_vram_on = g_keys.vram == 1 || ps2::os::env("PS2_SHOW_VRAM") == "1";
-    g_vsync_on = g_keys.vsync != 0;
-    ps2::gs::gpu::set_vsync(g_vsync_on);
+    g_vsync_pick = g_keys.vsync < 0 ? 1 : g_keys.vsync;
+    ps2::gs::gpu::set_vsync(g_vsync_pick);
     // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
     // when the graphics start (run_window, after this), so setting it here is in time.
     // env.txt beside keys.ini (2026-12-20, framework 6.2): one PS2_NAME=value a line ('#' starts a comment), set before the engine
@@ -4364,6 +4371,13 @@ int run_window(const std::function<int()> &emulate) {
                              "set in the Deck's own menu and cannot be seen from here, so no note about it\n", mode.refresh_rate, game);
             else
                 std::fprintf(stderr, "[video] the screen refreshes at %d Hz, the game at %d Hz\n", mode.refresh_rate, game);
+            // Said there once and never again (28/12: "FPS is not smooth at all even on the steam deck preset"; the King, who had it at 50 already, was told at every start)
+            if (std::error_code ec; ps2::os::env("SteamDeck") == "1" && game == 50 && g_keys.refresh_note != 0 && !std::getenv("PS2_MID") && !std::filesystem::exists(auto_cap_path().parent_path() / "deck_note.txt", ec)) {
+                if (std::FILE *f = ps2::os::open((auto_cap_path().parent_path() / "deck_note.txt").string(), "wb")) std::fputs("The note about the Steam Deck's screen at 50 Hz was shown.\n", f), std::fclose(f);
+                g_note_text = keymap::tr("Steam Deck: for the smoothest motion, set the screen to 50 Hz (the ... button, Performance)", "Steam Deck: para o movimento mais fluido, p\xC3\xB5" "e o ecr\xC3\xA3 a 50 Hz (bot\xC3\xA3o ..., Desempenho)");
+                g_note_until = SDL_GetTicks() + 12000;
+                menu_paint(false);
+            }
             if (!gamescope && game == 50 && mode.refresh_rate >= 55 && mode.refresh_rate < 100 && g_keys.refresh_note != 0 && !std::getenv("PS2_MID")) {   // (off: keys.ini refresh_note)
                 // A 60 Hz screen (55-65): 60 Hz in the launcher fits it. Another (a Steam Deck OLED at 90, a 75 Hz monitor): 60 Hz does not
                 // fit it either, the screen at 50 Hz does (the King's Deck, 2026-12-17).
@@ -4422,6 +4436,10 @@ int run_window(const std::function<int()> &emulate) {
 #endif
         pace();
         hold_for_menu();
+#ifdef PS2_GPU
+        static const bool pads_first = ps2::os::env("PS2_PADS_FIRST") == "1";
+        ps2::gs::gpu::note_buttons(ps2::frames_run(), ps2::pads_read_at(pads_first));
+#endif
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: a frame of the emulation thread that took long, and what it waited for (docs/hitches.md)
             static auto last = WaitLog::Clock::now();
             static double last_cpu = ps2::hitch::thread_cpu_ms();
@@ -4444,6 +4462,9 @@ int run_window(const std::function<int()> &emulate) {
             g_waits.emulation_frame();
         }
     };
+#ifdef PS2_GPU
+    if (ps2::os::env("PS2_PADS_FIRST") != "1") ps2::gs::gpu::set_while_waiting(poll_buttons);
+#endif
     ps2::start_render_thread();
     if (!std::getenv("PS2_NO_VU_THREAD")) {
         ps2::start_vu_thread();
@@ -4475,7 +4496,7 @@ int run_window(const std::function<int()> &emulate) {
         if (!g_waits.on) {
             if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) {
                 window_stage("waiting for the emulation to post work (wait_render_work)");
-                ps2::wait_render_work(4);
+                ps2::wait_render_work(2);
             }
             continue;
         }

@@ -407,6 +407,10 @@ std::string value_of(Command c, const Values &v) {
     case Command::look: return v.look;
     case Command::aa: return v.aa;
     case Command::shape: return v.shape;
+    case Command::vsync: {
+        const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligado") : keymap::tr("Off", "Desligado")); };
+        return v.vsync == 1 ? std::string("Auto") + kDot + name(v.vsync_now) : name(v.vsync != 0);
+    }
     case Command::icons: {
         const char *now = v.icons_now == 4 ? keymap::tr("Keyboard", "Teclado") : v.icons_now >= 2 ? "Nintendo" : v.icons_now ? "Xbox" : "PlayStation";
         return v.icons_choice < 0 ? std::string("Auto") + kDot + now : std::string(now);
@@ -1108,8 +1112,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 }
                 if (!key.empty()) chip(*c, u, x0 + row_w - u(14), mid, key);
                 int right = x0 + row_w - u(14) - u(46) - u(14);
-                if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::vsync || cmd == Command::detail || cmd == Command::nintendo) {
-                    toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::vsync ? values.vsync : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
+                if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
+                    toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
                 } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page) {
                     const int rw = t.width(kRight, value_px, true);   // opens a page
                     t.draw(*c, right - rw, mid - t.line_height(value_px) / 2, kRight, value_px, true, lit ? kAccent : kDim);

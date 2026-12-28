@@ -82,7 +82,7 @@ V=$(tr -d '\r\n ' < "$G/release/VERSION")
   '      VALUE "InternalName", "FFX Recomp"' '      VALUE "LegalCopyright", "Squall1904. See LICENSE.txt"' '      VALUE "OriginalFilename", "FFX Recomp.exe"' '      VALUE "ProductName", "FFX Recomp"' \
   "      VALUE \"ProductVersion\", \"$V\"" "    END" "  END" '  BLOCK "VarFileInfo"' "  BEGIN" '    VALUE "Translation", 0x409, 1200' "  END" END; } > launcher_full.rc && "$WR" launcher_full.rc -O coff -o launcher_res.o && rm -f launcher_full.rc ) > "$L/launcher_res.txt" 2>&1 || { cat "$L/launcher_res.txt"; fail "ícone (windres)"; }
 cp -f "$G/launcher/launcher.ico" "$G/assets/icon/game.ico" || fail "copiar o ícone para assets/icon"
-"$TC/bin/clang++.exe" -Os -s -DFFX_PAL -municode -mwindows -static "$G/launcher/launcher.cpp" "$G/launcher/launcher_res.o" -lgdiplus -lole32 -luuid -lshell32 \
+"$TC/bin/clang++.exe" -Os -s -DFFX_PAL -municode -mwindows -static "$G/launcher/launcher.cpp" "$G/launcher/launcher_res.o" -lgdiplus -lole32 -luuid -lshell32 -lwinhttp \
   -o "$G/launcher/build/FFX Recomp.exe" > "$L/launcher.txt" 2>&1 || { cat "$L/launcher.txt"; fail "launcher"; }
 echo "launcher ok"
 

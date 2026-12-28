@@ -118,17 +118,41 @@ WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
 // V-Sync (set_vsync: keys.ini "vsync", the quick menu and the launcher; on): no picture is cut in two on the screen. Mailbox where the surface offers it: at each refresh the newest whole picture, and
 // nothing waits. A card without it (AMD's Vulkan driver on Windows offers Immediate, Fifo and FifoRelaxed) got Immediate until 1.0.13, and tore (a player, 27/12): it gets Fifo now, one picture at each
-// refresh, with the line of those that wait kept short (note_screen_wait). Off: Immediate, the least delay. A change is taken by the thread that presents, at its next picture.
-bool g_vsync = true;
+// refresh, with the line of those that wait kept short (note_screen_wait). But a line makes this thread wait whenever the card has much to do, and pictures are lost (28/12, integrated AMD: 32 a second of 50): that
+// is only for who asks for it (2). Auto (1, the default): Mailbox where there is one, else Immediate, as until 1.0.13. Off: Immediate, the least delay. A change is taken by the thread that presents, at its next picture.
+int g_vsync = 1;   // 0 off, 1 auto, 2 always
+const char *vsync_name() { return g_vsync == 2 ? "on" : g_vsync ? "auto" : "off"; }
 std::atomic<int> g_vsync_ask{-1};
 std::vector<WGPUPresentMode> g_offers;       // what the surface offers
 std::atomic<bool> g_line_full{false};        // Fifo: a picture had to wait for its place in the line, the next one is left out
+// The line (28/12, two players' "input lag" with 1.0.14): the library keeps two pictures in it, each a refresh old when it is seen; now one. With one, this thread waits for the screen at many pictures without
+// losing anything (its own pace would hold it anyway), so a picture is left out only when the screen really holds the game back: the time lost while it waited, less a little for every picture (60 a second on
+// a 59.94 Hz screen loses 0.02 ms each: the game follows the screen). PS2_LINE=old (tests): two, and one left out for each wait of more than 4 ms, as in 1.0.14
+bool old_line() {
+    static const bool old = os::env("PS2_LINE") == "old";
+    return old;
+}
+std::atomic<double> g_held_by_screen_ms{0};   // (the thread that draws and the one that shows)
 void note_screen_wait(double ms) {
+    g_held_by_screen_ms.store(g_held_by_screen_ms.load(std::memory_order_relaxed) + ms, std::memory_order_relaxed);
+    if (!old_line()) return;
     // Pictures that come a little faster than the screen takes them (60 a second on a 59.94 Hz screen) fill the line, two at most, and from then on each one holds this thread until the next refresh.
     // One left out makes room again: at 60 and 59.94 that is one in a thousand
     if (g_present_mode == WGPUPresentMode_Fifo && ms > 4.0) g_line_full.store(true, std::memory_order_relaxed);
 }
+void keep_line_short(double nominal_ms) {   // at each picture that leaves for the screen
+    using C = std::chrono::steady_clock;
+    static C::time_point last{};
+    static double lost = 0;
+    const C::time_point now = C::now();
+    const double gap = std::chrono::duration<double, std::milli>(now - last).count(), held = g_held_by_screen_ms.exchange(0.0);
+    last = now;
+    if (g_present_mode != WGPUPresentMode_Fifo || old_line() || gap > 200) { lost = 0; return; }
+    lost = std::max(0.0, lost + std::min(gap - nominal_ms, held) - 0.05);
+    if (lost > 10) lost = 0, g_line_full.store(true, std::memory_order_relaxed);
+}
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
+std::uint32_t frame_latency() { return g_frame_latency ? g_frame_latency : g_present_mode == WGPUPresentMode_Fifo && !old_line() ? 1 : 0; }
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
 // PS2_BLIT_CHECK=<file>: a second present pass from that WGSL file (the blit to compare with, e.g. blit.wgsl before a change), drawn
@@ -168,6 +192,7 @@ std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1
 bool g_timestamps = false;
 bool g_subgroups = false;  // the device has subgroup operations: gs.wgsl uni() is subgroupBroadcastFirst (with_subgroups); PS2_GPU_SUBGROUPS=0 turns it off
 std::uint32_t g_vendor_id = 0;  // PCI vendor id of the chosen adapter (0x8086 Intel), 0 when unknown
+std::string &g_driver_name = *new std::string;   // what the adapter says of its driver ("Mesa 26.3.2-arch1.1")
 std::uint32_t g_device_id = 0;  // and its device id (the video memory line, window.cpp, finds the same card by them)
 std::string g_adapter_name;     // its name (gpu_profile.txt, window.cpp)
 const char *g_api_name = "";    // the API it is used through (card_best)
@@ -1876,6 +1901,7 @@ struct PcsxEntry : HoldsPng {
     std::uint32_t made_for = 0;  // the region's corner (x | y << 16) the picture in png was fitted to
     bool said = false, failed = false;
     bool on_chip = false;        // a painting the graphics card makes itself (chip_picture): no file, nothing in memory
+    std::uint8_t label = 0;      // a button with a word that we draw (label_of): 1 it was made with ours, 2 with the game's
     std::uint64_t asked = 0;     // (the log) the vblank it was asked for
 };
 std::unordered_map<PcsxName, PcsxEntry, PcsxNameHash> g_pcsx_index;
@@ -4615,7 +4641,9 @@ struct MadeSeen {
 };
 bool g_made_on = false;
 bool g_sheets_on = false;   // small pictures can go through the network side by side (a sheet)
-bool g_tex_made = false;    // PS2_HD_TEXTURES=1: the textures of the 3D world too (a card that makes a painting at once, chip mode 1)
+bool g_tex_made = false;    // PS2_HD_TEXTURES=1: the textures of the 3D world too (a card that makes a painting at once, chip mode 1, or one that is fast enough to make them a few at a time beside the game: kWorldMost)
+// The slowest card the textures of the 3D world are made on, in ms for a million pixels of the network (g_chip_ms): an RTX 4090 takes 63, a 4060 Ti 209, a laptop's 4060 304. PS2_HD_WORLD_MOST: another (tests)
+double world_most() { static const double v = [] { const double t = std::atof(os::env("PS2_HD_WORLD_MOST").c_str()); return t > 0 ? t : 400.0; }(); return v; }
 bool g_solid_ask = false;   // ... and the one asked for now is one of them
 bool g_made_wait = false;   // PS2_HD_SCENERY_WAIT=1: the game waits for each picture (the launcher's comparison, tests)
 std::string g_made_dir;
@@ -4685,6 +4713,9 @@ struct ChipJob {
     struct Icon { std::uint32_t x, y, n, from; };   // n words of icon_words from `from` on lie in row y of the made picture from column x on
     std::vector<Icon> icons;                        // our pictures of the buttons, over the sheet that the network makes larger (chip_icons, lay_icons)
     std::vector<std::uint32_t> icon_words;
+    std::uint32_t over_w = 0, over_h = 0;           // a word of ours that is laid over what the network made, from its corner on (label_of, hdgpu::Over)
+    std::vector<std::uint32_t> over;
+    std::vector<hdgpu::Even::Texel> even;           // texels beside a straight edge of a menu's sheet (straight_edges)
     bool soon = false;     // the game has not asked for it yet (soon)
     unsigned room = 0;     // ... and in which room it was found
 };
@@ -4709,6 +4740,11 @@ bool sheet_waits();
 extern bool g_chip_closed;
 extern std::uint64_t g_chip_dark;
 bool g_solid_hold = false;                   // the room is about to be shown: nothing more until the card is through with what the dark gave it (chip_curtain)
+double chip_spare(double most);
+void keep_threads(unsigned n);
+void chip_keep(const PcsxName &name, WGPUBuffer from, std::uint64_t at, std::uint32_t base_w, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1, std::uint32_t shift);
+// A painting that goes into a sheet with others (sheet_pack): alone, the smallest one costs the card as much as a third of a big one, in 34 calls for each of its passes
+bool chip_small(const ChipJob &job) { return job.seen_w * (job.cut ? 2u : 1u) <= 360 && job.seen_h <= 260; }
 double solid_share(double most) {   // (a card that was resting takes ten times as long for the first ones: it starts with a few)
     static std::chrono::steady_clock::time_point last{};   // the last picture that had some for it
     const auto now = std::chrono::steady_clock::now();
@@ -4721,7 +4757,7 @@ double solid_share(double most) {   // (a card that was resting takes ten times 
         static std::uint64_t left_out = 0;
         static double room = 3.5;
         const std::uint64_t out = mid::left_out();
-        room = out > left_out ? std::max(0.8, room * 0.6) : std::min(3.5, room * 1.05), left_out = out;
+        room = out > left_out ? std::max(0.8, room * 0.6) : std::min(6.0, room * 1.05), left_out = out;   // (`most` is what the game leaves free, chip_spare)
         most = std::min(most, room);
     }
     // behind the dark screen the card has the next ones before it is through with these (asked for once a picture, it stood still for half of the time); not just before the screen opens
@@ -4919,6 +4955,12 @@ bool chip_curtain() {
 }
 
 bool chip_shape(ChipJob &job, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1);
+std::uint8_t label_of(ChipJob &job, const std::uint32_t *w);
+extern std::atomic<bool> g_letters_shown;
+hdgpu::Over g_over;
+hdgpu::Even g_even;
+bool is_label(const std::uint32_t *w);
+constexpr std::uint32_t kLabelName = 0x20000000u;   // in PcsxName::bits, which no texture has
 // A sheet can have the buttons beside other icons (Final Fantasy X's items): the network sees it with the small pictures of the buttons, and the large ones go over what it made
 void chip_icons(ChipJob &job, const ButtonOverlay &ov) {
     const std::uint32_t w = job.base_w << job.shift, h = job.base_h << job.shift;
@@ -4936,6 +4978,8 @@ void chip_icons(ChipJob &job, const ButtonOverlay &ov) {
         }
 }
 void lay_icons(WGPUCommandEncoder enc, const ChipJob &job, std::uint32_t at) {
+    if (!job.even.empty()) g_even.run(enc, job.even, g_decoded, at, job.base_w << job.shift, job.shift);
+    if (!job.over.empty()) g_over.run(enc, job.over, job.over_w, job.over_h, g_decoded, at, job.base_w << job.shift);
     if (job.icons.empty()) return;
     WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
     d.usage = WGPUBufferUsage_CopySrc, d.size = job.icon_words.size() * 4, d.mappedAtCreation = true;
@@ -4948,6 +4992,41 @@ void lay_icons(WGPUCommandEncoder enc, const ChipJob &job, std::uint32_t at) {
         wgpuCommandEncoderCopyBufferToBuffer(enc, from, i.from * std::uint64_t{4}, g_decoded, (static_cast<std::uint64_t>(at) + static_cast<std::uint64_t>(i.y) * pitch + i.x) * 4, i.n * std::uint64_t{4});
     wgpuBufferRelease(from);
 }
+// Beside a straight edge the network lets a little of the other side into a piece that is all one colour. Final Fantasy X draws such a piece of 8 texels over and over (the black line under every name in its
+// menus), and there was a step in it every 8 texels. So the texels beside an edge that is straight for nine rows, with at least seven alike next to it, become what the network made in the middle of those seven;
+// a piece of 8 at a multiple of 8 becomes one all through. The same for edges from left to right. (28/12)
+std::vector<hdgpu::Even::Texel> straight_edges(const std::vector<std::uint32_t> &t, std::uint32_t w, std::uint32_t h) {
+    constexpr std::uint32_t kRows = 4, kDeep = 3, kRun = 7, kIn = 4;
+    std::vector<hdgpu::Even::Texel> out;
+    if (t.size() < static_cast<std::size_t>(w) * h) return out;
+    for (int way = 0; way < 2; ++way) {
+        const std::uint32_t n = way ? h : w, m = way ? w : h;   // along the row (the column), across it
+        const auto at = [&](std::uint32_t a, std::uint32_t c) { return way ? t[static_cast<std::size_t>(a) * w + c] : t[static_cast<std::size_t>(c) * w + a]; };
+        std::vector<std::uint16_t> on(static_cast<std::size_t>(n) * m), back(on.size());   // how many texels alike from here on, and up to here
+        for (std::uint32_t c = 0; c < m; ++c) {
+            const std::size_t r = static_cast<std::size_t>(c) * n;
+            for (std::uint32_t a = n; a-- > 0;) on[r + a] = static_cast<std::uint16_t>(a + 1 < n && at(a, c) == at(a + 1, c) ? on[r + a + 1] + 1 : 1);
+            for (std::uint32_t a = 0; a < n; ++a) back[r + a] = static_cast<std::uint16_t>(a && at(a, c) == at(a - 1, c) ? back[r + a - 1] + 1 : 1);
+        }
+        for (std::uint32_t c = 0; c < m; ++c)
+            for (std::uint32_t a = 1; a < n; ++a) {
+                if (back[static_cast<std::size_t>(c) * n + a] != 1) continue;
+                bool edge = true;
+                std::uint32_t after = 0xFFFF, before = 0xFFFF;
+                for (std::uint32_t k = c > kRows ? c - kRows : 0; k <= std::min(m - 1, c + kRows) && edge; ++k) {
+                    const std::size_t r = static_cast<std::size_t>(k) * n + a;
+                    edge = back[r] == 1;
+                    if (k + 1 >= c && k <= c + 1) after = std::min<std::uint32_t>(after, on[r]), before = std::min<std::uint32_t>(before, back[r - 1]);
+                }
+                if (!edge) continue;
+                const auto put = [&](std::uint32_t to, std::uint32_t from) { out.push_back(way ? hdgpu::Even::Texel{c | to << 16, from | 1u << 31} : hdgpu::Even::Texel{to | c << 16, from}); };
+                const std::uint32_t in = std::min(kIn, after / 2), out_ = std::min(kIn, before / 2);
+                for (std::uint32_t d = 0; after >= kRun && d < (after == 8 && !(a & 7u) ? 8u : kDeep); ++d) if (d != in) put(a + d, a + in);
+                for (std::uint32_t d = 0; before >= kRun && d < (before == 8 && !(a & 7u) ? 8u : kDeep); ++d) if (d != out_) put(a - 1 - d, a - 1 - out_);
+            }
+    }
+    return out;
+}
 // What the network is shown of the part x0,y0 - x1,y1 of a texture: as make_picture (hd_made.cpp) prepares it. false: nothing solid in it
 bool chip_prepare(ChipJob &job, const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
     const std::uint32_t *tf = w + 25;
@@ -4956,6 +5035,8 @@ bool chip_prepare(ChipJob &job, const std::uint32_t *w, std::uint32_t base_w, st
     job.words.resize(static_cast<std::size_t>(base_w) * base_h);
     for (std::uint32_t y = 0; y < base_h; ++y)
         for (std::uint32_t x = 0; x < base_w; ++x) job.words[static_cast<std::size_t>(y) * base_w + x] = convert_texel_1x(w, read_pixel_1x(tf, x, y));
+    if (job.solid && (w[0] & 16u) && g_even.ready()) job.even = straight_edges(job.words, base_w, base_h);   // (drawn flat: a menu's)
+    job.entry->label = label_of(job, w);
     if (g_icons_under) {
         DecodedPng own;
         own.w = base_w, own.h = base_h, own.words.swap(job.words);
@@ -5352,7 +5433,7 @@ Sheet &g_sheet = *new Sheet;
 hdgpu::Net g_sheets;                         // the same network once more, for them alone: a painting that is made at once does not send a sheet back to its beginning
 constexpr std::uint32_t kSheet = 544;        // two of 256 with their borders side by side: one of 256 x 256 and its alpha
 constexpr std::size_t kSheetTiles = 96;
-bool sheets_ready() { return g_sheets.init(g_device, g_queue, g_made_net, g_half_floats && os::env("PS2_HD_CHIP_HALF") != "0"); }
+bool sheets_ready() { return g_sheets.init(g_device, g_queue, g_made_net, g_half_floats && os::env("PS2_HD_CHIP_HALF") != "0") && g_over.init(g_device) && g_even.init(g_device); }
 bool sheet_pack() {   // false: nothing for a sheet (what is too big for one goes alone)
     constexpr std::uint32_t none = 0xFFFFFFFFu;
     Sheet &s = g_sheet;
@@ -5414,7 +5495,7 @@ bool sheet_pack() {   // false: nothing for a sheet (what is too big for one goe
     }
     return true;
 }
-void solids_forget() { g_solids.clear(), g_solid_jobs.clear(), g_letters_jobs.clear(), g_sheet.tiles.clear(), g_sheet.words.clear(), g_sheets.release(); }
+void solids_forget() { g_solids.clear(), g_solid_jobs.clear(), g_letters_jobs.clear(), g_sheet.tiles.clear(), g_sheet.words.clear(), g_sheets.release(), g_over.release(), g_even.release(); }
 bool sheet_waits() { return !g_sheet.tiles.empty() || !g_solid_jobs.empty() || !g_letters_jobs.empty(); }
 bool sheet_step() {   // what this picture can give to it. false: there is none
     constexpr std::uint32_t none = 0xFFFFFFFFu;
@@ -5473,6 +5554,7 @@ bool sheet_step() {   // what this picture can give to it. false: there is none
     for (const SheetTile &t : s.tiles) {
         const ChipJob &j = t.job;
         if (j.entry->placing != t.at) continue;
+        if (g_chip_mode == 2 && !j.solid && g_made_index.size() < kMadeFiles) keep_threads(1), chip_keep(j.name, g_decoded, t.at, j.base_w, j.x0, j.y0, j.x1, j.y1, j.shift);   // (a painting: from its file the next time)
         j.entry->used = g_submits, j.entry->cached_dec = t.at | (j.shift << 28), j.entry->placing = none, ++g_hd_ready, ++g_chip_count.made, ++(j.soon ? soon_made : g_solid_made);
         if (g_pcsx_log) std::fprintf(stderr, "[gpu] HD texture made: %ux%u%s asked for at %llu, there at %llu (%zu wait)\n", j.w, j.h, j.cut ? " with alpha" : "", static_cast<unsigned long long>(j.asked), static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_solid_jobs.size());
     }
@@ -5526,7 +5608,8 @@ std::uint32_t chip_picture(PcsxEntry &e, const std::uint32_t *w, std::uint32_t b
     const double pixels = static_cast<double>(job.seen_w) * job.seen_h * (job.cut ? 2 : 1) / 1e6;
     const double least = job.cut ? 7.0 : 3.5;   // (however small: the card waits between the network's layers)
     if (g_chip_mode == 2) {
-        g_chip_jobs.push_back(std::move(job));
+        if (g_sheets_on && chip_small(job)) job.asked = frame, g_solid_jobs.push_front(std::move(job));   // (it is on the screen now)
+        else g_chip_jobs.push_back(std::move(job));
         return none;
     }
     if (!chip_room(job.words.size())) return e.placing = none, e.failed = true, none;
@@ -5544,6 +5627,7 @@ std::uint32_t chip_picture(PcsxEntry &e, const std::uint32_t *w, std::uint32_t b
             g_chip.through(nullptr);
             ok = ok && g_chip.encode(enc);
         }
+        if (ok) lay_icons(enc, job, e.placing);
         chip_submit(enc, true);
         if (!ok) return e.placing = none, e.failed = true, none;
         const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -5560,6 +5644,7 @@ std::uint32_t chip_picture(PcsxEntry &e, const std::uint32_t *w, std::uint32_t b
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
         if (!pass && (job.cut || job.w != base_w || job.h != base_h)) g_chip.fill(enc, g_chip_in, 0, base_w, base_h, job.shift, g_decoded, e.placing);
         ok = chip_begin(job, pass, 1) && g_chip.encode(enc);
+        if (ok && pass == (job.cut ? 1 : 0)) lay_icons(enc, job, e.placing);
         chip_submit(enc);
     }
     if (!ok) return e.placing = none, e.failed = true, none;
@@ -5628,7 +5713,7 @@ void keep_threads(unsigned n) {
 }
 // The words of a made picture (a texture of base_w x base_h, of it x0,y0 - x1,y1) that begin at word `at` of `from`
 void chip_keep(const PcsxName &name, WGPUBuffer from, std::uint64_t at, std::uint32_t base_w, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1, std::uint32_t shift) {
-    if (g_keep_full.load(std::memory_order_relaxed)) return;
+    if (g_keep_full.load(std::memory_order_relaxed) || (name.bits & kLabelName)) return;   // (a button with a word of ours: made again each time)
     Keep *k = new Keep;
     k->name = name, k->pitch = base_w << shift, k->left = x0 << shift, k->top = 0, k->w = (x1 - x0) << shift, k->h = (y1 - y0) << shift, k->shift = shift;
     k->bytes = static_cast<std::uint64_t>(k->pitch) * k->h * 4;
@@ -5655,6 +5740,9 @@ double chip_spare(double most) {
     static std::chrono::steady_clock::time_point from{};
     static std::uint64_t busy = 0, pictures = 0;
     static double spare = 1;
+    static std::uint64_t of = ~0ull;
+    if (const std::uint64_t frame = g_seen_frame.load(std::memory_order_relaxed); frame == of) return std::min(most, spare);   // (asked for once more in the same picture)
+    else of = frame;
     ++pictures;
     const auto now = std::chrono::steady_clock::now();
     const double ms = std::chrono::duration<double, std::milli>(now - from).count();
@@ -5674,7 +5762,7 @@ void chip_step(bool now, bool more) {
     const std::uint64_t frame = g_seen_frame.load(std::memory_order_relaxed);
     if (!now && !more) soon::step(frame);
     if (!more) letters_step();
-    if (!more) g_solid_left = solid_share(g_chip_closed ? 16.0 : mid::g_hz > 0 ? 3.5 : 6.0);   // (from the first picture that is seen on it is the small share: with the big one ten vblanks longer, a scene that came out of the black began with two pictures of 30 to 70 ms)
+    if (!more) g_solid_left = solid_share(g_chip_closed ? 16.0 : std::max(g_chip_mode == 2 ? 0.8 : mid::g_hz > 0 ? 3.5 : 6.0, chip_spare(mid::g_hz > 0 ? 6.0 : 10.0)));   // (from the first picture that is seen on it is the small share: with the big one ten vblanks longer, a scene that came out of the black began with two pictures of 30 to 70 ms)
     if (!g_chip_mode) return;
     if (!now && g_chip_jobs.empty() && g_film_until.load(std::memory_order_relaxed) <= frame + 40) {   // what is on the screen goes before what may come (soon)
         for (int turns = 0; turns < 16 && g_solid_left > 0.3 && g_chip_jobs.empty(); ++turns)
@@ -6121,7 +6209,7 @@ void step(std::uint64_t frame) {
 bool next() {
     std::uint32_t side = 0;   // (small ones: as many as go side by side into a sheet)
     while (!jobs.empty()) {
-        const bool small = g_sheets_on && jobs.front().cut && jobs.front().seen_w <= 180 && jobs.front().seen_h <= 260;
+        const bool small = g_sheets_on && (g_chip_mode == 1 ? jobs.front().cut && jobs.front().seen_w <= 180 && jobs.front().seen_h <= 260 : chip_small(jobs.front()));
         if (side && (!small || side >= 260000)) return true;
         ChipJob job = std::move(jobs.front());
         jobs.pop_front();
@@ -6154,7 +6242,9 @@ void init_made() {
     const std::string net = os::env("PS2_HD_SCENERY_NET");
     g_made_dir = os::env("PS2_HD_SCENERY_DIR");
     const std::string want = os::env("PS2_HD_SCENERY");
-    const bool on = want == "1" || (want == "auto" && os::env("PS2_GPU_DECK") == "1") || ((want == "auto" || os::env("PS2_HD_TEXTURES") == "1") && os::env("PS2_GPU_INTEGRATED") != "1");   // (the HD 3D world goes through the same network, and brings the scenery along)
+    const bool world = os::env("PS2_HD_TEXTURES") == "1", inside = os::env("PS2_GPU_INTEGRATED") == "1";
+    const bool scenery = want == "1" || (want == "auto" && (os::env("PS2_GPU_DECK") == "1" || !inside));
+    const bool on = scenery || world;   // (the HD 3D world goes through the same network, and brings the scenery along. Integrated graphics too: some are as fast as a card, and how fast this one is, is measured below)
     if (!on || net.empty() || g_made_dir.empty() || g_scale < 2) return;
     if (g_tex_overrides_enabled && !g_pcsx_mode) return;  // (this runtime's own packs have no place for them)
     if (!g_made_net.load(net)) {
@@ -6183,8 +6273,15 @@ void init_made() {
         if (const char *v = std::getenv("PS2_TEX_LOG")) g_pcsx_log = static_cast<unsigned>(std::atoi(v));
     }
     init_chip();
-    g_sheets_on = g_chip_mode == 1 && sheets_ready() && os::env("PS2_HD_SHEETS") != "0";
-    g_tex_made = g_sheets_on && os::env("PS2_HD_TEXTURES") == "1";
+    g_sheets_on = g_chip_mode && os::env("PS2_HD_SHEETS") != "0" && sheets_ready();
+    g_tex_made = g_sheets_on && world && (g_chip_mode == 1 || g_chip_ms <= world_most());
+    if (g_tex_made && g_chip_mode == 2) std::fprintf(stderr, "[gpu] HD 3D world: %.0f ms for a million pixels, made a few textures at a time beside the game\n", g_chip_ms);
+    if (!scenery && !g_tex_made) {   // asked for the 3D world alone, on integrated graphics that are not fast enough for it: nothing of it
+        g_made_on = false, g_made_wait = false, g_made_index.clear();
+        if (g_chip_mode) g_chip.release(), g_chip_mode = 0;
+        std::fprintf(stderr, "[gpu] HD 3D world: %.0f ms for a million pixels is too slow for it (%.0f at most)\n", g_chip_ms, world_most());
+        return;
+    }
     if (g_chip_mode == 1) g_made_index.clear();   // (made again in milliseconds: no files)
     else read_loops();
     std::fprintf(stderr, "[gpu] HD scenery made on this PC: on (%zu pictures there already)\n", g_made_index.size());
@@ -6555,7 +6652,9 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
     if (!found && layer && name.tex) {
         // (the region of the name found last: the loop above can end on one that is not the texture's)
         if (name.rw != (has_x ? x1 - x0 : 0) || name.rh != (has_y ? y1 - y0 : 0)) return 0xFFFFFFFFu;
-        found = made_picture(w, name, base_w, base_h, x0, y0, x1, y1);
+        PcsxName own = name;
+        if (g_made_on && g_chip_mode && w[14] == 0x13u && is_label(w)) own.bits |= kLabelName;   // (not the picture of it that has the game's word, from a file or found in the room)
+        found = made_picture(w, own, base_w, base_h, x0, y0, x1, y1);
     }
     if (!found) {
         dump_pcsx_texture(w, name, base_w, base_h, "");
@@ -6567,6 +6666,7 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
     dump_pcsx_texture(w, name, base_w, base_h, "-hit");
     const auto serve = [&](PcsxEntry &e, std::uint32_t grow) -> std::uint32_t {
     if (e.failed) return 0xFFFFFFFFu;
+    if (e.label && e.placing == 0xFFFFFFFFu && (e.label == 1) != g_letters_shown.load(std::memory_order_relaxed)) e.cached_dec = 0xFFFFFFFFu, e.label = 0;   // (our letters shown or hidden since: made again)
     const std::uint32_t made_for = x0 | (y0 << 16);
     if (e.cached_dec != 0xFFFFFFFFu && e.made_for == made_for) {
         e.used = g_submits;
@@ -6669,6 +6769,7 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
 // below those rows or a letter that our picture does not have (blue is 0 there).
 // "WIDTH HEIGHT MARGIN" after the picture's name: the letters are in cells of that size, and below them the picture has the border of each letter, in cells with that margin all around, as many
 // in a row as go into the width (place_letters).
+// "1" after the margin: below all of it the picture has those borders once more, thinner above and below: a film's subtitles have them so.
 // "shade" at the end of the line: below all that the picture has the letters' rows once more, with how much of the second tone each texel takes (red the first letter, green the second). The game's
 // letters are white on one side of a stroke and grey on the other, which makes them look raised: ours take the grey the palette gives a texel of that tone.
 // The shadow of a letter is the letter in a dark colour, two texels down and to the right, with the letter over it. The strokes of the game's letters are as wide as that, so it begins where the stroke ends; ours
@@ -6676,7 +6777,7 @@ std::uint32_t resolve_pcsx_override(const std::uint32_t *w, std::uint32_t base_w
 // back to the letter's (LetterSheet::pulled), for its shadow (pull_shadows).
 // After a line "style slim" come the same sheets in another design, the player's to choose (keys.ini 'hd_letters' = slim): Final Fantasy X's of FFX Recomp 1.0.13, narrower than the game's.
 struct LetterSheet {
-    bool slim = false, shaded = false;
+    bool slim = false, shaded = false, film = false;
     int other = -1;   // the same sheet in the other design (-1: there is none)
     std::uint32_t w = 0, h = 0, rows = 0;
     std::uint64_t hash = 0;
@@ -6715,7 +6816,8 @@ std::vector<CellSheet> g_cell_sheets;
 // A word that the game has as a picture of its own (Final Fantasy X: the names of the places on the map of the airship, 16 texels high), drawn again by us. The list has a line
 // "name TEXTUREW TEXTUREH WIDTH HEIGHT HASH PICTURE X Y" for each: the texture's size, the part of it from its corner on that has the word (beside it can be what is left of another picture), the FNV-1a 64 of
 // that part's indices, and where in our picture (four times as large) the word begins; there red is how much of a texel the letters cover, green how much the letters and their shadow do.
-struct NamePicture { std::uint32_t tw = 0, th = 0, w = 0, h = 0; std::vector<std::uint32_t> words; };
+// "label ...": the same for a word on a picture (its buttons List, Input and Search). There only the letters are ours, over the game's button without its own.
+struct NamePicture { std::uint32_t tw = 0, th = 0, w = 0, h = 0; bool label = false; std::shared_ptr<const std::vector<std::uint32_t>> words; };
 std::unordered_map<std::uint64_t, NamePicture> &g_names = *new std::unordered_map<std::uint64_t, NamePicture>;
 std::vector<NamePicture> &g_name_sizes = *new std::vector<NamePicture>;   // (the sizes that there are, without their pictures)
 std::unordered_map<std::uint64_t, const NamePicture *> &g_name_known = *new std::unordered_map<std::uint64_t, const NamePicture *>;   // the numbers of a texture's blocks: which word it is (nullptr: none)
@@ -6743,6 +6845,7 @@ void load_letters() {
     bool slim = false;
     std::uint32_t names_w = 0, names_h = 0;
     std::vector<std::uint32_t> names_all;   // (one picture has many of them)
+    std::map<std::uint64_t, std::shared_ptr<const std::vector<std::uint32_t>>> names_cut;   // (and the game has a word in more than one picture: each is kept once)
     while (std::getline(in, line)) {
         std::istringstream words(line);
         std::string kind, hash, file;
@@ -6752,18 +6855,24 @@ void load_letters() {
             words >> hash, slim = hash == "slim";
             continue;
         }
-        if (kind == "name") {
+        if (kind == "name" || kind == "label") {
             NamePicture p;
             std::uint32_t x = 0, y = 0;
             if (!(words >> p.tw >> p.th >> p.w >> p.h >> hash >> file >> x >> y) || !p.w || !p.h || p.w > p.tw || p.h > p.th || p.tw > 1024 || p.th > 1024) continue;
             if (names_of != file) {
-                names_of = file;
+                names_of = file, names_cut.clear();
                 if (!decode_png_rgba_ps2(os::utf8(os::path(list).parent_path() / os::path(file)), names_w, names_h, names_all, true)) names_w = names_h = 0, std::fprintf(stderr, "[gpu] letters: could not use %s\n", file.c_str());
             }
             if (x + p.w * 4 > names_w || y + p.h * 4 > names_h) continue;
             if (std::none_of(g_name_sizes.begin(), g_name_sizes.end(), [&](const NamePicture &s) { return s.tw == p.tw && s.th == p.th && s.w == p.w && s.h == p.h; })) g_name_sizes.push_back(p);
-            p.words.resize(static_cast<std::size_t>(p.w) * p.h * 16);
-            for (std::uint32_t r = 0; r < p.h * 4; ++r) std::copy_n(names_all.data() + static_cast<std::size_t>(y + r) * names_w + x, p.w * 4, p.words.data() + static_cast<std::size_t>(r) * p.w * 4);
+            p.label = kind == "label";
+            auto &cut = names_cut[mix64(mix64(x, y), mix64(p.w, p.h))];
+            if (!cut) {
+                auto part = std::make_shared<std::vector<std::uint32_t>>(static_cast<std::size_t>(p.w) * p.h * 16);
+                for (std::uint32_t r = 0; r < p.h * 4; ++r) std::copy_n(names_all.data() + static_cast<std::size_t>(y + r) * names_w + x, p.w * 4, part->data() + static_cast<std::size_t>(r) * p.w * 4);
+                cut = std::move(part);
+            }
+            p.words = cut;
             g_names[std::strtoull(hash.c_str(), nullptr, 16)] = std::move(p);
             continue;
         }
@@ -6794,11 +6903,11 @@ void load_letters() {
         if (!sheet.cell_w || !sheet.cell_h || !sheet.margin || sheet.cell_w + sheet.margin * 2 > sheet.w) sheet.margin = 0;
         if (sheet.margin) {
             const std::uint32_t cells = (sheet.w / sheet.cell_w) * (sheet.rows / sheet.cell_h), row = sheet.w / (sheet.cell_w + sheet.margin * 2);
-            sheet.edge_rows = (cells + row - 1) / row * (sheet.cell_h + sheet.margin * 2);
+            sheet.edge_rows = (cells + row - 1) / row * (sheet.cell_h + sheet.margin * 2), sheet.film = number(3) == 1;
         }
         sheet.hash = std::strtoull(hash.c_str(), nullptr, 16);
         std::uint32_t w = 0, h = 0;
-        if (!decode_png_rgba_ps2(os::utf8(os::path(list).parent_path() / os::path(file)), w, h, sheet.words, true) || w != sheet.w * 4 || h != (sheet.rows * (sheet.shaded ? 2 : 1) + sheet.edge_rows) * 4) {
+        if (!decode_png_rgba_ps2(os::utf8(os::path(list).parent_path() / os::path(file)), w, h, sheet.words, true) || w != sheet.w * 4 || h != (sheet.rows * (sheet.shaded ? 2 : 1) + sheet.edge_rows * (sheet.film ? 2 : 1)) * 4) {
             std::fprintf(stderr, "[gpu] letters: could not use %s (%u x %u)\n", file.c_str(), w, h);
             continue;
         }
@@ -6897,9 +7006,9 @@ int letter_sheet_of(const std::uint32_t *w) {
     const LetterSheet &s = g_letter_sheets[static_cast<std::size_t>(known->second)];
     return s.other >= 0 && s.slim != g_letters_slim_now ? s.other : known->second;
 }
-// kind: 0 the letters, 1 the borders in the lower part of the sheet, 2 the letters drawn out for their shadows, 3 the letters with the part of their shadows (`dark`) that is outside the shadow's own box
+// kind: 0 the letters, 1 the borders in the lower part of the sheet, 4 the ones of a film's subtitles, 2 the letters drawn out for their shadows, 3 the letters with the part of their shadows (`dark`) that is outside the shadow's own box
 std::uint32_t resolve_letters(std::uint32_t *w, bool low, int kind = 0, std::uint32_t dark = 0) {
-    const bool edge = kind == 1;
+    const bool edge = kind == 1 || kind == 4;
     const int which = letter_sheet_of(w);
     if (which < 0) return 0xFFFFFFFFu;
     const std::uint32_t colour = convert_texel_1x(w, low ? 3 : 12);
@@ -6926,7 +7035,7 @@ std::uint32_t resolve_letters(std::uint32_t *w, bool low, int kind = 0, std::uin
         return p.cached_dec;
     }
     const std::uint32_t shift = g_scale >= 3 ? 2 : 1, k = 1u << shift, pw = sheet.w * k, ph = (edge ? sheet.edge_rows : sheet.rows) * k;
-    const std::uint32_t *const from = kind == 2 ? sheet.pulled.data() : sheet.words.data() + (edge ? static_cast<std::size_t>(sheet.rows) * 4 * (sheet.w * 4) : 0);
+    const std::uint32_t *const from = kind == 2 ? sheet.pulled.data() : sheet.words.data() + (edge ? static_cast<std::size_t>(kind == 4 ? sheet.rows * (sheet.shaded ? 2 : 1) + sheet.edge_rows : sheet.rows) * 4 * (sheet.w * 4) : 0);
     const auto count = static_cast<std::uint32_t>(pw * (ph + 1));   // (and an empty row under them: a blend of the last row reads it)
     if (p.placing == 0xFFFFFFFFu) {
         if (!hd_send_room()) return 0xFFFFFFFFu;
@@ -6981,17 +7090,17 @@ std::uint32_t resolve_letters(std::uint32_t *w, bool low, int kind = 0, std::uin
     reads();
     return p.cached_dec;
 }
-// Our picture of the word that a set-up's texture is, in the colour that the game's has. false: it is none of ours; true, and w[24] may still be without it: on its way to the card
-bool resolve_name(std::uint32_t *w) {
+// Which of our words a set-up's texture is (nullptr: none of them)
+const NamePicture *name_of(const std::uint32_t *w) {
     const std::uint32_t tw = 1u << (w[15] & 0xFFu), th = 1u << (w[15] >> 8), *const f = w + 25;
     std::uint32_t across = 0, down = 0;
     for (const NamePicture &s : g_name_sizes)
         if (s.tw == tw && s.th == th) across = std::max(across, s.w), down = std::max(down, s.h);
-    if (!across) return false;
+    if (!across) return nullptr;
     std::uint64_t ident = mix64(tw, th);
     bool drawn = false;
     for_cells(f, 0, 0, across - 1, down - 1, [&](std::uint32_t b, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { ident = mix64(ident, block_id(b, drawn)); });
-    if (drawn) return false;
+    if (drawn) return nullptr;
     auto known = g_name_known.find(ident);
     if (known == g_name_known.end()) {
         if (g_name_known.size() >= 4096) g_name_known.clear();
@@ -7005,8 +7114,110 @@ bool resolve_name(std::uint32_t *w) {
         }
         known = g_name_known.emplace(ident, is).first;
     }
-    const NamePicture *const n = known->second;
-    if (!n) return false;
+    return known->second;
+}
+// A button without the game's word: the texels under its letters and their shadow get the colours of those beside them, from the outside in. t: the button's texels, `pitch` a row. Returns the letters' colour
+std::uint32_t label_off(std::vector<std::uint32_t> &t, std::uint32_t pitch, const NamePicture &n) {
+    const std::size_t many = static_cast<std::size_t>(n.w) * n.h;
+    std::vector<std::uint8_t> under(many, 0), beside(many, 0);
+    std::unordered_map<std::uint32_t, std::uint32_t> seen;
+    std::uint32_t face = 0xE2E2E2u, most = 0;
+    for (std::uint32_t y = 0; y < n.h; ++y)
+        for (std::uint32_t x = 0; x < n.w; ++x) {
+            std::uint32_t letter = 0, all = 0;
+            for (std::uint32_t b = 0; b < 4; ++b)
+                for (std::uint32_t a = 0; a < 4; ++a) { const std::uint32_t o = (*n.words)[static_cast<std::size_t>(y * 4 + b) * n.w * 4 + x * 4 + a]; letter += o & 255u, all += (o >> 8) & 255u; }
+            under[static_cast<std::size_t>(y) * n.w + x] = all >= 16 * 16;
+            if (const std::uint32_t c = t[static_cast<std::size_t>(y) * pitch + x] & 0xFFFFFFu; letter >= 250 * 16)
+                if (const std::uint32_t times = ++seen[c]; times > most) most = times, face = c;
+        }
+    const auto fill = [&](std::vector<std::uint32_t> &p, std::vector<std::uint8_t> open) {   // (open: to be filled)
+        std::vector<std::uint8_t> next;
+        for (std::uint32_t round = 0; round < n.w + n.h; ++round) {
+            next = open;
+            std::size_t left = 0;
+            for (std::uint32_t y = 0; y < n.h; ++y)
+                for (std::uint32_t x = 0; x < n.w; ++x) {
+                    if (!open[static_cast<std::size_t>(y) * n.w + x]) continue;
+                    std::uint32_t sum[3] = {}, k = 0;
+                    for (std::uint32_t yy = y ? y - 1 : 0; yy <= std::min(n.h - 1, y + 1); ++yy)
+                        for (std::uint32_t xx = x ? x - 1 : 0; xx <= std::min(n.w - 1, x + 1); ++xx) {
+                            if (open[static_cast<std::size_t>(yy) * n.w + xx]) continue;
+                            const std::uint32_t c = p[static_cast<std::size_t>(yy) * pitch + xx], g = xx != x && yy != y ? 1u : 2u;
+                            sum[0] += (c & 255u) * g, sum[1] += ((c >> 8) & 255u) * g, sum[2] += ((c >> 16) & 255u) * g, k += g;
+                        }
+                    if (!k) { ++left; continue; }
+                    std::uint32_t &c = p[static_cast<std::size_t>(y) * pitch + x];
+                    c = (c & 0xFF000000u) | (sum[0] + k / 2) / k | ((sum[1] + k / 2) / k) << 8 | ((sum[2] + k / 2) / k) << 16;
+                    next[static_cast<std::size_t>(y) * n.w + x] = 0;
+                }
+            open.swap(next);
+            if (!left) break;
+        }
+    };
+    // The texels beside them: those that have something of the game's own letter or shadow in them (ours has not quite its shape) are filled too, the others are the button's own
+    for (std::uint32_t y = 0; y < n.h; ++y)
+        for (std::uint32_t x = 0; x < n.w; ++x)
+            for (std::uint32_t yy = y ? y - 1 : 0; yy <= std::min(n.h - 1, y + 1); ++yy)
+                for (std::uint32_t xx = x ? x - 1 : 0; xx <= std::min(n.w - 1, x + 1); ++xx) beside[static_cast<std::size_t>(y) * n.w + x] |= under[static_cast<std::size_t>(yy) * n.w + xx];
+    std::vector<std::uint32_t> clean = t;
+    fill(clean, beside);
+    for (std::uint32_t y = 0; y < n.h; ++y)
+        for (std::uint32_t x = 0; x < n.w; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * n.w + x;
+            if (!beside[i] || under[i]) continue;
+            const std::uint32_t c = t[static_cast<std::size_t>(y) * pitch + x], f = clean[static_cast<std::size_t>(y) * pitch + x];
+            float off[3], to[2][3], size = 0;
+            for (int k = 0; k < 3; ++k) off[k] = static_cast<float>((c >> (8 * k)) & 255u) - static_cast<float>((f >> (8 * k)) & 255u), to[0][k] = static_cast<float>((face >> (8 * k)) & 255u) - static_cast<float>((f >> (8 * k)) & 255u), to[1][k] = -static_cast<float>((f >> (8 * k)) & 255u), size += off[k] * off[k];
+            if (size <= 25) continue;
+            for (const float (&d)[3] : to) {   // (towards the letter's colour, or towards black)
+                const float along = (off[0] * d[0] + off[1] * d[1] + off[2] * d[2]) / std::max(1.0f, d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                float rest = 0;
+                for (int k = 0; k < 3; ++k) rest += (off[k] - along * d[k]) * (off[k] - along * d[k]);
+                if (along > 0.02f && rest < size * 0.25f) under[i] = 1;
+            }
+        }
+    fill(t, under);
+    return face;
+}
+// Our word 2^shift times the texel, its colours multiplied by how much it covers (the top byte, 0 to 255)
+std::vector<std::uint32_t> label_on(const NamePicture &n, std::uint32_t shift, std::uint32_t face) {
+    const std::uint32_t k = 1u << shift, step = 4u >> shift;
+    std::vector<std::uint32_t> out(static_cast<std::size_t>(n.w) * n.h * k * k, 0);
+    for (std::uint32_t y = 0; y < n.h * k; ++y)
+        for (std::uint32_t x = 0; x < n.w * k; ++x) {
+            std::uint32_t letter = 0, all = 0;
+            for (std::uint32_t b = 0; b < step; ++b)
+                for (std::uint32_t a = 0; a < step; ++a) { const std::uint32_t o = (*n.words)[static_cast<std::size_t>(y * step + b) * n.w * 4 + x * step + a]; letter += o & 255u, all += (o >> 8) & 255u; }
+            letter /= step * step, all = std::max(all / (step * step), letter);
+            if (!all) continue;
+            std::uint32_t c = all << 24;
+            for (int s = 0; s < 24; s += 8) c |= (((face >> s) & 255u) * letter + 127) / 255 << s;
+            out[static_cast<std::size_t>(y) * n.w * k + x] = c;
+        }
+    return out;
+}
+bool is_label(const std::uint32_t *w) {
+    if (g_names.empty()) return false;
+    const NamePicture *const n = name_of(w);
+    return n && n->label;
+}
+// The same for a button that the network makes larger: it sees it without the word, and ours goes over what it made (lay_icons). 0: it is none of them; 1 with ours; 2 the player has our letters hidden
+std::uint8_t label_of(ChipJob &job, const std::uint32_t *w) {
+    if (w[14] != 0x13u || g_names.empty()) return 0;
+    const NamePicture *const n = name_of(w);
+    if (!n || !n->label) return 0;
+    if (!g_letters_shown.load(std::memory_order_relaxed) || !g_over.ready()) return 2;
+    job.over = label_on(*n, job.shift, label_off(job.words, job.base_w, *n)), job.over_w = n->w << job.shift, job.over_h = n->h << job.shift;
+    if (g_pcsx_log) std::fprintf(stderr, "[gpu] HD letters: a button of %u x %u with a word of ours (frame %llu)\n", n->w, n->h, static_cast<unsigned long long>(ps2::frames_run()));
+    return 1;
+}
+// Our picture of the word that a set-up's texture is, in the colour that the game's has. false: it is none of ours; true, and w[24] may still be without it: on its way to the card.
+// chip: the card makes the picture under it HD (then a button is not done here, but by label_of)
+bool resolve_name(std::uint32_t *w, bool chip) {
+    const std::uint32_t tw = 1u << (w[15] & 0xFFu), th = 1u << (w[15] >> 8), *const f = w + 25;
+    const NamePicture *const n = name_of(w);
+    if (!n || (n->label && (chip || !g_pcsx_index.empty()))) return false;
     if (g_name_pictures.size() > 256) override_forget_owner(4), g_name_pictures.clear();   // (palettes that change all the time)
     LetterPicture &p = g_name_pictures[mix64(reinterpret_cast<std::uintptr_t>(n), pcsx_clut_hash(w))];
     if (p.cached_dec == 0xFFFFFFFFu) {
@@ -7017,6 +7228,20 @@ bool resolve_name(std::uint32_t *w) {
             if (p.placing == 0xFFFFFFFFu) return true;
         }
         p.used = g_submits;
+        if (p.words.empty() && n->label) {   // the game's button as it is, each texel a square, with our word on it
+            std::vector<std::uint32_t> t(static_cast<std::size_t>(n->w) * n->h);
+            for (std::uint32_t y = 0; y < n->h; ++y)
+                for (std::uint32_t x = 0; x < n->w; ++x) t[static_cast<std::size_t>(y) * n->w + x] = convert_texel_1x(w, read_pixel_1x(f, x, y));
+            const std::vector<std::uint32_t> over = label_on(*n, shift, label_off(t, n->w, *n));
+            p.words.assign(static_cast<std::size_t>(pw) * ph, 0);
+            for (std::uint32_t y = 0; y < n->h * k; ++y)
+                for (std::uint32_t x = 0; x < n->w * k; ++x) {
+                    const std::uint32_t d = t[static_cast<std::size_t>(y / k) * n->w + x / k], o = over[static_cast<std::size_t>(y) * n->w * k + x], u = 255u - (o >> 24);
+                    std::uint32_t c = d & 0xFF000000u;
+                    for (int s = 0; s < 24; s += 8) c |= std::min(255u, (((d >> s) & 255u) * u + 127) / 255 + ((o >> s) & 255u)) << s;
+                    p.words[static_cast<std::size_t>(y) * pw + x] = c;
+                }
+        }
         if (p.words.empty()) {
             std::uint32_t face = 0, most = 0, hi = 1;   // the letters' colour is the one that most of the light texels have
             std::unordered_map<std::uint32_t, std::uint32_t> seen;
@@ -7032,7 +7257,7 @@ bool resolve_name(std::uint32_t *w) {
                 for (std::uint32_t x = 0; x < n->w * k; ++x) {
                     std::uint32_t letter = 0, all = 0;
                     for (std::uint32_t b = 0; b < step; ++b)
-                        for (std::uint32_t a = 0; a < step; ++a) { const std::uint32_t t = n->words[static_cast<std::size_t>(y * step + b) * n->w * 4 + x * step + a]; letter += t & 255u, all += (t >> 8) & 255u; }
+                        for (std::uint32_t a = 0; a < step; ++a) { const std::uint32_t t = (*n->words)[static_cast<std::size_t>(y * step + b) * n->w * 4 + x * step + a]; letter += t & 255u, all += (t >> 8) & 255u; }
                     letter /= step * step, all = std::max(all / (step * step), letter);
                     if (!all) continue;
                     std::uint32_t c = ((all * hi + 127) / 255) << 24;
@@ -7056,13 +7281,15 @@ bool resolve_name(std::uint32_t *w) {
 // part of it that none before it covers (inside the box the copy has anyway: the tile lists stay as they are), and the other four nothing.
 void place_letters(std::uint32_t prims) {
     constexpr std::size_t kCopies = 10;
-    static constexpr int kAround[kCopies][2] = {{-2, -2}, {0, -2}, {2, -2}, {-2, 2}, {0, 2}, {2, 2}, {-2, 0}, {-1, 0}, {1, 0}, {2, 0}};   // (the first six: what each of them draws, by column and row)
+    static constexpr int kAround[2][kCopies][2] = {{{-2, -2}, {0, -2}, {2, -2}, {-2, 2}, {0, 2}, {2, 2}, {-2, 0}, {-1, 0}, {1, 0}, {2, 0}},   // (the first six: what each of them draws, by column and row)
+                                                   {{-1, -1}, {1, -1}, {-2, 0}, {2, 0}, {-1, 1}, {1, 1}, {0, -1}, {-1, 0}, {1, 0}, {0, 1}}};  // the subtitles of a film: two of them for the row above the letter, two beside it, two for the row below
     Batch &b = g_batch;
     const auto num = [](std::uint32_t v) { return std::bit_cast<float>(v); };
     const auto near = [](float a, float b) { return std::fabs(a - b) < 0.07f; };
     const auto grid = [](float v) { return std::nearbyint(v * 16.0f) / 16.0f; };
-    static std::vector<std::uint32_t> edges;   // by set-up: the one that draws its borders (0: not asked for yet, 0xFFFFFFFF: there is none)
-    edges.assign(g_letter_marks.size(), 0);
+    static std::vector<std::uint32_t> edges;   // by set-up, twice (a film's): the one that draws its borders (0: not asked for yet, 0xFFFFFFFF: there is none)
+    const std::size_t marked = g_letter_marks.size();
+    edges.assign(marked * 2, 0);
     std::uint32_t run[kCopies] = {}, n = 0;
     const auto across = [](const std::uint32_t *rec) { return wide_by(rec[1]); };   // (squeezed for the wide screen: as wide as it was,
     const auto down = [](const std::uint32_t *rec) { return high_by(rec[1]); };     // and as high)
@@ -7076,10 +7303,11 @@ void place_letters(std::uint32_t prims) {
             lx = std::min(lx, num(rec[4]) * fx), hx = std::max(hx, num(rec[4]) * fx), ly = std::min(ly, num(rec[5]) * fy), hy = std::max(hy, num(rec[5]) * fy);
         }
         const float x = marks & kFine ? (lx + hx) / 2 : grid((lx + hx) / 2), y = marks & kLow ? (ly + hy) / 2 : grid((ly + hy) / 2);   // where the letter goes
+        const bool film = near(hy - ly, 2.0f);
         for (const std::uint32_t q : run) {
             std::uint32_t *rec = b.prims.data() + static_cast<std::size_t>(q) * kPrimWords;
             for (std::size_t k = 0; k < kCopies; ++k)
-                if (near(num(rec[4]) * fx - x, static_cast<float>(kAround[k][0])) && near(num(rec[5]) * fy - y, static_cast<float>(kAround[k][1]))) copy[k] = rec;
+                if (near(num(rec[4]) * fx - x, static_cast<float>(kAround[film][k][0])) && near(num(rec[5]) * fy - y, static_cast<float>(kAround[film][k][1]))) copy[k] = rec;
         }
         for (const std::uint32_t *rec : copy) if (!rec) return;
         const std::uint32_t setup = copy[0][0], mark = g_letter_marks[setup];
@@ -7088,27 +7316,34 @@ void place_letters(std::uint32_t prims) {
         if (s.margin != 2 || w < 2 || h < 4 || w > static_cast<float>(s.cell_w) || h > static_cast<float>(s.cell_h)) return;
         const float cx = std::nearbyint(u / static_cast<float>(s.cell_w)), cy = std::nearbyint(v / static_cast<float>(s.cell_h));
         if (cx < 0 || cy < 0 || !near(cx * static_cast<float>(s.cell_w), u) || !near(cy * static_cast<float>(s.cell_h), v)) return;   // (not from a cell's own corner)
-        if (!edges[setup]) {
+        std::uint32_t &own_setup = edges[setup + (film ? marked : 0)];
+        if (!own_setup) {
             std::array<std::uint32_t, kSetupWords> own;
             std::copy_n(b.setups.data() + static_cast<std::size_t>(setup) * kSetupWords, kSetupWords, own.data());
-            edges[setup] = 0xFFFFFFFFu;
-            if (const std::uint32_t ov = resolve_letters(own.data(), (mark & 3u) == 1, true); ov != 0xFFFFFFFFu) {
+            own_setup = 0xFFFFFFFFu;
+            if (const std::uint32_t ov = resolve_letters(own.data(), (mark & 3u) == 1, film && s.film ? 4 : 1); ov != 0xFFFFFFFFu) {
                 std::uint32_t high = 0;
                 while ((1u << high) < s.edge_rows) ++high;
                 own[24] = ov, own[15] = (own[15] & 0xFFu) | (high << 8), own[7] = (own[7] & ~(15u << 24)) | (5u << 24);   // (clamped both ways)
-                edges[setup] = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
+                own_setup = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
                 b.setups.insert(b.setups.end(), own.begin(), own.end()), b.mips.insert(b.mips.end(), kMipWords, 0u);
             }
         }
-        if (edges[setup] == 0xFFFFFFFFu) return;   // (on its way to the card)
+        if (own_setup == 0xFFFFFFFFu) return;   // (on its way to the card)
         const std::uint32_t cell = static_cast<std::uint32_t>(cy) * (s.w / s.cell_w) + static_cast<std::uint32_t>(cx), row = s.w / (s.cell_w + s.margin * 2);
         const float eu = static_cast<float>(cell % row * (s.cell_w + s.margin * 2)), ev = static_cast<float>(cell / row * (s.cell_h + s.margin * 2));
         const float xs[4] = {x - m, x - m + w, x + w, x + w + m}, ys[3] = {y - m, y - m + h, y + h + m};
         for (std::size_t k = 0; k < kCopies; ++k) {
             std::uint32_t *rec = copy[k];
-            rec[0] = edges[setup];
-            if (k >= 6) { rec[6] = rec[7] = 0; continue; }
-            const float px = xs[k % 3], py = ys[k / 3], pw = xs[k % 3 + 1] - px, ph = ys[k / 3 + 1] - py;
+            rec[0] = own_setup;
+            if (k >= 6 && !film) { rec[6] = rec[7] = 0; continue; }
+            float px = xs[k % 3], py = ys[std::min<std::size_t>(k / 3, 1)], pw = xs[k % 3 + 1] - px, ph = ys[std::min<std::size_t>(k / 3, 1) + 1] - py;
+            if (film) {   // (all ten, each inside its own box: the row above in three, the letter's own lines in four, the row below in three)
+                const float from[kCopies] = {x - 1, x + w, x - 2, x + 1 + w, x - 1, x + w, x, x - 2 + w, x - 1 + w, x}, to[kCopies] = {x, x + 1 + w, x - 2 + w, x + 2 + w, x, x + 1 + w, x + w, x - 1 + w, x + 1 + w, x + w};
+                const int at = k < 2 || k == 6 ? 0 : k == 4 || k == 5 || k == 9 ? 2 : 1;
+                const float high[4] = {y - 1, y, y + h, y + h + 1};
+                px = from[k], pw = to[k] - px, py = high[at], ph = high[at + 1] - py;
+            }
             const float pu = (eu + px - xs[0] + 0.5f) * 16, pv = (ev + py - ys[0] + 0.5f) * 16;
             const float all[4] = {px / fx, py / fy, pw / fx, ph / fy};
             for (std::size_t i = 0; i < 4; ++i) rec[4 + i] = std::bit_cast<std::uint32_t>(all[i]);
@@ -7116,6 +7351,8 @@ void place_letters(std::uint32_t prims) {
         }
         static std::uint64_t told = 0;
         if (g_pcsx_log && !told++) std::fprintf(stderr, "[gpu] HD letters: the first border of a letter, at %.2f, %.2f (frame %llu)\n", x, y, static_cast<unsigned long long>(ps2::frames_run()));
+        static std::uint64_t told_film = 0;
+        if (g_pcsx_log && film && !told_film++) std::fprintf(stderr, "[gpu] HD letters: the first border of a film's subtitles, at %.2f, %.2f (frame %llu)\n", x, y, static_cast<unsigned long long>(ps2::frames_run()));
     };
     static const bool whole = os::env("PS2_HD_LETTERS_WHOLE") != "0", borders = os::env("PS2_HD_LETTERS_BORDER") != "0";   // (tests: as before)
     for (std::uint32_t q = 0; q < prims; ++q) {
@@ -7833,7 +8070,8 @@ void plan_decodes(std::uint32_t prims) {
                     g_letter_marks[i] = static_cast<std::uint16_t>(letter_setup[i] | (static_cast<std::uint32_t>(g_letter_sheet) << 2));
                     continue;
                 }
-            if (shown && w[14] == 0x13u && !g_names.empty() && resolve_name(w)) continue;
+            static const bool flat = os::env("PS2_HD_MENUS") != "0";
+            if (shown && w[14] == 0x13u && !g_names.empty() && resolve_name(w, g_chip_mode && ((g_made_on && layer_setup[i]) || (g_tex_made && flat)))) continue;
             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
             const std::uint32_t bw = 1u << tw, bh = 1u << th;
             // Large dynamic text/glyph pages (such as Silent Hill 2's 512x512 message pages) are drawn with only a few pixels per setup:
@@ -8823,6 +9061,43 @@ struct HeldTime {
     ~HeldTime() { g_held_ns[what].fetch_add(static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - from).count()), std::memory_order_relaxed); }
 };
 
+// While this thread waits for a picture's turn it goes on reading the buttons (host window.cpp, set_while_waiting): held up to 16 ms here, it handed them on that much later (28/12)
+void (*g_while_waiting)() = nullptr;
+std::thread::id g_window_thread;   // (only there: not on the submit thread, when it is the one that shows)
+void read_buttons() {
+    static std::chrono::steady_clock::time_point last{};
+    const auto now = std::chrono::steady_clock::now();
+    if (g_while_waiting && std::this_thread::get_id() == g_window_thread && now - last >= std::chrono::milliseconds(2)) g_while_waiting(), last = std::chrono::steady_clock::now();
+}
+// PS2_LAG_LOG=1 (tests): from the moment the buttons of a vblank were taken (note_buttons) to the first picture with what the game drew after it: every 500 pictures, on average and at most
+std::atomic<std::int64_t> g_taken_at[64] = {};
+bool lag_log() {
+    static const bool on = os::env("PS2_LAG_LOG") == "1";
+    return on;
+}
+double g_in_line_ms = 0;   // Fifo: how long this picture waits behind the ones before it, with a screen of PS2_LAG_HZ (60) refreshes a second
+void lag_line() {
+    static const double hz = std::max(1.0, std::atof(os::env("PS2_LAG_HZ").empty() ? "60" : os::env("PS2_LAG_HZ").c_str()));
+    static double seen_at = 0;
+    const double now = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (!lag_log() || g_present_mode != WGPUPresentMode_Fifo) { g_in_line_ms = 0; return; }
+    seen_at = std::max(now, std::min(seen_at + 1000.0 / hz, now + 4000.0 / hz)), g_in_line_ms = seen_at - now;
+}
+void lag_shown() {
+    static std::uint64_t last = 0;
+    static double sum = 0, most = 0, line = 0;
+    static int n = 0;
+    lag_line();
+    const std::uint64_t f = g_seen_frame.load(std::memory_order_relaxed);
+    if (!lag_log() || f == last || f < 1) return;
+    last = f;
+    const std::int64_t at = g_taken_at[(f - 1) % 64].load(std::memory_order_relaxed);
+    const double ms = static_cast<double>(std::chrono::steady_clock::now().time_since_epoch().count() - at) * 1000.0 * std::chrono::steady_clock::period::num / std::chrono::steady_clock::period::den;
+    if (!at || ms > 500) return;
+    sum += ms, most = std::max(most, ms), line += g_in_line_ms;
+    if (++n == 500) std::fprintf(stderr, "[lag] from the buttons to the picture: %.1f ms on average, %.1f at most; then in line %.1f (frame %llu)\n", sum / n, most, line / n, static_cast<unsigned long long>(f)), sum = most = line = 0, n = 0;
+}
+
 // PS2_PRESENT_GAPS=<file> (tests): one line per present: ms since start when the picture came, when it left the pacing, how long
 // wgpuSurfacePresent took, and the game's frame
 std::FILE *gaps_file() {
@@ -8847,7 +9122,9 @@ void surface_present() {
     const double t = f ? ms_since_start() : 0;
     const auto from = std::chrono::steady_clock::now();
     wgpuSurfacePresent(g_surface);
+    lag_shown();
     note_screen_wait(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+    keep_line_short(1000.0 / (mid::g_hz > 0 ? mid::g_hz : ps2::refresh_rate() > 55 ? 59.94 : 50.0));
     if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0);
 }
 void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
@@ -8881,7 +9158,7 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
         drawn_ms[++drawn % 8] = left == C::time_point{} ? 0.0 : std::clamp(busy, 0.0, 40.0);
     }
     if (tick && pace_on && !mid::g_by_frames && !mid::g_often) {   // a refresh leaves when it is due, not as it comes
-        while (now + std::chrono::microseconds(1500) < due) std::this_thread::sleep_for(std::chrono::milliseconds(1)), now = C::now();
+        while (now + std::chrono::microseconds(1500) < due) std::this_thread::sleep_for(std::chrono::milliseconds(1)), read_buttons(), now = C::now();
         while (now < due) std::this_thread::yield(), now = C::now();
     }
     C::time_point turn{};   // of a picture shown again that leaves before it
@@ -8919,6 +9196,11 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
         // own rate); without it the room stays 16. PS2_PRESENT_ROOM_ADAPT=0 (tests): the room stays.
         static const bool adapt = os::env("PS2_PRESENT_ROOM_ADAPT") != "0";
         static double slack_ms = slack_max, ceiling = slack_max;
+        // The room is delay too (28/12): as much of it as this PC's pictures need. `fit` is that: 1 ms less every two seconds while all of them came with 4 ms to spare, down to 6; 4 ms more, for a minute at least,
+        // when one came with none. PS2_PRESENT_SLACK=<ms> (tests): that room, whatever comes.
+        static const bool fits = os::env("PS2_PRESENT_SLACK").empty() && os::env("PS2_PRESENT_FIT") != "0";
+        static double fit = slack_max, spare = 99;
+        static unsigned roomy = 0, kept = 0, behind = 0;
         static C::time_point checked{};
         static unsigned calm = 0;
         // A game that is too slow all the same: the pictures shown again (below) are let go, to see, for as long as it helps and a minute at most: the game has its speed again, or this thread waits less
@@ -8942,6 +9224,14 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
             const std::uint64_t screen_now = for_screen(), waits_now = screen_now + g_held_ns[kTurn].load(std::memory_order_relaxed);
             const double waits = static_cast<double>(waits_now - waits_then) / 1e6 / std::max(1u, v), screen_ms = static_cast<double>(screen_now - screen_checked) / 1e6 / std::max(1u, v);   // ms a picture
             waits_then = waits_now, screen_checked = screen_now;
+            if (fits && v >= 25) {
+                if (kept) --kept;
+                if (spare < 0.5) fit = std::min(slack_max, std::max(fit, slack_ms) + 4.0), slack_ms = std::max(slack_ms, std::min({slack_ms + 4.0, ceiling, fit})), kept = 60, roomy = 0;
+                else if (spare > 4.0 && !kept) { if (++roomy % 2 == 0) fit = std::max(std::min(6.0, slack_max), fit - 1.0); }
+                else roomy = 0;
+                if (slack_ms > fit) slack_ms = std::max(fit, slack_ms - 1.0);
+            }
+            spare = 99;
             if (adapt && v >= 25) {
                 const double was = slack_ms, rate = v / std::chrono::duration<double>(now - checked_was).count();
                 const bool slow = rate < hz * 0.988;
@@ -8967,7 +9257,7 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
                 } else if (rate >= hz * 0.995) {
                     ++calm;
                     if (calm % 120 == 0) ceiling = std::min(slack_max, ceiling + 1.0);
-                    if (calm % 5 == 0 && slack_ms < ceiling) slack_ms = std::min(ceiling, slack_ms + 1.0);
+                    if (calm % 5 == 0 && slack_ms < std::min(ceiling, fit)) slack_ms = std::min({ceiling, fit, slack_ms + 1.0});
                 }
                 if (slack_ms != was) {
                     step_ms = nominal_ms;
@@ -9005,12 +9295,22 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
             leave = letting ? now : std::max(now, next - std::chrono::duration_cast<C::duration>(std::chrono::duration<double, std::milli>(over)));   // its turn stays where it is, and the next one's a step after it
         } else {
             const double err = std::chrono::duration<double, std::milli>(want - next).count();  // > 0: the pictures came later than planned
-            const double pull = std::clamp(err * 0.05, -0.5, 0.5);
+            // A new picture that waits much longer than the room: the pictures before it are backed up (a card with much to do), and each one was held a step more for nothing (28/12: 32 ms of delay on an AMD at 95%). Faster, then
+            // And when this thread has not waited for the game for five pictures in a row, though each of them has time to spare, a whole picture of the game stands in line behind it: it came so after a load, or a stop,
+            // and nothing took it away (28/12: 80 ms of delay in place of 40, for half a minute and more, on a fast PC). The pictures leave 2 ms sooner each, a fifth of a second or so, until the line is empty
+            const double idle_ms = static_cast<double>(g_render_idle_ns.load(std::memory_order_relaxed) - idle_then) / 1e6;
+            behind = idle_ms < 0.3 ? behind + 1 : 0;
+            const double pull = fits && behind >= 5 && std::chrono::duration<double, std::milli>(next - now).count() > 3.0 ? -2.0 : !again && err < -4.0 && fits ? std::max(err * 0.2, -3.0) : std::clamp(err * 0.05, -0.5, 0.5);
             next += std::chrono::duration_cast<C::duration>(std::chrono::duration<double, std::milli>(pull));
             if (next < now) next = now;  // later than the room: it leaves now, the grid goes on from here
+            spare = std::min(spare, std::chrono::duration<double, std::milli>(next - now).count());
         }
         if (leave == C::time_point{} || leave > next) leave = next;
         if (leave < next) turn = next, g_let_go.fetch_add(1, std::memory_order_relaxed);
+        if (lag_log()) {
+            static unsigned n = 0;
+            if (++n % 500 == 0) std::fprintf(stderr, "[lag] room %.0f ms (as this PC needs: %.0f)\n", slack_ms, fit);
+        }
         if (tell_repeats) {
             static unsigned let_go = 0, seen = 0;
             static double early = 0;
@@ -9019,6 +9319,7 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
         }
         while (now + std::chrono::microseconds(1500) < leave) {  // sleep (1 ms timer) to just before it, then yield to the moment
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            read_buttons();
             now = C::now();
         }
         while (now < leave) {
@@ -11281,6 +11582,7 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
         g_vendor_id = info.vendorID;
         g_device_id = info.deviceID;
         g_adapter_name.assign(info.device.data ? info.device.data : "", info.device.data ? info.device.length : 0);
+        g_driver_name.assign(info.description.data ? info.description.data : "", info.description.data ? info.description.length : 0);
         const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
         g_api_name = api;
         const bool software = info.adapterType == WGPUAdapterType_CPU;
@@ -11511,7 +11813,7 @@ bool init(Mode m) {
         const std::uint64_t fixed = static_cast<std::uint64_t>(kCachedWords) + kDecodedWords;
         const std::uint64_t room = g_max_binding_bytes / 4 > fixed ? g_max_binding_bytes / 4 - fixed : 0;
         const std::uint64_t test_mb = static_cast<std::uint64_t>(std::max(0, std::atoi(os::env("PS2_TEX_SPACE_MB").c_str())));   // (tests)
-        g_override_words = test_mb ? static_cast<std::uint32_t>(test_mb << 18) : static_cast<std::uint32_t>(std::max<std::uint64_t>(std::min<std::uint64_t>(room, (g_scale >= 3 ? soon::on && g_chip_mode == 1 ? g_tex_made ? 240ull : 176ull : 96ull : 32ull) << 20), kDecodedOverrideWords));
+        g_override_words = test_mb ? static_cast<std::uint32_t>(test_mb << 18) : static_cast<std::uint32_t>(std::max<std::uint64_t>(std::min<std::uint64_t>(room, (g_scale >= 3 ? g_tex_made ? 240ull : soon::on && g_chip_mode == 1 ? 176ull : 96ull : g_tex_made ? 96ull : 32ull) << 20), kDecodedOverrideWords));
     } else if (g_tex_overrides_enabled) {
         g_override_words = kDecodedOverrideWords;
     }
@@ -11733,7 +12035,11 @@ static bool compile_pipelines() {
     static const bool upscaled_fast = os::env("PS2_UPSCALED_FAST") != "0";
     // PS2_GS_EARLY_READS=0: plot reads the frame and the depth where it used to, each read on its own (gs.wgsl EARLY_READS, 21/12)
     const bool has_early = shader_text.empty() || shader_text.find("override EARLY_READS") != std::string::npos;
-    static const bool early_reads = os::env("PS2_GS_EARLY_READS") != "0";
+    // Not on Intel's graphics with Mesa's driver (Linux, Proton too): its compiler loses the frame's word between that read and the write, and every 3D scene in a 24-bit frame came out black
+    // (a player's UHD 620 with Mesa 26.3, who found the very line: github.com/Squall1904/ffx-recomp issue 16, 27/12). PS2_GS_EARLY_READS=1: there too
+    const std::string early_env = os::env("PS2_GS_EARLY_READS");
+    const bool mesa_intel = g_vendor_id == 0x8086u && g_driver_name.find("Mesa") != std::string::npos, early_reads = early_env.empty() ? !mesa_intel : early_env != "0";
+    if (has_early && !early_reads) std::fprintf(stderr, "[gpu] the frame and the depth are read one by one (%s)\n", early_env.empty() ? "Intel graphics with Mesa" : "PS2_GS_EARLY_READS=0");
     // PS2_SCAN_HALF=0: what the game draws on every other line stays in stripes when the picture is upscaled (gs.wgsl SCAN_HALF)
     const bool has_half = shader_text.empty() || shader_text.find("override SCAN_HALF") != std::string::npos;
     static const bool scan_half = os::env("PS2_SCAN_HALF") != "0";
@@ -15830,6 +16136,10 @@ bool before_present(const DisplaySource &src) {
 // The game counts its vblanks (50 a second, or 60: game_hz); `Clock` tells which one it is now, smoothly, `kRoom` vblanks behind the pictures as they come, so the next
 // one is always known in time. A span goes from the picture X that comes on the screen to the next one, Y.
 constexpr double kRoom = 0.9;
+double least_room() {   // PS2_MID_ROOM=<vblanks> (tests): never nearer than that
+    static const double v = [] { const std::string s = os::env("PS2_MID_ROOM"); return s.empty() ? kRoom : std::clamp(std::atof(s.c_str()), 0.3, 3.4); }();
+    return v;
+}
 // The pairing takes some milliseconds a picture: a thread of its own does it while the game's next picture is drawn. A refresh that comes before it is done
 // shows the game's picture as it is.
 struct Pairing {
@@ -15840,13 +16150,35 @@ struct Pairing {
     std::vector<Window> through, through_ahead;   // the windows of Y's shapes and of X's: see Window
     unsigned long long vblank = 0;
     std::chrono::steady_clock::time_point came{};
+    float late = 0;               // (late_by)
     std::atomic<int> state{0};    // 0 under way, 1 done, 2 no pairs
-    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), leaving.clear(), coming.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, state.store(0, std::memory_order_relaxed); }
+    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), leaving.clear(), coming.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, late = 0, state.store(0, std::memory_order_relaxed); }
 };
 Again<Pairing> &g_pairings = *new Again<Pairing>;
 std::atomic<unsigned long long> g_skipped{0};   // pairs that were never worked out: newer ones were waiting
 double game_hz() { return static_cast<double>(ps2::refresh_rate()); }   // the vblanks of the game in a second: 50, or a 60 Hz disc's 60
 std::atomic<float> g_need{0};     // the vblanks from a picture's coming to its pairs, the most since the last look
+// How far behind the refreshes stay: enough for the pairs of every one of the last 64 pictures but the slowest, and not of the slowest one ever. Until 28/12 one hitch put them 3.4 vblanks behind, 68 ms of
+// delay for the buttons, and they came back 0.001 a picture: a minute and a half. What counts for a picture is when its pairs are there: the time they take and how late it came by the refreshes' own clock
+// (late_by), and a refresh is made up to 5 ms before it is due (tick). With the time alone one refresh in five of a battle came before its pairs and stood still: a judder
+double room_for(double need) {
+    static float last[64] = {};
+    static const int but = [] { const std::string s = os::env("PS2_MID_BUT"); return s.empty() ? 1 : std::clamp(std::atoi(s.c_str()), 0, 32); }();   // (tests: how many may come too late)
+    static unsigned n = 0;
+    last[n++ % 64] = static_cast<float>(need);
+    float v[64];
+    std::copy(last, last + 64, v);
+    std::nth_element(v, v + but, v + 64, std::greater<float>());
+    return std::clamp(static_cast<double>(v[but]) + 0.35, least_room(), 3.4);
+}
+// How much later than usual a picture came, in vblanks, by the clock of the refreshes: `behind` is where they were behind it when it did
+float late_by(double behind, bool fresh) {
+    static double usual = 0;
+    if (fresh) usual = behind;
+    const double late = usual - behind;
+    usual += (behind - usual) / 8;
+    return static_cast<float>(std::clamp(late, -1.0, 2.0));
+}
 struct Pairer {
     std::mutex m;
     std::condition_variable work, done;
@@ -15869,7 +16201,7 @@ struct Pairer {
             const auto at = std::chrono::steady_clock::now();
             const bool ok = pair_up(*t->x, *t->y, t->from, &t->ahead, &t->leaving, &t->coming, &t->through, &t->through_ahead);
             g_count.pair_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
-            if (const float took = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now() - t->came).count() * game_hz()); took > g_need.load(std::memory_order_relaxed)) g_need.store(took, std::memory_order_relaxed);
+            if (const float took = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now() - t->came).count() * game_hz()) + t->late; took > g_need.load(std::memory_order_relaxed)) g_need.store(took, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lock(m);
                 t->state.store(ok ? 1 : 2, std::memory_order_release);
@@ -16023,7 +16355,8 @@ std::atomic<bool> g_more_room{false};  // ... or until the resolution goes down 
 struct Governor {
     std::chrono::steady_clock::time_point since{}, until{}, last{};
     double from = 0, rest = 5;
-    int times = 0, slow = 0;
+    int times = 0, slow = 0, starved = 0;
+    std::uint64_t out_then = 0;
     // Before they begin, and begin again, a look at the game alone: how fast it goes, and how much of the card it takes. Where it does not reach its speed because of the card, or fills it, there is no
     // room for more than twice as many pictures: trying it all the same slowed it down to a tenth for three seconds, each time (a chip inside the processor at 4x; there the card was even lost,
     // with the drawing programs not compiled yet, and the game closed).
@@ -16072,6 +16405,16 @@ struct Governor {
         if (took < 1) return false;
         const double rate = (vblank - from) / took;
         since = now, from = vblank;
+        // A card that is full, while the game keeps its speed (28/12, integrated AMD at 2x: 18 pictures a second, fewer than the game's own 25, and more delay): more than half of the refreshes left out, eight seconds in a
+        // row (host window.cpp room_second lowers an automatic resolution after six)
+        const std::uint64_t out = left_out(), more = out >= out_then ? out - out_then : 0;
+        out_then = out;
+        starved = static_cast<double>(more) > 0.5 * g_hz * took && took < 3 && !programs_building() ? starved + 1 : 0;
+        if (starved >= 8 && os::env("PS2_MID_GOV") != "0") {
+            starved = slow = 0;
+            std::fprintf(stderr, "[mid] more than half of the pictures in between were left out for 8 s, the graphics card is full: none for %.0f s\n", rest);
+            return stopped(now);
+        }
         static const bool off = os::env("PS2_MID_GOV") == "0";   // (tests: never)
         static const bool tire = !os::env("PS2_MID_TIRE").empty();   // (tests: as if this PC did not keep up)
         if (tire) times = 2;
@@ -16104,14 +16447,18 @@ bool on_picture(const DisplaySource &src, double vblank) {
     const auto now = std::chrono::steady_clock::now();
     if (!g_by_frames && !g_often && g_governor.stop(vblank, now)) return false;
     make_buffers();
-    if (g_v_time == std::chrono::steady_clock::time_point{} || std::fabs(vblank_at(now) - (vblank - g_room)) > 4) g_v = vblank - g_room, g_v_time = now, g_next_time = now;
+    const bool fresh = g_v_time == std::chrono::steady_clock::time_point{} || std::fabs(vblank_at(now) - (vblank - g_room)) > 4;
+    const double behind = fresh ? g_room : vblank - vblank_at(now);
+    if (fresh) g_v = vblank - g_room, g_v_time = now, g_next_time = now;
     else {
         const double off = vblank - g_room - vblank_at(now);
         g_v = vblank_at(now) + std::clamp(off * 0.1, -0.1, 0.05), g_v_time = now;   // (further behind sooner than nearer: a refresh whose pairs are not there stands still)
     }
     if (src.fbp != g_fbp) {
-        const double need = g_need.exchange(0.0f, std::memory_order_relaxed) + 0.3;   // (the pairs of a heavy picture take more than the usual room: stay further behind, and come back slowly)
-        g_room = need > g_room ? std::min(need, 3.4) : std::max(kRoom, g_room - 0.001);
+        static const bool old_room = os::env("PS2_MID_ROOM") == "old";   // (tests: as in 1.0.14)
+        const double need = g_need.exchange(0.0f, std::memory_order_relaxed);
+        if (old_room) g_room = need + 0.3 > g_room ? std::min(need + 0.3, 3.4) : std::max(kRoom, g_room - 0.001);
+        else g_room += std::clamp(room_for(need) - g_room, -0.02, 0.3);
         const auto since = [&] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - now).count(); };
         const bool unfinished = g_tail && g_tail_seen && !g_rest && !g_spans.empty();   // (nothing of the next one begun: this one may not be whole)
         if (unfinished) end_tail();
@@ -16124,6 +16471,7 @@ bool on_picture(const DisplaySource &src, double vblank) {
         submit();
         if (g_judging) g_in_tick = true, ps2::gs::gpu::present(src), g_in_tick = false, judge(true, src, vblank, 0);
         ++g_count.pictures;
+        const float late = late_by(behind, fresh);
         if (g_first >= 0) {
             Span n;
             std::map<std::uint32_t, std::uint32_t> where;
@@ -16136,7 +16484,7 @@ bool on_picture(const DisplaySource &src, double vblank) {
             std::swap(*drawn, g_now), drawn->no = ++g_picture_no, keep_picture(*drawn, static_cast<unsigned long long>(vblank)), n.ops = std::move(drawn);
             if (!g_spans.empty() && most && n.target != src.fbp) {
                 ++g_count.between;
-                n.pairs = g_pairings.get(), n.pairs->x = g_spans.back().ops, n.pairs->y = n.ops, n.pairs->vblank = static_cast<unsigned long long>(vblank), n.pairs->came = now;
+                n.pairs = g_pairings.get(), n.pairs->x = g_spans.back().ops, n.pairs->y = n.ops, n.pairs->vblank = static_cast<unsigned long long>(vblank), n.pairs->came = now, n.pairs->late = late;
                 pairer().add(n.pairs);
                 if (g_by_frames || g_often) pairer().wait(*n.pairs);
             }
@@ -16206,6 +16554,13 @@ void refresh(double v) {   // the screen at vblank v
     g_in_tick = true, g_shown_p = p, mid_show(s.at, v);
     ps2::gs::gpu::present(src);
     g_in_tick = false;
+    if (lag_log()) {   // (how far behind the game's own vblank this refresh was: room and all)
+        static double sum = 0, most = 0;
+        static int n = 0;
+        const double behind = (static_cast<double>(g_seen_frame.load(std::memory_order_relaxed)) - v) * 1000.0 / game_hz();
+        sum += behind, most = std::max(most, behind);
+        if (++n == 500) std::fprintf(stderr, "[lag] 60 FPS: %.1f ms behind the game on average, %.1f at most (room %.2f vblanks)\n", sum / n, most, g_room), sum = most = 0, n = 0;
+    }
     if (g_judging) judge(false, src, v, p);
     if (!g_by_frames && !g_often) {
         ++g_unfinished;
@@ -17399,9 +17754,9 @@ void configure_surface() {
     config.alphaMode = g_surface_opaque ? WGPUCompositeAlphaMode_Opaque : WGPUCompositeAlphaMode_Auto;
 #ifndef __EMSCRIPTEN__
     WGPUSurfaceConfigurationExtras extras = {};
-    if (g_frame_latency) {
+    if (frame_latency()) {
         extras.chain.sType = static_cast<WGPUSType>(WGPUSType_SurfaceConfigurationExtras);
-        extras.desiredMaximumFrameLatency = g_frame_latency;
+        extras.desiredMaximumFrameLatency = frame_latency();
         config.nextInChain = &extras.chain;
     }
 #endif
@@ -17421,8 +17776,8 @@ const char *present_mode_name(WGPUPresentMode mode) {
 // How the pictures go to the screen, of the ways the surface offers (g_offers): by V-Sync, or by PS2_PRESENT_MODE=fifo, relaxed, mailbox or immediate (experiments, docs/speed.md)
 void choose_present_mode() {
     const auto offered = [](WGPUPresentMode m) { return std::find(g_offers.begin(), g_offers.end(), m) != g_offers.end(); };
-    if (const int ask = g_vsync_ask.exchange(-1, std::memory_order_relaxed); ask >= 0) g_vsync = ask != 0;
-    g_present_mode = !g_vsync && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : offered(WGPUPresentMode_Mailbox) ? WGPUPresentMode_Mailbox : WGPUPresentMode_Fifo;
+    if (const int ask = g_vsync_ask.exchange(-1, std::memory_order_relaxed); ask >= 0) g_vsync = ask;
+    g_present_mode = !g_vsync && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : offered(WGPUPresentMode_Mailbox) ? WGPUPresentMode_Mailbox : g_vsync == 1 && offered(WGPUPresentMode_Immediate) ? WGPUPresentMode_Immediate : WGPUPresentMode_Fifo;
     // With the speed limit off (PS2_NO_LIMIT, a measuring run) nothing may wait for the screen: Mailbox makes the window thread wait for its refresh on Direct3D 12 when our window is in front, and Fifo always
     if (const std::string no_limit = os::env("PS2_NO_LIMIT"); !no_limit.empty() && no_limit != "0" && (g_dx12_compiler || g_present_mode == WGPUPresentMode_Fifo) && offered(WGPUPresentMode_Immediate))
         g_present_mode = WGPUPresentMode_Immediate;
@@ -17496,7 +17851,7 @@ bool attach_surface(const SurfaceTarget &target) {
         std::string offers;
         for (std::size_t i = 0; i < caps.presentModeCount; ++i) offers += std::string(i ? ", " : "") + present_mode_name(caps.presentModes[i]);
         std::fprintf(stderr, "[gpu] presenting with %s (the surface offers %s), frame latency %s; V-Sync %s\n", present_mode_name(g_present_mode), offers.c_str(),
-                     g_frame_latency ? std::to_string(g_frame_latency).c_str() : "default", g_vsync ? "on" : "off");
+                     frame_latency() ? std::to_string(frame_latency()).c_str() : "default", vsync_name());
     }
     wgpuSurfaceCapabilitiesFreeMembers(caps);
     g_surface_width = target.width;
@@ -17977,7 +18332,7 @@ bool present(const DisplaySource &given) {
         const WGPUPresentMode was = g_present_mode;
         choose_present_mode();
         if (g_present_mode != was) configure_surface();
-        std::fprintf(stderr, "[gpu] V-Sync %s: presenting with %s\n", g_vsync ? "on" : "off", present_mode_name(g_present_mode));
+        std::fprintf(stderr, "[gpu] V-Sync %s: presenting with %s\n", vsync_name(), present_mode_name(g_present_mode));
     }
     g_last_src = src;
     apply_pending_scale();
@@ -18436,7 +18791,12 @@ bool programs_building() {   // versions of the draw program are still to come: 
 float present_gap(std::uint64_t i) { return g_present_gaps[i % 256]; }
 void set_fast(bool on) { g_fast.store(on, std::memory_order_relaxed); }
 void note_idle(std::uint64_t ns) { g_render_idle_ns.fetch_add(ns, std::memory_order_relaxed); }
-void set_vsync(bool on) { g_vsync_ask.store(on ? 1 : 0, std::memory_order_relaxed); }
+void set_vsync(int how) { g_vsync_ask.store(how, std::memory_order_relaxed); }
+bool whole_pictures() { return g_present_mode != WGPUPresentMode_Immediate; }
+void set_while_waiting(void (*read)()) { g_window_thread = std::this_thread::get_id(), g_while_waiting = read; }
+void note_buttons(std::uint64_t frame, std::int64_t read_at) {   // host window.cpp: the game goes on from this vblank, with the buttons as they were at `read_at`
+    if (lag_log()) g_taken_at[frame % 64].store(read_at, std::memory_order_relaxed);
+}
 void note_emulation_wait(double ms) {   // host window.cpp, at each vblank: how long the emulation thread waited for the drawing thread
     g_emu_vblanks.fetch_add(1, std::memory_order_relaxed);
     if (ms > 0.5) g_emu_waits.fetch_add(1, std::memory_order_relaxed);

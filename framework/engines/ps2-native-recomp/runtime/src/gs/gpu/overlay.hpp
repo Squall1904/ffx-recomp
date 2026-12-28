@@ -21,7 +21,9 @@ float present_gap(std::uint64_t i);
 // Fast forward (the quick menu's Game speed): presents leave as they come, not on the refresh's grid (pace_present).
 void set_fast(bool on);
 // V-Sync (keys.ini "vsync"): on, no picture is cut in two on the screen; off, the least delay. Before the window opens or while it is open (used at the next picture).
-void set_vsync(bool on);
+// 0 off; 1 auto: on where the card can do it without making the game wait, else off; 2 always on
+void set_vsync(int how);
+bool whole_pictures();   // what it is now
 
 // The keyboard's keys as button icons (ps2::button_icons() 4), drawn by the window (quickmenu::Menu::draw_keys) with the names of the keys the player chose: the game's sheet
 // of buttons at four times its size and at its size, straight alpha as in the icons' files (0 keeps the texel, 1 clears it); r1, r2: small letters for the turn list's boxes,

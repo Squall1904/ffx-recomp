@@ -336,7 +336,9 @@ void pad_init() {
     (void)once;
 }
 
+std::atomic<std::int64_t> g_pads_read_at{0}, g_pads_taken_at{0};   // (PS2_LAG_LOG) when the controller was last read, and when the buttons the game has now were
 void latch_pads() {
+    g_pads_taken_at.store(g_pads_read_at.load(std::memory_order_relaxed), std::memory_order_relaxed);
     PadSample pads[2];
     unsigned apply;
     {
@@ -1585,13 +1587,16 @@ void vblank() {
     report_load();
     time_frames();
     apply_presses();
-    latch_pads();
+    static const bool pads_first = os::env("PS2_PADS_FIRST") == "1";   // (tests: as until 1.0.14)
+    if (pads_first) latch_pads();
     quick::frame_check();
     apply_patches(false);
     track_words();
     ee::live::frame_tick();   // code windows that settled are translated in the background, finished libraries come in here (docs/gvz.md)
     path1_vblank_fence();
     if (g_options.on_vblank) g_options.on_vblank();
+    // The buttons as they are now, after the wait for this refresh: taken before it, they were up to a whole refresh old when the game read them (28/12)
+    if (!pads_first) latch_pads();
     path1_vblank_hand_on();
     iop::sio2::flush_cards();
     if (g_options.trace_iop_modules && g_frames % 25 == 0) std::fprintf(stderr, "[frame] %llu prims %llu\n", static_cast<unsigned long long>(g_frames), static_cast<unsigned long long>(gs::primitives_drawn()));
@@ -2450,6 +2455,8 @@ bool cheat_on(const std::string &) { return false; }
 #endif
 std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
 // The host's pad state waits in g_pad_in until the next frame (latch_pads); only the values that change mark a port as changed.
+std::int64_t pads_read_at(bool taken) { return (taken ? g_pads_taken_at : g_pads_read_at).load(std::memory_order_relaxed); }
+void note_pads_read() { g_pads_read_at.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_relaxed); }
 void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
