@@ -13,8 +13,13 @@
 // is changed for the other disc's (or back). And a few banks of effects have a voice among their sounds (a recording played in a scene, a laugh): when the sound side reads one of those from the
 // disc, it gets the same bank with only those sounds changed, made here from the two discs (instead).
 //
+// The films have their own sound, voices and music together, in the film's file, between its pictures. The game takes it out, and it goes to the sound chip in pieces of 256 samples: there each piece
+// is known by its sum (films.sums, beside PS2_VOICES_FILE), and with it the film and the moment, and the piece of the same moment of the other disc's film is played instead (film_piece). The films
+// last the same on every disc. The picture, the subtitles and the game's memory are not touched; a piece that is not known, or not read yet, is heard as on this disc.
+//
 // PS2_VOICES_FILE (the game's assets): where in the game's program this happens; PS2_VOICES_DISC: the image of the other disc, or the lines copied from it (the launcher's); PS2_VOICES=1: on from
-// the start (the launcher's Voices; the quick menu changes it: set). PS2_VOICES_LOG=1 (tests): a line for each spoken line.
+// the start (the launcher's Voices; the quick menu changes it: set). PS2_VOICES_LOG=1 (tests): a line for each spoken line, and for the films. PS2_VOICES_WAIT=1 (tests, faster than the console): a
+// piece of a film that is not read yet is waited for.
 #include "iop/iop.hpp"
 #include "iop/kernel.hpp"
 #include "ps2/disc.hpp"
@@ -24,15 +29,20 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace ps2::voices {
@@ -127,6 +137,61 @@ template <class Read> bool files_of(Read read, std::uint32_t at, Files &out) {
     return read(std::uint64_t{head[4]} * disc::kSector, out.list.data(), out.list.size() * 4) && read(std::uint64_t{head[6]} * disc::kSector, out.groups.data(), out.groups.size() * 2);
 }
 
+// The films whose sound is not the same on the other disc (films.sums; made from the discs, only sums and places). "PS2FILMS", how many; for each its number (group << 16 | file: its header; its
+// pictures are the next file), how many pieces its sound has on this disc, and how many steps, and each of them: from this block of its sound on, that many pictures more than four a block (the
+// other disc's film). Then, film after film, the sums of its first 32 pieces and of every eighth one from there on.
+constexpr std::uint32_t kPiece = 1024, kPieces = 25, kSamples = kPieces * 512;   // bytes; pieces in a block of the other disc's film, 16-bit samples in it
+struct Film {
+    std::uint32_t id = 0, pieces = 0;
+    std::vector<std::pair<std::uint32_t, std::int32_t>> steps;
+    std::vector<std::uint32_t> sums;
+    static bool summed(std::uint32_t piece) { return piece < 32 || piece % 8 == 0; }
+    std::uint32_t sum(std::uint32_t piece) const { return sums[piece < 32 ? piece : 28 + piece / 8]; }
+};
+std::uint32_t sum_of(const std::uint8_t *piece) {
+    std::uint64_t x = 0x9E3779B97F4A7C15ull;
+    for (std::uint32_t i = 0; i < kPiece; i += 8) {
+        std::uint64_t w;
+        std::memcpy(&w, piece + i, 8);
+        x = (x ^ w) * 0xD6E8FEB86659FD93ull, x ^= x >> 32;
+    }
+    return static_cast<std::uint32_t>(x);
+}
+const std::vector<Film> &films() {
+    static const std::vector<Film> all = [] {
+        std::vector<Film> v;
+        const std::string rules = os::env("PS2_VOICES_FILE");
+        const std::size_t folder = rules.find_last_of("/\\");
+        const std::string path = (folder == std::string::npos ? std::string() : rules.substr(0, folder + 1)) + "films.sums";
+        std::ifstream in(os::path(path), std::ios::binary);
+        const std::vector<char> b((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        std::size_t at = 8;
+        bool good = b.size() > 12 && std::memcmp(b.data(), "PS2FILMS", 8) == 0;
+        const auto u32 = [&] {
+            std::uint32_t x = 0;
+            if (at + 4 <= b.size()) std::memcpy(&x, &b[at], 4);
+            else good = false;
+            at += 4;
+            return x;
+        };
+        for (std::uint32_t n = good ? u32() : 0; good && n && v.size() < 500; --n) {
+            Film f;
+            f.id = u32(), f.pieces = u32();
+            for (std::uint32_t k = u32(); good && k; --k) {
+                const std::uint32_t block = u32();
+                f.steps.emplace_back(block, static_cast<std::int32_t>(u32()));
+            }
+            v.push_back(std::move(f));
+        }
+        for (Film &f : v)
+            for (std::uint32_t p = 0; good && p < f.pieces; ++p)
+                if (Film::summed(p)) f.sums.push_back(u32());
+        if (!good || at != b.size()) v.clear();
+        return v;
+    }();
+    return all;
+}
+
 struct Line { std::uint32_t area = 0, first = 0, sectors = 0; };
 // The index: for each area, for each hundred, for each line its first sector (0xFFFF: no such line), and after them the end. All u16; the numbers of places count from the index's start.
 std::optional<Line> look_up(const std::vector<std::uint8_t> &index, std::uint32_t number) {
@@ -150,12 +215,14 @@ struct Other {
     bool ready = false;
     Bytes index;
     std::map<std::uint32_t, std::uint32_t> files, bytes;   // group << 16 | file: its first sector on the other disc, and its bytes
+    bool copy = false;                                     // (it is the launcher's copy)
     Files here;                                            // this disc's list
 };
 // The launcher's copy (launcher.cpp copy_voices): this, how many files, and for each its group, its number, its first sector in the copy and its bytes (u32); the index is one of them. A bank of
-// effects is there as a file of its own: kBank | the group, the bank's number.
+// effects is there as a file of its own: kBank | the group, the bank's number. So is the sound of a film, kFilm | the group, the number of its header: how many blocks, the place of each one in it
+// and the end, and the blocks, each its kind (0 plain, 1 steps, 2 packed steps; unpack) and its bytes.
 constexpr char kCopy[9] = "PS2VOICE";
-constexpr std::uint32_t kBank = 0x8000;
+constexpr std::uint32_t kBank = 0x8000, kFilm = 0x4000;
 bool read_here(std::uint64_t offset, void *to, std::size_t size) {
     Bytes data((size + disc::kSector - 1) / disc::kSector * disc::kSector);
     if (!disc::read(static_cast<std::uint32_t>(offset / disc::kSector), static_cast<std::uint32_t>(data.size() / disc::kSector), data.data())) return false;
@@ -211,6 +278,7 @@ const Other &other() {
         if (!there(0, head, sizeof head)) return say("too short");
         if (std::memcmp(head, kCopy, 8) == 0) {
             if (head[2] > 500) return say("not a copy of the lines");
+            o.copy = true;
             std::vector<std::uint32_t> list(head[2] * 4);
             if (!there(sizeof head, list.data(), list.size() * 4)) return say("not a copy of the lines");
             for (std::size_t i = 0; i + 4 <= list.size(); i += 4) {
@@ -229,6 +297,9 @@ const Other &other() {
             std::uint32_t s = 0, b = 0;
             for (const Shouts &x : r.shouts)
                 if (f.find(x.group, x.file, s, b)) o.files[x.group << 16 | x.file] = s, o.bytes[x.group << 16 | x.file] = b;
+            for (const Film &m : films())
+                for (std::uint32_t k = 0; k < 2; ++k)   // its header and its pictures
+                    if (f.find(m.id >> 16, (m.id & 0xFFFFu) + k, s, b)) o.files[(kFilm << 16 | m.id) + k] = s, o.bytes[(kFilm << 16 | m.id) + k] = b;
             if (Banks all; banks_of(there, f, all))
                 for (const std::uint32_t k : r.banks)
                     if (all.find(k, s, b)) o.files[(kBank | r.bank_group) << 16 | k] = s, o.bytes[(kBank | r.bank_group) << 16 | k] = b * disc::kSector;
@@ -413,6 +484,197 @@ Bytes with_voices(const Bytes &a, const Bytes &b, int &changed) {   // a with th
     out.insert(out.end(), samples.begin(), samples.end());
     return out;
 }
+// ---- the films
+// The sound of a film comes in blocks between its pictures. A picture's bytes: 16 of its own (the first word: how many bytes of picture follow), the picture, and what is left: a block, or nothing (a
+// first word of 0). A block: 16 bytes (its kind: 0x40 steps, 0x51 packed steps, anything above 0xFF plain samples; and how many bytes) and then its samples, 256 of the left, 256 of the right, and so
+// on. The first Japanese disc has more behind them, the same sound for a receiver (AC-3): not used.
+// Steps: each sample is the one before it (the left's last one before the right's first) and a step more: 7 bits in a byte with its top bit on, or 15 bits in two bytes. Packed: the game's own LZ.
+bool unpack_lz(const std::uint8_t *p, std::size_t size, Bytes &out) {
+    if (size < 5 || (p[0] != 1 && p[0] != 2)) return false;
+    const bool two = p[0] == 2;
+    std::uint32_t whole = 0;
+    std::memcpy(&whole, p + 1, 4);
+    out.clear();
+    if (whole > (1u << 20)) return false;
+    for (std::size_t i = 5;;) {
+        if (i >= size) return false;
+        const std::uint32_t c = p[i++];
+        if (c & 0x80u) {
+            if (i >= size) return false;
+            const std::uint32_t low = p[i++], length = (two ? (c >> 4) & 7u : (c >> 3) & 15u) + 3;
+            const std::size_t back = ((c & (two ? 15u : 7u)) << 8 | low) + 1;
+            for (std::uint32_t k = 0; k < length; ++k) out.push_back(out.size() >= back ? out[out.size() - back] : std::uint8_t{0});
+        } else if (!c) {
+            break;
+        } else if (c < 0x7E) {
+            if (i + c > size) return false;
+            out.insert(out.end(), p + i, p + i + c), i += c;
+        } else {
+            const std::size_t need = c == 0x7E ? 2 : 3;
+            if (i + need > size) return false;
+            out.insert(out.end(), c == 0x7E ? p[i] + 4u : p[i] | static_cast<std::uint32_t>(p[i + 1]) << 8, p[i + need - 1]), i += need;
+        }
+        if (out.size() > whole) return false;
+    }
+    return out.size() == whole;
+}
+using Block = std::vector<std::int16_t>;
+bool unpack(std::uint32_t kind, const std::uint8_t *p, std::size_t size, Block &out) {   // 0 plain, 1 steps, 2 packed steps
+    out.assign(kSamples, 0);
+    if (kind == 0) {
+        if (size < kSamples * 2) return false;
+        std::memcpy(out.data(), p, kSamples * 2);
+        return true;
+    }
+    Bytes steps;
+    if (kind == 2) {
+        if (!unpack_lz(p, size, steps)) return false;
+        p = steps.data(), size = steps.size();
+    }
+    std::uint32_t n = 0;
+    int now = 0;
+    for (std::size_t i = 0; i < size && n < kSamples; ++n) {
+        int step = p[i++];
+        if (step & 0x80) {
+            step = (step & 0x7F) - ((step & 0x40) << 1);
+        } else {
+            if (i >= size) return false;
+            step = step << 8 | p[i++];
+            if (step & 0x4000) step -= 0x8000;
+        }
+        now += step, out[n] = static_cast<std::int16_t>(now);
+    }
+    return n == kSamples;
+}
+
+// Reads and unpacks the sound of the film that plays, a few seconds ahead of it, on a thread of its own: the game never waits for it.
+class Reel {
+public:
+    static constexpr std::uint32_t kAhead = 30;   // blocks: four seconds
+    void want(int film, std::uint32_t block) {
+        {
+            const std::lock_guard<std::mutex> lock(lock_);
+            if (film == film_ && block == block_) return;
+            if (film != film_)
+                for (Slot &s : slots_) s.block = kNone;
+            film_ = film, block_ = block;
+            if (!running_) running_ = true, std::thread([this] { loop(); }).detach();   // (never ends: the object is never destroyed)
+        }
+        asked_.notify_all();
+    }
+    bool take(int film, std::uint32_t piece, std::uint8_t *to, bool wait) {
+        const std::uint32_t block = piece / kPieces;
+        want(film, block);
+        std::unique_lock<std::mutex> lock(lock_);
+        const Slot &s = slots_[block % kSlots];
+        if (wait) done_.wait_for(lock, std::chrono::seconds(20), [&] { return s.block == block; });
+        if (s.block != block || !s.good) return false;
+        std::memcpy(to, s.data.data() + piece % kPieces * 512, kPiece);
+        return true;
+    }
+private:
+    static constexpr std::uint32_t kSlots = 32, kNone = 0xFFFFFFFFu;
+    struct Slot { std::uint32_t block = kNone; bool good = false; Block data; };
+    std::mutex lock_;
+    std::condition_variable asked_, done_;
+    Slot slots_[kSlots];
+    int film_ = -1;
+    std::uint32_t block_ = 0;
+    bool running_ = false;
+    // (the thread's own) the film whose places are known: for each picture or block where it begins
+    int placed_ = -1;
+    std::uint64_t base_ = 0;
+    std::vector<std::uint64_t> places_;
+
+    bool place(int film) {
+        placed_ = film, places_.clear();
+        const std::uint32_t key = kFilm << 16 | films()[static_cast<std::size_t>(film)].id;
+        const auto h = other().files.find(key);
+        if (h == other().files.end()) return false;
+        const std::uint64_t from = std::uint64_t{h->second} * disc::kSector;
+        const std::uint32_t size = other().bytes.at(key);
+        if (other().copy) {
+            std::uint32_t n = 0;
+            if (!read_there(from, &n, 4) || !n || n > 100000 || size / 4 < n + 2) return false;
+            std::vector<std::uint32_t> at(n + 1);
+            if (!read_there(from + 4, at.data(), at.size() * 4)) return false;
+            base_ = from;
+            for (const std::uint32_t a : at) {
+                if (a > size || (!places_.empty() && a < places_.back())) return places_.clear(), false;
+                places_.push_back(a);
+            }
+            return true;
+        }
+        const auto d = other().files.find(key + 1);
+        if (d == other().files.end() || size > (1u << 20)) return false;
+        Bytes head(size);
+        if (!read_there(from, head.data(), head.size())) return false;
+        base_ = std::uint64_t{d->second} * disc::kSector;
+        std::uint64_t at = 0;
+        places_.push_back(0);
+        for (std::size_t i = 128; i + 4 <= head.size(); i += 4) {   // (after two tables of 64 bytes: the size of each picture, and a 0)
+            const std::uint32_t n = word(head, i);
+            if (!n) break;
+            places_.push_back(at += n);
+        }
+        return places_.size() > 1;
+    }
+    bool read(int film, std::uint32_t block, Block &out) {
+        if (placed_ != film && !place(film)) return false;
+        if (places_.empty()) return false;
+        std::size_t k = block;
+        if (!other().copy) {   // the picture it is with
+            std::int64_t picture = std::int64_t{block} * 4;
+            std::int32_t more = 0;
+            for (const auto &[from, m] : films()[static_cast<std::size_t>(film)].steps)
+                if (block >= from) more = m;
+            if ((picture += more) < 0) return false;
+            k = static_cast<std::size_t>(picture);
+        }
+        if (k + 1 >= places_.size() || places_[k + 1] - places_[k] > (4u << 20)) return false;
+        Bytes b(static_cast<std::size_t>(places_[k + 1] - places_[k]));
+        if (b.size() < 4 || !read_there(base_ + places_[k], b.data(), b.size())) return false;
+        if (other().copy) return unpack(word(b, 0), b.data() + 4, b.size() - 4, out);
+        const std::size_t sound = std::size_t{word(b, 0)} + 16;
+        if (sound + 16 >= b.size()) return false;
+        const std::uint32_t kind = word(b, sound), size = word(b, sound + 4);
+        const std::size_t rest = b.size() - sound - 16;
+        if (kind > 0xFF) return unpack(0, &b[sound + 16], rest, out);
+        return (kind & 0x40u) && unpack(kind & 0x11u ? 2 : 1, &b[sound + 16], kind & 0x11u ? rest : std::min<std::size_t>(rest, size), out);
+    }
+    void loop() {
+        std::unique_lock<std::mutex> lock(lock_);
+        for (;;) {
+            std::uint32_t block = kNone;
+            for (std::uint32_t b = block_; film_ >= 0 && b < block_ + kAhead && block == kNone; ++b)
+                if (slots_[b % kSlots].block != b) block = b;
+            if (block == kNone) { asked_.wait(lock); continue; }
+            const int film = film_;
+            lock.unlock();
+            Block data;
+            const bool good = read(film, block, data);
+            lock.lock();
+            if (film == film_ && block >= block_ && block < block_ + kAhead) {
+                Slot &s = slots_[block % kSlots];
+                s.block = block, s.good = good, s.data.swap(data);
+            }
+            done_.notify_all();
+        }
+    }
+};
+Reel &reel() {
+    static Reel *const r = new Reel;   // (never destroyed: its thread may be reading as the program ends)
+    return *r;
+}
+std::vector<std::pair<std::uint32_t, int>> g_film_heads;   // the first sector of each film's header on this disc, and the film
+void find_films() {
+    if (!other().ready) return;
+    std::uint32_t s = 0, b = 0;
+    for (std::size_t i = 0; i < films().size(); ++i)
+        if (other().files.count(kFilm << 16 | films()[i].id) && other().here.find(films()[i].id >> 16, films()[i].id & 0xFFFFu, s, b)) g_film_heads.emplace_back(s, static_cast<int>(i));
+    std::fprintf(stderr, "[voices] the films: %zu with the sound of the other disc\n", g_film_heads.size());
+}
+
 struct Bank { std::uint32_t sector = 0; Bytes data; };   // its first sector on this disc, and what is read there
 std::vector<Bank> g_banks;
 void make_banks() {
@@ -434,6 +696,8 @@ void make_banks() {
 }
 // (disc.cpp asks for every read: true, it was one of those banks) The sound side reads a bank from its first sector on, piece after piece, as many as its own beginning says it has.
 bool instead(std::uint32_t sector, std::uint32_t count, void *out) {
+    for (const auto &[head, film] : g_film_heads)   // a film is about to start: its sound is read now
+        if (head >= sector && head < sector + count && wanted().load(std::memory_order_relaxed)) reel().want(film, 0);
     thread_local const Bank *in = nullptr;
     thread_local std::uint32_t next = 0;
     if (!in || sector != next || std::size_t{sector - in->sector} * disc::kSector >= in->data.size()) {
@@ -452,8 +716,9 @@ void prepare() {   // once, at the first file the game asks for
     static const bool done = [] {
         if (!rules().good() || os::env("PS2_VOICES_DISC").empty()) return true;
         make_banks();
+        find_films();
         if (!rules().shouts.empty()) packs(rules().shouts[0]);
-        if (!g_banks.empty()) disc::g_instead = instead;
+        if (!g_banks.empty() || !g_film_heads.empty()) disc::g_instead = instead;
         return true;
     }();
     static_cast<void>(done);
@@ -508,6 +773,61 @@ bool offered() {
 bool on() { return offered() && wanted().load(std::memory_order_relaxed); }
 void set(bool on) {
     if (wanted().exchange(on) != on) std::fprintf(stderr, "[voices] the spoken lines are those of %s disc from now on\n", on ? "the other" : "this");
+}
+
+// (the sound chip asks, always on the same thread) Which film it is, and which piece of it, is known from the sums; from then on the pieces are counted, and looked at again at every eighth one.
+const std::uint8_t *film_piece(const std::uint8_t *piece, std::uint8_t *room) {
+    static const bool offered_here = offered() && !films().empty();
+    if (!offered_here) return nullptr;
+    prepare();   // (a game that starts from a quick save made in the middle of a film)
+    if (g_film_heads.empty()) return nullptr;
+    struct Moment { int film; std::uint32_t piece; };
+    static const std::unordered_map<std::uint32_t, Moment> known = [] {
+        std::unordered_map<std::uint32_t, Moment> m;
+        for (const auto &[head, f] : g_film_heads) {
+            const Film &film = films()[static_cast<std::size_t>(f)];
+            for (std::uint32_t p = 0; p < film.pieces; ++p)
+                if (Film::summed(p))
+                    if (const auto [at, fresh] = m.try_emplace(film.sum(p), Moment{f, p}); !fresh) at->second.film = -1;   // (silence, or a sound two films share: it says nothing)
+        }
+        return m;
+    }();
+    static const bool log = !os::env("PS2_VOICES_LOG").empty(), wait = os::env("PS2_VOICES_WAIT") == "1";
+    static int film = -1;
+    static std::uint32_t at = 0;
+    static bool there = false;   // the last piece was the other disc's
+    static std::uint32_t swapped = 0, missed = 0;
+    if (film >= 0 && (at >= films()[static_cast<std::size_t>(film)].pieces || (Film::summed(at) && sum_of(piece) != films()[static_cast<std::size_t>(film)].sum(at)))) {
+        if (log) std::fprintf(stderr, "[voices] film %u/%u left at piece %u of %u: %u of the other disc, %u not there (frame %llu)\n", films()[static_cast<std::size_t>(film)].id >> 16, films()[static_cast<std::size_t>(film)].id & 0xFFFFu, at,
+                              films()[static_cast<std::size_t>(film)].pieces, swapped, missed, static_cast<unsigned long long>(frame_count()));
+        film = -1;
+    }
+    if (film < 0) {
+        const auto k = known.find(sum_of(piece));
+        if (k != known.end() && k->second.film >= 0) {
+            film = k->second.film, at = k->second.piece, swapped = missed = 0;
+            if (log) std::fprintf(stderr, "[voices] film %u/%u from piece %u on (frame %llu)\n", films()[static_cast<std::size_t>(film)].id >> 16, films()[static_cast<std::size_t>(film)].id & 0xFFFFu, at, static_cast<unsigned long long>(frame_count()));
+        }
+    }
+    bool now = false;
+    if (film >= 0) {
+        if (wanted().load(std::memory_order_relaxed)) now = reel().take(film, at, room, wait), ++(now ? swapped : missed);
+        ++at;
+    }
+    if (now == there) return now ? room : nullptr;
+    // from one to the other through this piece, without a click
+    std::int16_t a[512], b[512];
+    std::memcpy(a, piece, kPiece);
+    if (now || (film >= 0 && reel().take(film, at - 1, room, false))) std::memcpy(b, room, kPiece);
+    else std::memset(b, 0, kPiece);
+    for (int i = 0; i < 512; ++i) {
+        const int in = i % 256;
+        const int mixed = now ? (a[i] * (255 - in) + b[i] * in) / 255 : (b[i] * (255 - in) + a[i] * in) / 255;
+        b[i] = static_cast<std::int16_t>(std::clamp(mixed, -32768, 32767));
+    }
+    std::memcpy(room, b, kPiece);
+    there = now;
+    return room;
 }
 
 bool bonus() { return bonus_wanted().load(std::memory_order_relaxed); }

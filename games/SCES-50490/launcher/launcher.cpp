@@ -571,18 +571,62 @@ static int disc_now() { const Disc *d = the_disc(); return d ? static_cast<int>(
 // ---- the Japanese voices: read from their disc, or from a copy of only them in cache\voices
 static std::wstring voices_copy() { return g_data + L"\\cache\\voices\\japanese.bin"; }
 static bool voices_copied() { return exists(voices_copy()); }
-static std::wstring voices_source() {
-    if (voices_copied()) return voices_copy();
+// A copy made before 1.0.16 has no films in it: their sound (0x4000 | its group) came then. Looked at again only when the file is another one.
+static bool voices_whole() {
+    static std::wstring path;
+    static unsigned long long stamp = 0;
+    static bool whole = false;
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    const std::wstring copy = voices_copy();
+    if (!GetFileAttributesExW(copy.c_str(), GetFileExInfoStandard, &a)) return false;
+    const unsigned long long now = (static_cast<unsigned long long>(a.ftLastWriteTime.dwHighDateTime) << 32 | a.ftLastWriteTime.dwLowDateTime) ^ (static_cast<unsigned long long>(a.nFileSizeLow) << 20);
+    if (path == copy && stamp == now) return whole;
+    path = copy, stamp = now, whole = false;
+    const HANDLE f = CreateFileW(copy.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    unsigned char head[12], entry[16];
+    if (read_at(f, 0, head, sizeof head) && std::memcmp(head, "PS2VOICE", 8) == 0)
+        for (unsigned i = 0; !whole && i < le32(head + 8) && i < 500 && read_at(f, 12 + i * 16ull, entry, sizeof entry); ++i) whole = (le32(entry) & 0xC000u) == 0x4000u;
+    CloseHandle(f);
+    return whole;
+}
+static std::wstring voices_disc() {   // the image of their disc
     if (!g_voices_iso.empty() && exists(g_voices_iso)) return g_voices_iso;
     const HaveDisc *d = have_kind(kFirstJapanese);
     return d ? d->path : std::wstring();
+}
+static std::wstring voices_source() {
+    if (voices_whole()) return voices_copy();
+    const std::wstring disc = voices_disc();
+    return !disc.empty() ? disc : voices_copied() ? voices_copy() : std::wstring();
 }
 static std::atomic<int> g_copying{-1};       // how much is copied, in thousandths; -1: nothing is being copied
 static std::atomic<int> g_copy_failed{0};    // 1 no space, 2 the image could not be read or the copy written
 static std::atomic<bool> g_game_on{false};   // the game is running: the copy goes on behind it, with the disk's lowest priority
 // The copy (engine voices.cpp reads it): "PS2VOICE", how many files, for each its group, its number, its first sector here and its bytes; then the files, each from the start of a sector. The spoken
 // lines are the groups of files 25 (the index of all lines and the scenes) and 27 of the disc's own list; the shouts of a battle one more file; and a bank of effects with voices in it goes as a file
-// of its own, 0x8000 | its group and its number (assets\voices\voices.txt says which: "shouts", "banks").
+// of its own, 0x8000 | its group and its number (assets\voices\voices.txt says which: "shouts", "banks"). The sound of a film too: 0x4000 | its group and the number of its header (assets\voices\
+// films.sums says which films, and with which pictures its blocks are): how many blocks, where in here each one begins and where the last one ends, and the blocks: what they are (0 plain samples, 1
+// steps, 2 packed steps) and their bytes, as on the disc, without the second sound that disc has for receivers.
+struct FilmSound { unsigned group, file, blocks; std::vector<std::pair<unsigned, int>> steps; };
+static std::vector<FilmSound> film_sounds() {
+    std::vector<FilmSound> v;
+    const std::string b = read_text(rules_file(L"voices", L"films.sums"));
+    size_t at = 12;
+    if (b.size() < at || std::memcmp(b.data(), "PS2FILMS", 8) != 0) return v;
+    const auto next = [&] { const unsigned x = at + 4 <= b.size() ? le32(reinterpret_cast<const unsigned char *>(b.data()) + at) : 0; at += 4; return x; };
+    for (unsigned n = le32(reinterpret_cast<const unsigned char *>(b.data()) + 8); n && at < b.size() && v.size() < 200; --n) {
+        const unsigned id = next();
+        next();
+        FilmSound f{id >> 16, id & 0xFFFFu, 0, {}};
+        for (unsigned k = next(); k && at < b.size(); --k) {
+            const unsigned block = next();
+            f.steps.emplace_back(block, static_cast<int>(next()));
+        }
+        v.push_back(std::move(f));
+    }
+    return v;
+}
 static int copy_voices(const std::wstring &from, const std::wstring &to) {
     const HANDLE f = CreateFileW(from.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (f == INVALID_HANDLE_VALUE) return 2;
@@ -650,15 +694,41 @@ static int copy_voices(const std::wstring &from, const std::wstring &to) {
         }
     }
     if (parts.size() < 20 || parts.size() > 300) return 2;
+    // the films: each picture's bytes are 16 of its own, the picture, and with every fourth one or so a block of sound
+    struct FilmPart { unsigned group, file, at = 0, bytes = 0; std::vector<unsigned long long> places, sizes; };
+    std::vector<FilmPart> reels;
+    unsigned long long pictures = 0;   // the bytes of the pictures the blocks are with: what is read
+    for (const FilmSound &m : film_sounds()) {
+        FilmPart p{m.group, m.file, 0, 0, {}, {}};
+        unsigned sector = 0, bytes = 0, data = 0, all = 0;
+        if (!place(m.group, m.file, sector, bytes) || !place(m.group, m.file + 1, data, all) || bytes < 132 || bytes > (1u << 20)) return 2;
+        std::vector<unsigned char> h(bytes);
+        if (!read_at(f, sector * 2048ull, h.data(), bytes)) return 2;
+        std::vector<unsigned> sizes;
+        for (size_t i = 128; i + 4 <= bytes && le32(&h[i]); i += 4) sizes.push_back(le32(&h[i]));
+        std::vector<unsigned long long> from{data * 2048ull};
+        for (const unsigned n : sizes) from.push_back(from.back() + n);
+        if (sizes.empty() || from.back() > data * 2048ull + all) return 2;
+        for (long long b = 0;; ++b) {
+            int more = 0;
+            for (const auto &[at_block, k] : m.steps)
+                if (b >= at_block) more = k;
+            const long long k = b * 4 + more;
+            if (k < 0 || k >= static_cast<long long>(sizes.size())) break;
+            p.places.push_back(from[static_cast<size_t>(k)]), p.sizes.push_back(sizes[static_cast<size_t>(k)]), pictures += sizes[static_cast<size_t>(k)];
+        }
+        reels.push_back(std::move(p));
+    }
+    const unsigned long long films_room = pictures / 2;   // (about a third of it is sound)
     make_dirs(folder_of(to).substr(0, folder_of(to).size() - 1));
     ULARGE_INTEGER room{};
-    if (GetDiskFreeSpaceExW(folder_of(to).c_str(), &room, nullptr, nullptr) && room.QuadPart < total + (64ull << 20)) return 1;
+    if (GetDiskFreeSpaceExW(folder_of(to).c_str(), &room, nullptr, nullptr) && room.QuadPart < total + films_room + (64ull << 20)) return 1;
     const std::wstring part_name = to + L".part";
     HANDLE o = CreateFileW(part_name.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (o == INVALID_HANDLE_VALUE) return 2;
-    std::vector<unsigned char> top((12 + parts.size() * 16 + 2047) / 2048 * 2048);
+    std::vector<unsigned char> top((12 + (parts.size() + reels.size()) * 16 + 2047) / 2048 * 2048);
     const auto put = [&](size_t at, unsigned v) { for (int i = 0; i < 4; ++i) top[at + static_cast<size_t>(i)] = static_cast<unsigned char>(v >> (8 * i)); };
-    std::memcpy(top.data(), "PS2VOICE", 8), put(8, static_cast<unsigned>(parts.size()));
+    std::memcpy(top.data(), "PS2VOICE", 8), put(8, static_cast<unsigned>(parts.size() + reels.size()));
     unsigned at = static_cast<unsigned>(top.size() / 2048);
     for (size_t i = 0; i < parts.size(); ++i) put(12 + i * 16, parts[i].group), put(16 + i * 16, parts[i].file), put(20 + i * 16, at), put(24 + i * 16, parts[i].bytes), at += (parts[i].bytes + 2047) / 2048;
     DWORD got = 0;
@@ -671,8 +741,50 @@ static int copy_voices(const std::wstring &from, const std::wstring &to) {
             if (g_game_on && !behind) behind = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
             const DWORD now = static_cast<DWORD>(std::min<unsigned long long>(buffer.size(), n - k));
             ok = read_at(f, p.sector * 2048ull + k, buffer.data(), now) && WriteFile(o, buffer.data(), now, &got, nullptr) && got == now;
-            done += now, g_copying = static_cast<int>(done * 1000 / total);
+            done += now, g_copying = static_cast<int>(done * 1000 / (total + pictures));
         }
+    const auto seek = [&](unsigned long long to) { LARGE_INTEGER p; p.QuadPart = static_cast<long long>(to); return SetFilePointerEx(o, p, nullptr, FILE_BEGIN) != 0; };
+    const auto write = [&](const void *what, size_t n) { return !n || (WriteFile(o, what, static_cast<DWORD>(n), &got, nullptr) && got == n); };
+    for (FilmPart &p : reels) {
+        p.at = at;
+        const size_t blocks = p.places.size();
+        std::vector<unsigned char> table((blocks + 2) * 4), out(table);
+        const auto put_table = [&](size_t where, unsigned v) { for (int i = 0; i < 4; ++i) table[where + static_cast<size_t>(i)] = static_cast<unsigned char>(v >> (8 * i)); };
+        size_t n = 0;
+        unsigned long long size = table.size();
+        for (size_t b = 0; ok && b < blocks; ++b) {
+            if (g_game_on && !behind) behind = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
+            std::vector<unsigned char> c(static_cast<size_t>(p.sizes[b]));
+            ok = c.size() >= 64 && read_at(f, p.places[b], c.data(), static_cast<DWORD>(c.size()));
+            done += c.size(), g_copying = static_cast<int>(done * 1000 / (total + pictures));
+            if (!ok) break;
+            const size_t sound = static_cast<size_t>(le32(c.data())) + 16;
+            const unsigned kind = sound + 16 < c.size() ? le32(&c[sound]) : 0;
+            if (!kind) {   // (the pictures after the last block have none)
+                if (b + 3 < blocks) ok = false;
+                break;
+            }
+            const size_t rest = c.size() - sound - 16;
+            const size_t bytes = kind > 0xFFu ? 25600u : le32(&c[sound + 8]) - le32(&c[sound + 12]);
+            if (bytes < 5 || bytes > rest) { ok = false; break; }
+            put_table(4 + b * 4, static_cast<unsigned>(size)), n = b + 1;
+            const unsigned char what[4] = {static_cast<unsigned char>(kind > 0xFFu ? 0 : kind & 0x11u ? 2 : 1), 0, 0, 0};
+            out.insert(out.end(), what, what + 4), out.insert(out.end(), &c[sound + 16], &c[sound + 16] + bytes), size += 4 + bytes;
+            if (out.size() > (4u << 20)) ok = write(out.data(), out.size()), out.clear();
+        }
+        for (size_t b = n; b <= blocks; ++b) put_table(4 + b * 4, static_cast<unsigned>(size));
+        put_table(0, static_cast<unsigned>(n));
+        out.resize(out.size() + static_cast<size_t>((2048 - size % 2048) % 2048));
+        ok = ok && n && write(out.data(), out.size());
+        p.bytes = static_cast<unsigned>(size), at += static_cast<unsigned>((size + 2047) / 2048);
+        ok = ok && seek(p.at * 2048ull) && write(table.data(), table.size()) && seek(at * 2048ull);
+        if (!ok) break;
+    }
+    for (size_t i = 0; i < reels.size(); ++i) {
+        const size_t k = (parts.size() + i) * 16;
+        put(12 + k, 0x4000u | reels[i].group), put(16 + k, reels[i].file), put(20 + k, reels[i].at), put(24 + k, reels[i].bytes);
+    }
+    ok = ok && seek(0) && write(top.data(), top.size());
     ok = FlushFileBuffers(o) && ok;
     CloseHandle(o);
     if (ok) ok = MoveFileExW(part_name.c_str(), to.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
@@ -680,14 +792,15 @@ static int copy_voices(const std::wstring &from, const std::wstring &to) {
     return ok ? 0 : 2;
 }
 static void start_copying() {
-    const std::wstring from = voices_source();
-    if (g_copying >= 0 || voices_copied() || from.empty()) return;
+    const std::wstring from = voices_disc();
+    if (g_copying >= 0 || voices_whole() || from.empty()) return;
     g_copying = 0;
     std::thread([from, to = voices_copy()] { const int r = copy_voices(from, to); g_copy_failed = r, g_copying = -1; }).detach();
 }
 #else
 static void start_copying() {}
 static bool voices_copied() { return false; }
+static bool voices_whole() { return false; }
 #endif
 
 // The disc Recomp Launcher gives (--game=...), unless another one was chosen in this window since it last gave the same (launcher.ini "given"): the player's last choice counts
@@ -1395,11 +1508,11 @@ static std::vector<Row> all_rows() {
         r.push_back({T(L"Text language", L"Língua dos textos"), shown, &g_text_now, nullptr});
         r.back().texts = true;
         const std::wstring from = voices_source();
-        keep_text(g_voices_shown, voices_copied() ? std::wstring(T(L"On this PC (copied)", L"Neste PC (copiadas)")) : from.empty() ? std::wstring(T(L"None chosen", L"Nenhum escolhido")) : from.substr(folder_of(from).size()));
+        keep_text(g_voices_shown, voices_whole() || (voices_copied() && voices_disc().empty()) ? std::wstring(T(L"On this PC (copied)", L"Neste PC (copiadas)")) : from.empty() ? std::wstring(T(L"None chosen", L"Nenhum escolhido")) : from.substr(folder_of(from).size()));
         r.push_back({T(L"Disc of the Japanese voices", L"Disco das vozes japonesas"), {g_voices_shown.c_str()}, nullptr, nullptr, true});
         r.back().voices_iso = true;
         if (!from.empty()) {
-            keep_text(g_copy_shown, voices_copied() ? std::wstring(T(L"Copied", L"Copiadas")) : g_copying >= 0 ? std::to_wstring(g_copying / 10) + L"%" : std::wstring(T(L"Copy", L"Copiar")));
+            keep_text(g_copy_shown, voices_whole() ? std::wstring(T(L"Copied", L"Copiadas")) : g_copying >= 0 ? std::to_wstring(g_copying / 10) + L"%" : std::wstring(T(L"Copy", L"Copiar")));
             r.push_back({T(L"Copy the Japanese voices to this PC", L"Copiar as vozes japonesas para este PC"), {g_copy_shown.c_str()}, nullptr, nullptr, true});
             r.back().copy = true;
         }
@@ -1692,9 +1805,9 @@ static void info_for(const Row *r) {
             say(L"The image of the first Japanese Final Fantasy X (2001, SLPS-25050): only its voices are used. When it is beside your other discs, it is found by itself.",
                 L"A imagem do primeiro Final Fantasy X japonês (2001, SLPS-25050): só se usam as vozes dele. Quando está ao lado dos teus outros discos, o launcher encontra-a sozinho.");
         } else if (r->copy) {
-            say(L"Copies the Japanese voices from their disc to this PC, once. From then on the game reads them from here, and that disc image can be put away.\n\nThe copy is for your own use: do not share it.",
-                L"Copia as vozes japonesas do disco delas para este PC, uma vez. Depois disso, o jogo usa a cópia e podes arrumar essa imagem de disco.\n\nA cópia é só para teu uso: não a partilhes.");
-            fact(T(L"Disk space", L"Espaço em disco"), L"~700 MB");
+            say(L"Copies the Japanese voices from their disc to this PC, once. The films too. From then on the game reads them from here, and that disc image can be put away.\n\nThe copy is for your own use: do not share it.",
+                L"Copia as vozes japonesas do disco delas para este PC, uma vez. As dos filmes também. Depois disso, o jogo usa a cópia e podes arrumar essa imagem de disco.\n\nA cópia é só para teu uso: não a partilhes.");
+            fact(T(L"Disk space", L"Espaço em disco"), T(L"~1.1 GB", L"~1,1 GB"));
         } else if (r->iso) {
             say(L"The game's disc: the image in games\\ffx, or one you choose anywhere. Any of the five European discs works (PAL, SCES-50490 to SCES-50494: English, French, German, Italian or Spanish). The Japanese International one too (SLPS-25088: Japanese or English).",
                 L"O disco do jogo: a imagem em games\\ffx, ou uma que escolhas noutro sítio. Funciona qualquer um dos cinco discos europeus (PAL, SCES-50490 a SCES-50494: inglês, francês, alemão, italiano ou espanhol). O japonês International também (SLPS-25088: japonês ou inglês).");
@@ -2632,7 +2745,7 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
 #ifdef FFX_PAL
                 if (r[i].value == &g_set.voices && g_set.voices && voices_source().empty()) under = T(L"Its disc is missing: choose it below", L"Falta o disco: escolhe-o em baixo");
                 if (r[i].toggle == &g_set.bonus_en) under = g_set.voices ? T(L"The Dark Aeons only speak English; off, there are only subtitles", L"Os Dark Aeons só falam inglês; desligado, ficam só as legendas") : T(L"Only with the Japanese voices on", L"Só com as vozes japonesas ligadas");
-                if (r[i].copy && !voices_copied()) under = T(L"About 700 MB. After that, their disc is not needed any more", L"Cerca de 700 MB. Depois disso, o disco delas já não é preciso");
+                if (r[i].copy && !voices_whole()) under = voices_copied() ? T(L"Your copy has no films yet: copy once more, with their disc", L"A tua cópia ainda não tem os filmes: copia outra vez, com o disco delas") : T(L"About 1.1 GB. After that, their disc is not needed any more", L"Cerca de 1,1 GB. Depois disso, o disco delas já não é preciso");
                 if (r[i].iso && disc_now() >= 0) under = kDiscNames[disc_now()];
                 if (r[i].voices_iso) under = kDiscNames[kFirstJapanese];
 #endif
@@ -2663,7 +2776,7 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                     g.FillEllipse(&knob, on ? tx + tw - d - static_cast<float>(S(3)) : tx + static_cast<float>(S(3)), ty + static_cast<float>(S(3)), d, d);
                     g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
                 } else if (r[i].button()) {   // something to do, not a setting: a button that asks first; only a word when there is nothing left to do (the user's report, 25/12)
-                    if (r[i].mods_folder ? false : r[i].copy ? voices_copied() : r[i].films ? films_all_made() : scenery_all_made())
+                    if (r[i].mods_folder ? false : r[i].copy ? voices_whole() : r[i].films ? films_all_made() : scenery_all_made())
                         text(g, r[i].values[0], right - static_cast<float>(S(290)), y, static_cast<float>(S(290)), rowh, static_cast<float>(S(14)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
                     else {
                         const float bw = static_cast<float>(S(120)), bh = static_cast<float>(S(30)), bx = right - bw, by = y + (rowh - bh) / 2;
@@ -3275,6 +3388,7 @@ static void step(int row, int dir) {
         return;
     }
     if (r[row].copy) {
+        if (!voices_whole() && voices_disc().empty()) choose_voices(0);   // (a copy without the films, and its disc is not here any more: asked for)
         start_copying();
         InvalidateRect(g_win, nullptr, FALSE);
         return;
@@ -3989,7 +4103,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             const bool now = g_copying >= 0;
             if ((now || was) && g_mode == kSettings && g_tab == 6) InvalidateRect(w, nullptr, FALSE);
             was = now;
-            if (const int why = now ? 0 : g_copy_failed.exchange(0)) MessageBoxW(w, why == 1 ? T(L"There is not enough free space on this drive for the voices (about 700 MB).", L"Não há espaço livre suficiente neste disco para as vozes (cerca de 700 MB).") : T(L"The voices could not be copied from that disc image.", L"Não foi possível copiar as vozes dessa imagem de disco."), L"FFX Recomp", MB_ICONWARNING);
+            if (const int why = now ? 0 : g_copy_failed.exchange(0)) MessageBoxW(w, why == 1 ? T(L"There is not enough free space on this drive for the voices (about 1.1 GB).", L"Não há espaço livre suficiente neste disco para as vozes (cerca de 1,1 GB).") : T(L"The voices could not be copied from that disc image.", L"Não foi possível copiar as vozes dessa imagem de disco."), L"FFX Recomp", MB_ICONWARNING);
         }
 #endif
         if (static int beat = 0; g_mode == kSettings && g_tab == 7 && !g_card_ask && ++beat % (g_mods_heavy ? 15 : 3) == 0 && read_mods()) g_focus = std::min(g_focus, static_cast<int>(rows().size()) - 1), InvalidateRect(w, nullptr, FALSE);   // (a folder put there while the tab is open)
@@ -4346,6 +4460,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         compare::stop();
         return 0;
     }
+#ifdef FFX_PAL
+    if (GetEnvironmentVariableW(L"FFX_VOICES_TEST", shot, MAX_PATH)) {   // (tests) the copy of the voices, from that image; and how it ended beside it
+        const int r = copy_voices(shot, voices_copy());
+        write_text(voices_copy() + L".txt", std::to_string(r) + (voices_whole() ? " whole" : " without the films"));
+        return r;
+    }
+#endif
     if (GetEnvironmentVariableW(L"FFX_SCENERY_TEST", shot, MAX_PATH)) {   // (tests) all the HD scenery as if asked for: stopped once, gone on with, deleted; pictures of the window and what happened into <path>_*
         std::string told;
         const auto tell = [&](const char *what) {

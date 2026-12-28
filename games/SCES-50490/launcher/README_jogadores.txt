@@ -38,7 +38,7 @@ Everything in Japanese, for example, is SLPS-25088 and SLPS-25050. Every disc of
 Expert Sphere Grid.
 
 All of it is in the launcher's Discs tab, which finds the discs by itself in games\ffx and beside the one in use. "Copy the Japanese
-voices to this PC" is needed once (about 700 MB): after it, that disc is not needed any more. The copy is for your own use: do not
+voices to this PC" is needed once (about 1.1 GB, the films included): after it, that disc is not needed any more. The copy is for your own use: do not
 share it. The voices can also be changed while you play: F1 > Game options. What has no voice on that disc, such as the Fayth in
 the temples, is shown with its subtitles only. The scenes with the Dark Aeons came later and only exist with English voices:
 "English Audio for Bonus Content", right below the voices, lets you hear them; off, they have subtitles only too.
@@ -265,6 +265,12 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.16
+- The Japanese voices are heard in the films too: 38 of them. They were in English in 1.0.14 and 1.0.15. Your own picture and subtitles stay. Switched on or off
+  while you play (F1 > Game options), the voices of a film change at once.
+- If you copied the Japanese voices to your PC with an earlier version, that copy has no films in it: copy them once more (launcher, Discs), with their disc. Without
+  that, everything else stays in Japanese, and the films in English.
+
 1.0.15
 - Less delay between a button and the picture: the buttons are read right before the game uses them, not a refresh earlier, and a finished picture waits only as long as
   your PC needs to show them evenly. With 60 FPS on, a hitch could leave the picture up to 68 ms behind the game for more than a minute: no longer.

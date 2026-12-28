@@ -7,6 +7,7 @@
 #include "ps2/os.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/system.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -507,6 +508,12 @@ void feed_input(int core) {
             for (std::uint32_t i = 0; i < chunk; ++i) wrapped[i] = *ram_ptr(t.madr + i);
             src = wrapped;
         }
+#ifndef PS2_TWIN_SIDE   // (the second sound side only plays the music)
+        // A film with the voices of another edition (voices.cpp)
+        std::uint8_t other[1024];
+        if (chunk == 1024)
+            if (const std::uint8_t *const film = ps2::voices::film_piece(src, other)) src = film;
+#endif
         static const char *const trace_pieces = std::getenv("PS2_TRACE_ADMA");  // "2": every piece the chip takes in, with the time (see dma())
         if (trace_pieces && trace_pieces[0] == '2')
             std::fprintf(stderr, "[adma-piece] %.5f s core %d reads 0x%06X (%u bytes), %u bytes of the block left, %u frames waiting\n",

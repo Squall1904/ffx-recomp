@@ -235,6 +235,9 @@ void set(bool on);
 // The scenes that disc does not have at all (the rules' "bonus" lines): with the voices of this one, or without a voice as any other line that is missing there
 bool bonus();
 void set_bonus(bool on);
+// The sound of the films. The sound chip takes it in pieces of 1024 bytes (256 samples of the left, 256 of the right; iop/spu2.cpp): the piece to play for this one, made in `room` (1024 bytes),
+// or null: the piece as it came.
+const std::uint8_t *film_piece(const std::uint8_t *piece, std::uint8_t *room);
 }
 
 // Host flag n (1..3): a game option switched in the translation (eerecomp --toggles); flag 1 starts from PS2_HOST_FLAG1.
