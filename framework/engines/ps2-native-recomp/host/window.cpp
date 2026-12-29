@@ -126,6 +126,7 @@ SDL_Texture *g_texture = nullptr;
 SDL_AudioDeviceID g_audio = 0;
 int g_speakers = 2;           // channels the sound device was opened with: 2, or 6 or 8 (PS2_SURROUND)
 ps2sound::Surround *g_surround = nullptr;
+bool g_placed = false;        // PS2_SURROUND_PLACED
 ps2sound::Tap g_surround_tap;  // PS2_SURROUND_HEARD: what goes to all the speakers
 ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emulation thread, played (and stretched) by the device thread, host/stretch.hpp
 // the keyboard drives the first controller port along with the first game controller, a second one is player 2
@@ -3946,10 +3947,11 @@ void queue_audio(const std::int16_t *samples, std::size_t frames) {
     if (!g_surround) return g_pipe->push(samples, frames, now);
     static std::vector<std::int16_t> wide;   // the mix with its speech and its echo (none known, as while the music plays apart from a sped-up game: all of it is 'the rest')
     const std::int16_t *const stems = ps2::audio_stems(samples);
-    wide.assign(frames * ps2sound::kStemChannels, 0);
+    const std::size_t each = static_cast<std::size_t>(g_surround->stems());
+    wide.assign(frames * each, 0);
     for (std::size_t i = 0; i < frames; ++i) {
-        std::copy_n(samples + i * 2, 2, &wide[i * ps2sound::kStemChannels]);
-        if (stems) std::copy_n(stems + i * 4, 4, &wide[i * ps2sound::kStemChannels + 2]);
+        std::copy_n(samples + i * 2, 2, &wide[i * each]);
+        if (stems) std::copy_n(stems + i * ps2::kAudioStems, each - 2, &wide[i * each + 2]);
     }
     g_pipe->push(wide.data(), frames, now);
 }
@@ -3967,7 +3969,7 @@ void audio_callback(void *, Uint8 *stream, int length) {
         static std::vector<std::int16_t> stems;
         std::int16_t *const out = reinterpret_cast<std::int16_t *>(stream);
         const std::size_t frames = static_cast<std::size_t>(length) / 2 / static_cast<std::size_t>(g_speakers);
-        stems.resize(frames * ps2sound::kStemChannels);
+        stems.resize(frames * static_cast<std::size_t>(g_surround->stems()));
         g_pipe->render(stems.data(), frames, audio_seconds());
         g_surround->run(stems.data(), out, frames);
         g_speakers == 8 ? mix_beep<8>(out, frames) : mix_beep<6>(out, frames);
@@ -4252,9 +4254,11 @@ bool open_window(bool fullscreen) {
     if (g_speakers > 2) {
         ps2sound::SurroundLevels v;   // PS2_SURROUND_LEVELS=<centre>,<sides>,<rear>,<echo>,<bass>
         std::sscanf(ps2::os::env("PS2_SURROUND_LEVELS").c_str(), "%f,%f,%f,%f,%f", &v.center, &v.sides, &v.rear, &v.echo, &v.bass);
-        static ps2sound::Surround surround(g_speakers, v);
+        // PS2_SURROUND_PLACED=1: the sounds the game places stand where it has them, behind the player too
+        g_placed = ps2::os::env("PS2_SURROUND_PLACED") == "1";
+        static ps2sound::Surround surround(g_speakers, v, g_placed);
         g_surround = &surround;
-        config.channels = ps2sound::kStemChannels;
+        config.channels = surround.stems();
         want.channels = static_cast<Uint8>(g_speakers);
         std::fprintf(stderr, "[audio] surround %s: centre %.2f, sides %.2f, rear %.2f, echo %.2f, bass %.2f\n", g_speakers == 8 ? "7.1" : "5.1", v.center, v.sides, v.rear, v.echo, v.bass);
     }
@@ -4280,7 +4284,8 @@ bool open_window(bool fullscreen) {
             g_pipe->heard_tap.on = true;
             std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
         }
-        ps2::want_audio_stems(g_surround != nullptr);
+        ps2::want_audio_stems(g_surround != nullptr, !g_placed ? 0 : g_speakers == 8 ? 7 : 5);
+        if (g_placed) std::fprintf(stderr, "[audio] surround: sounds with a place play from there\n");
         const std::string all = ps2::os::env("PS2_SURROUND_HEARD");
         if (g_surround && !all.empty()) g_surround_tap.on = g_surround_heard.open(all, g_speakers);
         std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"

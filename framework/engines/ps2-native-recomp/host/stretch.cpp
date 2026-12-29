@@ -233,7 +233,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), stretcher_(config.channels), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), stretcher_(config.channels), marks_(512), pace_limit_ms_(config.pace_ms), last_(static_cast<std::size_t>(config.channels), 0) {}
 
 // ---- emulation thread
 
@@ -381,7 +381,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
                 for (std::size_t ch = 0; ch < width; ++ch) out[i * width + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(last_[ch]) * (1.0f - (static_cast<float>(i) + 1.0f) / kFade)));
         }
         last_live_ = made == frames;  // a fade (above) already brought the sound to zero when it ended inside this block
-        if (made > 0) std::copy_n(out + (made - 1) * width, width, last_);
+        if (made > 0) std::copy_n(out + (made - 1) * width, width, last_.begin());
     }
     // "ran dry": a piece of sound that ended because there was no more (inside this block, or exactly at the end of the one before)
     std::uint64_t dry = 0;

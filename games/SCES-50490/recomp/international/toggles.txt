@@ -120,3 +120,9 @@
 002D6F70 hook
 00163160 hook
 00253780 hook
+# Where a sound stands around the player (PS2_SURROUND_PLACED, runtime/src/placed.cpp). The game works out the angle to each sound and then folds what is behind onto the front, because it has two speakers. The runtime
+# looks at the angle before that: in the field (00136198: f0 in radians) and in battle (00294508: f0, 4096 a turn). Then where the game plays a sound (002D7658) and moves it (002D7708), a0 the sound's number.
+00136198 hook
+00294508 hook
+002D7658 hook
+002D7708 hook

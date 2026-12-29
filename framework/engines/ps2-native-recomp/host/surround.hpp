@@ -14,7 +14,8 @@
 namespace ps2sound {
 
 // What the pipe carries for each frame: the whole mix (what stereo plays), the speech in it, the echo in it; left and right of each.
-constexpr int kStemChannels = 6;
+// With PS2_SURROUND_PLACED also the sounds that have a place around the player, as they are in the mix, and made for each speaker instead (iop/spu2.hpp, kStems).
+constexpr int kStemChannels = 6, kPlacedChannels = 14;
 
 struct SurroundLevels {
     float center = 1.25f;  // speech, against its level in each of the two front speakers
@@ -26,17 +27,21 @@ struct SurroundLevels {
 
 class Surround {
 public:
-    explicit Surround(int channels, const SurroundLevels &levels = {}) : channels_(channels), v_(levels) {
+    explicit Surround(int channels, const SurroundLevels &levels = {}, bool placed = false) : channels_(channels), stems_(placed ? kPlacedChannels : kStemChannels), v_(levels) {
         // a low-pass of the 4th order at 80 Hz: twice the same Butterworth of the 2nd (Audio EQ Cookbook, R. Bristow-Johnson)
         const double w = 2.0 * 3.14159265358979 * 80.0 / 48000.0, alpha = std::sin(w) / std::sqrt(2.0), a0 = 1.0 + alpha;
         b0_ = (1.0 - std::cos(w)) / 2.0 / a0, a1_ = -2.0 * std::cos(w) / a0, a2_ = (1.0 - alpha) / a0;
     }
 
-    // in: kStemChannels per frame; out: FL FR C LFE BL BR (6) or FL FR C LFE BL BR SL SR (8), SDL's order.
+    int stems() const { return stems_; }
+
+    // in: stems() per frame; out: FL FR C LFE BL BR (6) or FL FR C LFE BL BR SL SR (8), SDL's order.
     void run(const std::int16_t *in, std::int16_t *out, std::size_t frames) {
-        for (std::size_t n = 0; n < frames; ++n, in += kStemChannels, out += channels_) {
+        for (std::size_t n = 0; n < frames; ++n, in += stems_, out += channels_) {
             const float speech_l = in[2], speech_r = in[3], echo_l = in[4], echo_r = in[5];
-            const float rest_l = in[0] - speech_l - echo_l, rest_r = in[1] - speech_r - echo_r;
+            static constexpr std::int16_t kNone[8] = {};
+            const std::int16_t *const p = stems_ == kPlacedChannels ? in + 6 : kNone;   // left and right in the mix; front, back, side: left and right of each
+            const float rest_l = in[0] - speech_l - echo_l - p[0], rest_r = in[1] - speech_r - echo_r - p[1];
             // what both sides of the speech have in common goes to the centre; a voice that stands to one side keeps the rest of it there
             const float mid = speech_l * speech_r <= 0.0f ? 0.0f : speech_l > 0.0f ? std::min(speech_l, speech_r) : std::max(speech_l, speech_r);
             const float width = (rest_l - rest_r) * 0.5f;
@@ -44,14 +49,14 @@ public:
             const auto past = [&](int frames_ago, int what) { return line_[(at_ + kLine - frames_ago) & (kLine - 1)][what]; };
             const float side_l = v_.sides * past(kSideDelay, 0) + v_.echo * echo_l, side_r = -v_.sides * past(kSideDelay, 0) + v_.echo * echo_r;
             const float back_l = v_.rear * past(kRearDelay, 0) + v_.echo * past(kEchoDelay, 1), back_r = -v_.rear * past(kRearDelay, 0) + v_.echo * past(kEchoDelay, 2);
-            out[0] = s16(rest_l + speech_l - mid + 0.6f * echo_l);
-            out[1] = s16(rest_r + speech_r - mid + 0.6f * echo_r);
+            out[0] = s16(rest_l + speech_l - mid + 0.6f * echo_l + p[2]);
+            out[1] = s16(rest_r + speech_r - mid + 0.6f * echo_r + p[3]);
             out[2] = s16(v_.center * mid);
             out[3] = s16(v_.bass * static_cast<float>(low((in[0] + in[1]) * 0.5)));
             if (channels_ == 8) {
-                out[4] = s16(back_l), out[5] = s16(back_r), out[6] = s16(side_l), out[7] = s16(side_r);
+                out[4] = s16(back_l + p[4]), out[5] = s16(back_r + p[5]), out[6] = s16(side_l + p[6]), out[7] = s16(side_r + p[7]);
             } else {
-                out[4] = s16((side_l + back_l) * 0.7f), out[5] = s16((side_r + back_r) * 0.7f);
+                out[4] = s16((side_l + back_l) * 0.7f + p[4]), out[5] = s16((side_r + back_r) * 0.7f + p[5]);
             }
             at_ = (at_ + 1) & (kLine - 1);
         }
@@ -70,7 +75,7 @@ private:
         }
         return x;
     }
-    int channels_;
+    int channels_, stems_;
     SurroundLevels v_;
     float line_[kLine][3] = {};
     int at_ = 0;

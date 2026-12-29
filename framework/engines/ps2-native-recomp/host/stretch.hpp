@@ -166,7 +166,7 @@ private:
     // device thread only
     double level_ms_ = -1.0, last_render_ = -1.0;
     bool starved_ = true, playing_ = false, fade_in_ = false, prev_complete_ = false, last_live_ = false;
-    std::int16_t last_[8] = {};
+    std::vector<std::int16_t> last_;   // one sample of each channel
     double first_ = -1.0;
 
     mutable std::mutex stats_mutex_;

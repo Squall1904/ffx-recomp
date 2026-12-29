@@ -27,8 +27,11 @@ void dump_voices();
 std::string summary();
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 // For more than two speakers (host/surround.hpp): with want_stems(true) the chip also keeps, for the block it hands to the sink, the speech and the
-// echo that are in it. stems(samples), called from the sink: 4 samples a frame (speech left, right, echo left, right), or null when `samples` is not that block.
-void want_stems(bool on);
+// echo that are in it. stems(samples), called from the sink: kStems samples a frame, or null when `samples` is not that block: speech left, right, echo left, right,
+// the sounds that have a place around the player (placed.hpp) left, right, as they are in the mix, and the same sounds made for each speaker instead: front left, right,
+// back left, right, side left, right. `placed_speakers`: 7, or 5 (then nothing is at the sides), or 0: no sound counts as placed.
+constexpr int kStems = 12;
+void want_stems(bool on, int placed_speakers = 0);
 const std::int16_t *stems(const std::int16_t *samples);
 // (twin) What the chip lets out, for a game whose sound program is known (twin.cpp): everything, only the music, or everything but the music.
 // `voices`: where the program keeps its table of the chip's 48 voices, in the memory of the IOP. `at_once`: no fading (nobody hears this side now).
