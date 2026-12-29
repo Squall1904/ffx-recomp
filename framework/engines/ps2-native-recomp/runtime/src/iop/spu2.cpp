@@ -21,6 +21,7 @@
 #include <deque>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::iop {
@@ -742,11 +743,21 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
-// Speech: the two streaming voices of a core on the same piece (see is_music)
-bool is_speech(int core, int i) {
-    const Voice *v = g_cores[core].voices;
-    return i >= 22 && v[i].ssa - kStreams[core] < kStreamWords && v[22].ssa == v[23].ssa;
+// What comes in pieces plays on whatever voices of the core are free, not only on the last two, and on one or on two of them. The sound program's table does not
+// know of it: there such a voice still belongs to the effect that had it before, with its place.
+bool is_stream(int core, const Voice &v) { return v.ssa - kStreams[core] < kStreamWords; }
+// Speech: all that plays from there is on the same piece (see is_music); the voices, one bit each
+std::uint32_t speech_voices(int core) {
+    std::uint32_t voices = 0, piece = 0;
+    for (int i = 0; i < 24; ++i) {
+        const Voice &v = g_cores[core].voices[i];
+        if ((v.phase == kOff && !v.key_on) || !is_stream(core, v)) continue;
+        if (voices && v.ssa != piece) return 0;
+        voices |= 1u << i, piece = v.ssa;
+    }
+    return voices;
 }
+std::uint32_t g_started[2] = {};   // the voices that started since the last batch (a key on takes effect at once: key)
 bool g_want_stems = false;
 std::int16_t g_stems[kBatch * kStems];
 
@@ -777,6 +788,7 @@ std::uint32_t voice_table() {
 
 // The direction of the sound on this voice; false for all that has none (music, speech, menus, what the game does not place)
 bool place_of(int core, int i, placed::Place &place) {
+    if (is_stream(core, g_cores[core].voices[i])) return false;
     const std::uint32_t table = voice_table();
     if (!table) return false;
     const std::uint32_t effects = table + 48 * 0x74, track = ram32(table + static_cast<std::uint32_t>(core * 24 + i) * 0x74 + 8) - 0x28;
@@ -848,6 +860,7 @@ void tick() {
         std::int16_t noise[kBatch];
         run_noise(g_cores[c], noise);
         const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
+        const std::uint32_t says = g_want_stems ? speech_voices(c) : 0, started = std::exchange(g_started[c], 0u);
         for (int i = 0; i < 24; ++i) {
             Voice &v = g_cores[c].voices[i];
             const bool active_voice = v.key_on || v.phase != kOff;
@@ -872,7 +885,7 @@ void tick() {
                     continue;
                 }
             }
-            if (g_want_stems && is_speech(c, i)) {   // (alone first, then into the mix: the same sums)
+            if ((says >> i) & 1u) {   // (alone first, then into the mix: the same sums)
                 std::int32_t alone[kBatch][2] = {};
                 render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], nullptr, (non >> i) & 1u ? noise : nullptr);
                 for (unsigned n = 0; n < kBatch; ++n)
@@ -882,7 +895,7 @@ void tick() {
 #ifndef PS2_TWIN_SIDE
             if (placed::Place where; place && active_voice && place_of(c, i, where) && where.much > 0) {
                 std::int32_t alone[kBatch][2] = {};
-                const bool starts = v.key_on;
+                const bool starts = v.key_on || ((started >> i) & 1u);
                 render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
                 place_voice(v, c * 24 + i, where, starts, alone, bed[c]);
                 for (unsigned n = 0; n < kBatch; ++n)
@@ -1069,6 +1082,7 @@ void key(Core &k, std::uint32_t mask, bool on) {
                          on ? "on" : "off", v.key_on ? 1 : 0, static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
         if (on) {
             v.key_on = true;
+            g_started[&k - g_cores] |= 1u << i;
             if (!kon_late()) key_on(v);
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
