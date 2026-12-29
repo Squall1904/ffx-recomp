@@ -27,7 +27,8 @@ struct SurroundLevels {
 
 class Surround {
 public:
-    explicit Surround(int channels, const SurroundLevels &levels = {}, bool placed = false) : channels_(channels), stems_(placed ? kPlacedChannels : kStemChannels), v_(levels) {
+    explicit Surround(int channels, const SurroundLevels &levels = {}, bool placed = false) : channels_(channels), stems_(placed ? kPlacedChannels : kStemChannels), v_(levels),
+        both_width_(std::sqrt(levels.sides * levels.sides + levels.rear * levels.rear)), both_echo_(levels.echo * std::sqrt(2.0f)) {
         // a low-pass of the 4th order at 80 Hz: twice the same Butterworth of the 2nd (Audio EQ Cookbook, R. Bristow-Johnson)
         const double w = 2.0 * 3.14159265358979 * 80.0 / 48000.0, alpha = std::sin(w) / std::sqrt(2.0), a0 = 1.0 + alpha;
         b0_ = (1.0 - std::cos(w)) / 2.0 / a0, a1_ = -2.0 * std::cos(w) / a0, a2_ = (1.0 - alpha) / a0;
@@ -56,7 +57,9 @@ public:
             if (channels_ == 8) {
                 out[4] = s16(back_l + p[4]), out[5] = s16(back_r + p[5]), out[6] = s16(side_l + p[6]), out[7] = s16(side_r + p[7]);
             } else {
-                out[4] = s16((side_l + back_l) * 0.7f + p[4]), out[5] = s16((side_r + back_r) * 0.7f + p[5]);
+                // one pair for the sides and the back: each sound once, as loud as the two pairs together (both copies in one speaker would thin it out: they are 6 and 12 ms apart)
+                const float around = both_width_ * past(kSideDelay, 0);
+                out[4] = s16(around + both_echo_ * past(kEchoDelay, 1) + p[4]), out[5] = s16(-around + both_echo_ * past(kEchoDelay, 2) + p[5]);
             }
             at_ = (at_ + 1) & (kLine - 1);
         }
@@ -77,6 +80,7 @@ private:
     }
     int channels_, stems_;
     SurroundLevels v_;
+    float both_width_, both_echo_;   // 5.1: the sides and the back in one pair
     float line_[kLine][3] = {};
     int at_ = 0;
     double b0_, a1_, a2_, z_[2][2] = {};
