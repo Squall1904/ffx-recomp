@@ -332,10 +332,10 @@ struct Entry {
     const char *key;
     const char *group_en, *group_pt;
 };
-const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display
+const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display, 4 sound
     static const std::vector<Entry> kMain = {
         {Command::resume, "F1", "GAME", "JOGO"}, {Command::save, "F5", "", ""}, {Command::load, "F8", "", ""}, {Command::speed, "F6", "", ""},
-        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""},
+        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""}, {Command::sound_page, "", "", ""},
         {Command::controls_page, "", "", ""}, {Command::defaults, "", "", ""}, {Command::restart, "", "", ""}, {Command::quit, "", "", ""}};
     static const std::vector<Entry> kPicture = [] { std::vector<Entry> list = {
         {Command::preset, "", "", ""}, {Command::scale, "", "", ""}, {Command::look, "F2", "", ""}, {Command::aa, "", "", ""}, {Command::sharp_2d, "", "", ""}, {Command::detail, "", "", ""},
@@ -349,7 +349,11 @@ const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 contr
         {Command::icons, "", "", ""}, {Command::nintendo, "", "", ""}, {Command::keys, "", "", ""}, {Command::change_keys, "", "", ""}, {Command::back_page, "", "", ""}};
         if (ps2::os::env("PS2_CONFIRM") == "circle") list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::nintendo; }), list.end());   // (window.cpp circle_confirms)
         return list; }();
-    return page == 1 ? kPicture : page == 2 ? kControls : page == 3 ? kDisplay : kMain;
+    static const std::vector<Entry> kSound = [] { std::vector<Entry> list = {
+        {Command::speakers, "", "", ""}, {Command::placed, "", "", ""}, {Command::speech_level, "", "", ""}, {Command::surround_level, "", "", ""}, {Command::bass_level, "", "", ""}, {Command::back_page, "", "", ""}};
+        if (ps2::os::env("PS2_CONFIRM") != "circle") list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::placed; }), list.end());   // (only the Japanese disc has the hooks for it: recomp/international/toggles.txt)
+        return list; }();
+    return page == 1 ? kPicture : page == 2 ? kControls : page == 3 ? kDisplay : page == 4 ? kSound : kMain;
 }
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 
@@ -376,6 +380,12 @@ std::string label_of(Command c) {
     case Command::mods: return keymap::language() == 6 ? "MOD" : keymap::language() == 5 ? "Mod" : "Mods";   // (as in the launcher)
     case Command::fps60: return "60 FPS";
     case Command::display_page: return tr("Display", "Ecr\xC3\xA3");
+    case Command::sound_page: return tr("Sound", "Som");
+    case Command::speakers: return tr("Speakers", "Colunas");
+    case Command::placed: return tr("Positioned sounds", "Sons posicionados");
+    case Command::speech_level: return tr("Speech", "Falas");
+    case Command::surround_level: return tr("Surround", "Surround");
+    case Command::bass_level: return tr("Subwoofer", "Subwoofer");
     case Command::distant: return tr("Distant textures", "Texturas ao longe");
     case Command::fullscreen: return tr("Full screen", "Ecr\xC3\xA3 inteiro");
     case Command::fps: return tr("Show FPS", "Mostrar FPS");
@@ -403,6 +413,21 @@ std::string value_of(Command c, const Values &v) {
     case Command::load: return v.load_choice;
     case Command::speed: return v.speed <= 1 ? keymap::tr("1x (normal)", "1x (normal)") : std::to_string(v.speed) + "x";
     case Command::volume: return std::to_string(v.volume) + "%";
+    case Command::speech_level: return std::to_string(v.speech_level) + "%";
+    case Command::surround_level: return std::to_string(v.surround_level) + "%";
+    case Command::bass_level: return std::to_string(v.bass_level) + "%";
+    case Command::speakers: {
+        const auto open = [&] { return std::string(v.speakers_open == 8 ? "7.1" : v.speakers_open == 6 ? "5.1" : keymap::tr("Stereo", "Est\xC3\xA9reo")); };
+        if (v.speakers_locked) return open() + " (PS2_SURROUND)";
+        const std::string name = v.speakers_next == 3 ? "7.1" : v.speakers_next == 2 ? "5.1" : v.speakers_next == 1 ? "Auto" : keymap::tr("Stereo", "Est\xC3\xA9reo");
+        if (v.speakers_next != v.speakers_now) return name + kDot + keymap::tr("next start", "pr\xC3\xB3ximo arranque");
+        return v.speakers_next == 1 ? name + kDot + open() : name;   // (auto: what the sound device has)
+    }
+    case Command::placed: {
+        const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligados") : keymap::tr("Off", "Desligados")); };
+        if (v.placed_locked) return name(v.placed_now) + " (PS2_SURROUND_PLACED)";
+        return name(v.placed_next) + (v.placed_next != v.placed_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
     case Command::preset: return v.preset;
     case Command::look: return v.look;
     case Command::aa: return v.aa;
@@ -655,7 +680,7 @@ int Menu::flag_at(int x, int y) const {
 }
 
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0).size());
+    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::sound ? 4 : 0).size());
 }
 
 void Menu::fit() {
@@ -725,14 +750,14 @@ Command Menu::choose() {
         back();
         return Command::none;
     }
-    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
+    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::sound ? 4 : 0)[static_cast<std::size_t>(selected_)].cmd;
     if (c == Command::back_page) {
         back();
         return c;
     }
-    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page || c == Command::display_page) {
+    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page || c == Command::display_page || c == Command::sound_page) {
         main_selected_ = selected_;
-        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : c == Command::display_page ? Page::display : Page::controls;
+        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : c == Command::display_page ? Page::display : c == Command::sound_page ? Page::sound : Page::controls;
         selected_ = 0;
         return c;
     }
@@ -771,6 +796,10 @@ Command Menu::choose() {
 Command Menu::side() const {
     if (page_ == Page::options) return selected_ < option_rows_ ? Command::option_toggle : Command::none;
     if (page_ == Page::keys) return Command::none;
+    if (page_ == Page::sound) {
+        const Command s = entries_of(4)[static_cast<std::size_t>(selected_)].cmd;
+        return s == Command::back_page ? Command::none : s;
+    }
     const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
     return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
                                                                                                                                               : Command::none;
@@ -1034,9 +1063,9 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int margin = u(18), pad = u(26), row_h = u(40), label_px = u(17), value_px = u(16), caption_px = u(12);
     // the widest label and value decide the width (at least 620 units)
     int label_w = 0, value_w = 0;
-    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0;
+    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::sound ? 4 : 0;
     const std::vector<Entry> &list = entries_of(page);
-    for (int pg = 0; pg < 4; ++pg)   // over all four pages, so that the panel keeps its width from page to page
+    for (int pg = 0; pg < 5; ++pg)   // over all the pages, so that the panel keeps its width from page to page
         for (const Entry &e : entries_of(pg)) {
         label_w = std::max(label_w, t.width(label_of(e.cmd), label_px, true));
         value_w = std::max(value_w, t.width(value_of(e.cmd, values), value_px, true) + (e.cmd == Command::volume ? u(162) : e.cmd == Command::icons ? u(122) : 0));
@@ -1103,6 +1132,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 if (cmd == Command::defaults && reset_armed_) label = keymap::tr("Press again to reset all settings", "Carrega outra vez para repor tudo"), color = kAccent;
                 if (cmd == Command::restart && restart_armed_)
                     label = keymap::tr("Press again to restart (what is not saved is lost)", "Carrega outra vez para recome\xC3\xA7" "ar (perde-se o que n\xC3\xA3" "o foi gravado)"), color = kDanger;
+                if (!lit && values.speakers_next == 0 && (cmd == Command::placed || cmd == Command::speech_level || cmd == Command::surround_level || cmd == Command::bass_level)) color = kDim;   // (nothing to do in stereo)
                 const int mid = y + row_h / 2;
                 t.draw(*c, x0 + u(18), mid - t.line_height(label_px) / 2, label, label_px, lit, color);
                 // the key boxes have their own column at the right; values and switches line up before it
@@ -1114,7 +1144,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 int right = x0 + row_w - u(14) - u(46) - u(14);
                 if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
                     toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
-                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page) {
+                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page || cmd == Command::sound_page) {
                     const int rw = t.width(kRight, value_px, true);   // opens a page
                     t.draw(*c, right - rw, mid - t.line_height(value_px) / 2, kRight, value_px, true, lit ? kAccent : kDim);
                 } else if (const std::string value = value_of(cmd, values); !value.empty()) {

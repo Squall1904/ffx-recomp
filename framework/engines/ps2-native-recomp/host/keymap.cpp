@@ -297,6 +297,10 @@ std::string with_shape(const std::string &file_text, int shape) { return with_li
 
 std::string with_smaa(const std::string &file_text, bool on) { return with_line(file_text, "smaa", std::string("smaa = ") + (on ? "on" : "off")); }
 std::string with_volume(const std::string &file_text, int percent) { return with_line(file_text, "volume", "volume = " + std::to_string(percent)); }
+const char *speakers_word(int speakers) {
+    static const char *const kWords[] = {"stereo", "auto", "5.1", "7.1"};
+    return kWords[speakers >= 0 && speakers <= 3 ? speakers : 0];
+}
 std::string with_speed(const std::string &file_text, int speed) { return with_line(file_text, "speed", "speed = " + std::to_string(speed)); }
 std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
 
@@ -617,6 +621,30 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("speed is 1, 2 or 4, ignored");
             continue;
         }
+        if (name == "speakers") {
+            const std::string v = squash(value);
+            if (v == "stereo") config.speakers = 0;
+            else if (v == "auto") config.speakers = 1;
+            else if (v == "51") config.speakers = 2;   // (squash leaves the dot out)
+            else if (v == "71") config.speakers = 3;
+            else bad("speakers is stereo, auto, 5.1 or 7.1, ignored");
+            continue;
+        }
+        if (name == "positionedsounds") {
+            const std::string v = squash(value);
+            if (v == "on" || v == "1") config.placed = 1;
+            else if (v == "off" || v == "0") config.placed = 0;
+            else bad("positioned_sounds is on or off, ignored");
+            continue;
+        }
+        if (name == "speechlevel" || name == "surroundlevel" || name == "basslevel") {
+            const std::string v = squash(value);
+            char *end = nullptr;
+            const long n = std::strtol(v.c_str(), &end, 10);
+            if (v.empty() || (end && *end && *end != '%') || n < 0 || n > 150) bad("speech_level, surround_level and bass_level are 0 to 150, ignored");
+            else (name == "speechlevel" ? config.speech_level : name == "surroundlevel" ? config.surround_level : config.bass_level) = static_cast<int>(n);
+            continue;
+        }
         if (name == "volume") {
             const std::string v = squash(value);
             char *end = nullptr;
@@ -756,6 +784,14 @@ std::string default_file_text() {
         "# before), sharp (the default: each texel keeps its colour, its edges stay smooth) or sharpest. Used when the game starts;\n"
         "# the quick menu (F1) writes it here. PS2_SHARP_2D (0, 1, 2), when it is set, wins over this line.\n"
         "# sharp_2d = sharp\n"
+        "\n# The speakers (the quick menu's Sound page writes these): stereo (the default), auto (5.1 or 7.1 when the sound device has them), 5.1 or 7.1.\n"
+        "# positioned_sounds (on, the default, or off): with 5.1 or 7.1 the sounds the game places come from there, behind you too; only with the\n"
+        "# Japanese International disc. Both are used when the game starts. The levels, 0 to 150 percent, are used at once.\n"
+        "# speakers = stereo\n"
+        "# positioned_sounds = on\n"
+        "# speech_level = 100\n"
+        "# surround_level = 100\n"
+        "# bass_level = 100\n"
         "\n# Show VRAM: the video memory in use (the game's and the card's), a line in the corner, under the FPS box when that is on.\n"
         "# on or off (the default); the quick menu (F1) and the launcher write it here (21/12: apart from Show FPS).\n"
         "# vram = off\n"

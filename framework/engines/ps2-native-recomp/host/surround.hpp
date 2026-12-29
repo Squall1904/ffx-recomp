@@ -35,10 +35,13 @@ public:
     }
 
     int stems() const { return stems_; }
+    // How loud the speech, all that is around the player and the subwoofer are, against the mix as it is made (1): from the next frame on, without a click
+    void trim(float speech, float around, float bass) { want_[0] = speech, want_[1] = around, want_[2] = bass; }
 
     // in: stems() per frame; out: FL FR C LFE BL BR (6) or FL FR C LFE BL BR SL SR (8), SDL's order.
     void run(const std::int16_t *in, std::int16_t *out, std::size_t frames) {
         for (std::size_t n = 0; n < frames; ++n, in += stems_, out += channels_) {
+            for (int k = 0; k < 3; ++k) trim_[k] = std::abs(want_[k] - trim_[k]) < 1e-4f ? want_[k] : trim_[k] + (want_[k] - trim_[k]) * 0.002f;   // (about 10 ms)
             const float speech_l = in[2], speech_r = in[3], echo_l = in[4], echo_r = in[5];
             static constexpr std::int16_t kNone[8] = {};
             const std::int16_t *const p = stems_ == kPlacedChannels ? in + 6 : kNone;   // left and right in the mix; front, back, side: left and right of each
@@ -50,16 +53,16 @@ public:
             const auto past = [&](int frames_ago, int what) { return line_[(at_ + kLine - frames_ago) & (kLine - 1)][what]; };
             const float side_l = v_.sides * past(kSideDelay, 0) + v_.echo * echo_l, side_r = -v_.sides * past(kSideDelay, 0) + v_.echo * echo_r;
             const float back_l = v_.rear * past(kRearDelay, 0) + v_.echo * past(kEchoDelay, 1), back_r = -v_.rear * past(kRearDelay, 0) + v_.echo * past(kEchoDelay, 2);
-            out[0] = s16(rest_l + speech_l - mid + 0.6f * echo_l + p[2]);
-            out[1] = s16(rest_r + speech_r - mid + 0.6f * echo_r + p[3]);
-            out[2] = s16(v_.center * mid);
-            out[3] = s16(v_.bass * static_cast<float>(low((in[0] + in[1]) * 0.5)));
+            out[0] = s16(rest_l + (speech_l - mid) * trim_[0] + 0.6f * echo_l + p[2]);
+            out[1] = s16(rest_r + (speech_r - mid) * trim_[0] + 0.6f * echo_r + p[3]);
+            out[2] = s16(v_.center * mid * trim_[0]);
+            out[3] = s16(trim_[2] * v_.bass * static_cast<float>(low((in[0] + in[1]) * 0.5)));
             if (channels_ == 8) {
-                out[4] = s16(back_l + p[4]), out[5] = s16(back_r + p[5]), out[6] = s16(side_l + p[6]), out[7] = s16(side_r + p[7]);
+                out[4] = s16((back_l + p[4]) * trim_[1]), out[5] = s16((back_r + p[5]) * trim_[1]), out[6] = s16((side_l + p[6]) * trim_[1]), out[7] = s16((side_r + p[7]) * trim_[1]);
             } else {
                 // one pair for the sides and the back: each sound once, as loud as the two pairs together (both copies in one speaker would thin it out: they are 6 and 12 ms apart)
                 const float around = both_width_ * past(kSideDelay, 0);
-                out[4] = s16(around + both_echo_ * past(kEchoDelay, 1) + p[4]), out[5] = s16(-around + both_echo_ * past(kEchoDelay, 2) + p[5]);
+                out[4] = s16((around + both_echo_ * past(kEchoDelay, 1) + p[4]) * trim_[1]), out[5] = s16((-around + both_echo_ * past(kEchoDelay, 2) + p[5]) * trim_[1]);
             }
             at_ = (at_ + 1) & (kLine - 1);
         }
@@ -79,6 +82,7 @@ private:
         return x;
     }
     int channels_, stems_;
+    float want_[3] = {1, 1, 1}, trim_[3] = {1, 1, 1};   // speech, around, bass
     SurroundLevels v_;
     float both_width_, both_echo_;   // 5.1: the sides and the back in one pair
     float line_[kLine][3] = {};

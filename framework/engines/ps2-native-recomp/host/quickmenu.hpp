@@ -36,6 +36,10 @@ enum class Command {
     hd_letters,    // Picture page: the game's letters drawn again, on, slim or off, at once (only in a game that comes with them: PS2_HD_LETTERS_FILE)
     mods,          // Picture page: the pictures of the mods the game was started with (PS2_MODS), shown or not, at once (without mods there is no such line)
     fps60,         // Display page: pictures in between the game's own, up to 60 a second, on or off, at once
+    sound_page,    // the main menu's entry that opens the Sound page
+    speakers,      // Sound page: stereo, auto, 5.1 or 7.1, from the next start
+    placed,        // Sound page: the sounds the game places come from there (surround), on or off, from the next start (only with the disc that has it)
+    speech_level, surround_level, bass_level,   // Sound page: how loud the speech, what is around the player and the subwoofer are with surround, percent, at once
     display_page,  // the main menu's entry that opens the Display page (shape, full screen, 60 FPS, FPS box, video memory), as the launcher's tab
     distant,       // Picture page: distant textures smooth or normal (four reads of a texture seen small), from the next start
     restart,       // the game starts again as at power-on (asked once, like Quit; the memory card stays as it is)
@@ -75,6 +79,11 @@ struct Values {
     int vsync = 1;          // whole pictures only on the screen: 0 off, 1 auto, 2 on
     bool vsync_now = true;  // and whether it is so now
     int volume = 100;       // the game's sound, percent
+    int speakers_now = 0, speakers_next = 0;  // 0 stereo, 1 auto, 2 5.1, 3 7.1: this run's, and keys.ini's for the next start
+    int speakers_open = 2;                    // the channels that play now: 2, 6 or 8
+    bool speakers_locked = false;             // PS2_SURROUND is set
+    bool placed_now = false, placed_next = false, placed_locked = false;   // the sounds with a place (PS2_SURROUND_PLACED)
+    int speech_level = 100, surround_level = 100, bass_level = 100;
     int speed = 1;          // fast forward, 1 to 4
     std::string load_choice;  // Quick load: which quick save Enter loads ("1/5 · 17/12 17:46"), chosen with left and right
     std::vector<std::uint32_t> load_thumb;  // that save's small picture (RGBA, red in the low byte), shown while Quick load is highlighted
@@ -153,7 +162,7 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, keys, options, picture, controls, display } page_ = Page::main;
+    enum class Page { main, keys, options, picture, controls, display, sound } page_ = Page::main;
     int sub_selected_ = 0;     // the Controls page's highlight while the keys page (opened from it) is shown
     int option_rows_ = 0;
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown
