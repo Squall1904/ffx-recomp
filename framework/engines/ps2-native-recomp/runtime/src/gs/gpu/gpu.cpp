@@ -128,6 +128,19 @@ std::atomic<bool> g_line_full{false};        // Fifo: a picture had to wait for 
 // The line (28/12, two players' "input lag" with 1.0.14): the library keeps two pictures in it, each a refresh old when it is seen; now one. With one, this thread waits for the screen at many pictures without
 // losing anything (its own pace would hold it anyway), so a picture is left out only when the screen really holds the game back: the time lost while it waited, less a little for every picture (60 a second on
 // a 59.94 Hz screen loses 0.02 ms each: the game follows the screen). PS2_LINE=old (tests): two, and one left out for each wait of more than 4 ms, as in 1.0.14
+// A picture shown again fills that line too, and nobody sees whether it is sent: the screen goes on showing it. A game of 30 new pictures a second sends each twice, and with every place taken the new ones too
+// stood behind the ones before, with this thread (and the buttons it reads) held until the next refresh. So with V-Sync a picture that is only the last one again is left out (present), and its turn passes. And
+// macOS keeps a picture a refresh longer than the screen shows it, so with one in the line there was hardly ever a free one: there it is two (frame_latency). From the buttons to the glass on a Mac (M4, 60 Hz):
+// 114 ms before, 70 now, 44 without V-Sync; the new pictures two refreshes apart 99.9% of the time (left out only after a wait: 72%). Only on a Mac, where it was measured. PS2_LEAVE_REPEATS=0: as before
+unsigned g_repeats_left = 0;   // those left out since the last picture that went to the screen: their turns pass all the same (pace_present_inner)
+bool leave_repeats() {
+#ifdef __APPLE__
+    static const bool on = os::env("PS2_LEAVE_REPEATS") != "0";
+#else
+    static const bool on = os::env("PS2_LEAVE_REPEATS") == "1";
+#endif
+    return on;
+}
 bool old_line() {
     static const bool old = os::env("PS2_LINE") == "old";
     return old;
@@ -152,7 +165,7 @@ void keep_line_short(double nominal_ms) {   // at each picture that leaves for t
     if (lost > 10) lost = 0, g_line_full.store(true, std::memory_order_relaxed);
 }
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
-std::uint32_t frame_latency() { return g_frame_latency ? g_frame_latency : g_present_mode == WGPUPresentMode_Fifo && !old_line() ? 1 : 0; }
+std::uint32_t frame_latency() { return g_frame_latency ? g_frame_latency : g_present_mode != WGPUPresentMode_Fifo || old_line() ? 0 : leave_repeats() ? 2 : 1; }
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
 // PS2_BLIT_CHECK=<file>: a second present pass from that WGSL file (the blit to compare with, e.g. blit.wgsl before a change), drawn
@@ -9099,7 +9112,7 @@ void lag_shown() {
 }
 
 // PS2_PRESENT_GAPS=<file> (tests): one line per present: ms since start when the picture came, when it left the pacing, how long
-// wgpuSurfacePresent took, and the game's frame
+// wgpuSurfacePresent took, the game's frame, a game speed above 1x or not, and the last picture again or not
 std::FILE *gaps_file() {
     static std::FILE *f = [] { const std::string p = os::env("PS2_PRESENT_GAPS"); return p.empty() ? nullptr : std::fopen(p.c_str(), "w"); }();
     return f;
@@ -9125,7 +9138,7 @@ void surface_present() {
     lag_shown();
     note_screen_wait(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
     keep_line_short(1000.0 / (mid::g_hz > 0 ? mid::g_hz : ps2::refresh_rate() > 55 ? 59.94 : 50.0));
-    if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0);
+    if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0, g_pace_again ? 1 : 0);
 }
 void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
     using C = std::chrono::steady_clock;
@@ -9287,6 +9300,8 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
             step_ms = std::clamp(step_ms, nominal_ms * 0.95, nominal_ms * 1.05);
         }
         came = now;
+        if (g_repeats_left && next != C::time_point{}) next += std::chrono::duration_cast<C::duration>(std::chrono::duration<double, std::milli>(step_ms * g_repeats_left));   // the turns of the pictures left out
+        g_repeats_left = 0;
         C::time_point leave{};
         if (next == C::time_point{} || now > next + period || next > want + 2 * period) {
             next = want;
@@ -18400,7 +18415,8 @@ bool present(const DisplaySource &given) {
         } else if (same) {
             ++g_same.skipped_in_row;
             ++g_same.skipped;
-            if (!show_again || !g_have_previous) {
+            if (g_present_mode == WGPUPresentMode_Fifo && leave_repeats()) ++g_repeats_left;
+            if (!show_again || !g_have_previous || g_repeats_left) {
                 log.skipped(true);
                 return true;
             }
