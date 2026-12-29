@@ -18204,6 +18204,7 @@ void set_scale(std::uint32_t new_scale) {
         ps2::set_video_scale(g_scale);
         return;
     }
+    submit(), post::drain(), mid::forget();   // the copies of the memory for the pictures in between have the old size (mid_switch)
     if (g_pending.busy) finish_download(g_pending.serial);
     std::vector<std::uint32_t> base_vram(kMemorySize / 4);
     download(reinterpret_cast<std::uint8_t *>(base_vram.data()), 0, kMemorySize);
@@ -18323,7 +18324,8 @@ int scale_ahead() {
 void apply_pending_scale() {
     scale_schedule();
     const std::uint32_t wanted = std::clamp<std::uint32_t>(ps2::video_scale(), 1u, kMaxScale);
-    if (wanted != g_scale && scale_prepared(static_cast<int>(wanted))) set_scale(wanted);
+    // (not while a picture in between is shown: the graphics memory is the one made for it, and put_back() still has to bring the game's own back, at the size it had)
+    if (wanted != g_scale && scale_prepared(static_cast<int>(wanted)) && !mid::g_in_tick) set_scale(wanted);
 }
 
 // A picture the game has not changed since the last present (nothing drawn, uploaded or copied, the same read circuits, the same
