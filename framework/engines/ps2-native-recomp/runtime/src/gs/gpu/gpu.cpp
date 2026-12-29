@@ -70,7 +70,7 @@ namespace ps2::iop::kernel { std::uint32_t film_serial(); std::uint64_t film_nam
 
 namespace ps2::gs::gpu {
 
-namespace mid { void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; void judge(bool game, const DisplaySource &src, double v, double p); }
+namespace mid { void game_reads(); void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; void judge(bool game, const DisplaySource &src, double v, double p); }
 
 void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param);   // (the films, further on)
 std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at);
@@ -9027,9 +9027,12 @@ void read_batches() {
         for (std::uint32_t i = 0; t && i < g_ts_fill[b]; ++i) {
             const std::uint64_t *q = t + i * 4;
             std::uint64_t ticks = 0;
-            if (q[1] > q[0]) ticks += q[1] - q[0];
-            if (q[3] > q[2]) ticks += q[3] - q[2];
-            if (q[1] > q[0]) {
+            // (a stamp the chip did not write is 0, and the time from it to the other one is that since the Mac started: the pictures in between stopped for 5 s, the chip "busy" 1828171655341%. Nothing takes 2 s)
+            const auto real = [](std::uint64_t from, std::uint64_t to) { return from && to > from && static_cast<double>(to - from) * g_ts_ns_per_tick < 2e9; };
+            const bool passes = real(q[0], q[1]);
+            if (passes) ticks += q[1] - q[0];
+            if (real(q[2], q[3])) ticks += q[3] - q[2];
+            if (passes) {
                 sum += static_cast<std::uint64_t>(static_cast<double>(ticks) * g_ts_ns_per_tick);
                 ++n;
             }
@@ -10570,6 +10573,7 @@ bool log_slow_readback(double ms) {
 std::uint64_t g_readbacks = 0;
 double g_readback_ms = 0, g_readback_worst = 0;
 void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
+    mid::game_reads();
     post::drain();
     const bool diagnose = readback_log_enabled();
     const auto started = std::chrono::steady_clock::now();
@@ -16606,6 +16610,21 @@ bool g_again = false;   // a shape that starts over after a refresh (draw)
 std::uint64_t g_made = 0;   // refreshes made
 bool g_cut = false;   // called where the batch has just ended (draw)
 std::uint64_t left_out() { return g_ticks.held; }
+// The game reads its picture back, and waits for each piece (read_back). FFX does so 52 times in one frame when its menu opens. A refresh in between makes the chip do the whole present (at 4K with a filter: 12 ms, at
+// the low clock the chip has while everything waits for it), and the next read waits for that too: a stop of 75 ms became one of 470, and the game ran at half its speed for three seconds after it (M4, 4K, 28/12).
+// So from the third read in one frame of the game on, no refresh is made until that frame is over. (Counted by frames, not by time: the refreshes themselves make the reads slow.)
+// One read a picture, as other places do, changes nothing. PS2_MID_READS=0 (tests): as before.
+std::uint64_t g_read_frame = ~0ull;
+unsigned g_reads_in_frame = 0;
+void game_reads() {
+    const std::uint64_t f = static_cast<std::uint64_t>(frame_count());
+    if (f != g_read_frame) g_read_frame = f, g_reads_in_frame = 0;
+    ++g_reads_in_frame;
+}
+bool reading() {
+    static const bool on = os::env("PS2_MID_READS") != "0";
+    return on && g_reads_in_frame >= 3 && g_read_frame == static_cast<std::uint64_t>(frame_count());
+}
 void tick(double seen) {
     if (g_hz <= 0 || g_in_tick || g_replay || g_spans.empty() || g_fast.load(std::memory_order_relaxed)) return;
     if (g_by_frames) {
@@ -16628,6 +16647,7 @@ void tick(double seen) {
     const auto lead = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(0.005, 0.3 / g_hz)));
     if (now < g_next_time - lead) return;
     const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / g_hz));
+    if (reading()) { g_waits = false; while (g_next_time <= now) g_next_time += step, ++g_ticks.held; return; }
     if (!g_cut && !between_batches() && now - g_next_time < std::chrono::milliseconds(reads_itself() ? 30 : 5)) { g_waits = true; return; }
     g_waits = false;
     if (now - g_next_time > std::chrono::milliseconds(4)) ++g_ticks.late;
