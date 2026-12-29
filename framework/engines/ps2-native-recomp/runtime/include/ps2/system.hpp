@@ -182,6 +182,9 @@ std::uint16_t pad_rumble(int pad = 0);
 // The pad state set above goes on to the controller ports at a frame boundary; a test with no frames calls this to take it over now.
 void latch_pads_now();
 void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
+// Speech and echo apart, for more than two speakers (iop/spu2.hpp, stems)
+void want_audio_stems(bool on);
+const std::int16_t *audio_stems(const std::int16_t *samples);
 // Writes the memory card file if the game changed the card since the last write; call it wherever the game can end. hurry: do not wait
 // long for the card (Ctrl+C, a crash).
 void flush_memory_card(bool hurry = false);

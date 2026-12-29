@@ -739,10 +739,19 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
+// Speech: the two streaming voices of a core on the same piece (see is_music)
+bool is_speech(int core, int i) {
+    const Voice *v = g_cores[core].voices;
+    return i >= 22 && v[i].ssa - kStreams[core] < kStreamWords && v[22].ssa == v[23].ssa;
+}
+bool g_want_stems = false;
+std::int16_t g_stems[kBatch * 4];
+const std::int16_t *g_stems_of = nullptr;   // the block they belong to, while the sink has it
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
-    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
+    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {}, speech[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
     static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
@@ -775,6 +784,13 @@ void tick() {
                         }
                     continue;
                 }
+            }
+            if (g_want_stems && is_speech(c, i)) {   // (alone first, then into the mix: the same sums)
+                std::int32_t alone[kBatch][2] = {};
+                render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], nullptr, (non >> i) & 1u ? noise : nullptr);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int s = 0; s < 2; ++s) sum[c][n][s] += alone[n][s], speech[c][n][s] += alone[n][s];
+                continue;
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
@@ -823,7 +839,20 @@ void tick() {
     g_last_tick = kernel::now();
     g_chip_wav.write(out, kBatch);
     g_out_wav.write(out, kBatch);
+    if (g_want_stems) {
+        for (unsigned n = 0; n < kBatch; ++n)
+            for (int s = 0; s < 2; ++s) {
+                std::int32_t said = 0, echoed = 0;
+                for (int c = 0; c < 2; ++c) {
+                    said += speech[c][n][s] * master(g_cores[c].mvol[s]) >> 15;
+                    echoed += (echo[c][n][s] * master(g_cores[c].evol[s]) >> 15) * master(g_cores[c].mvol[s]) >> 15;
+                }
+                g_stems[n * 4 + s] = clamp16(said), g_stems[n * 4 + 2 + s] = clamp16(echoed);
+            }
+        g_stems_of = out;
+    }
     if (g_sink) g_sink(out, kBatch);
+    g_stems_of = nullptr;
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;
@@ -1188,6 +1217,8 @@ void dma_stop(int core) {
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
+void want_stems(bool on) { g_want_stems = on; }
+const std::int16_t *stems(const std::int16_t *samples) { return samples && samples == g_stems_of ? g_stems : nullptr; }
 
 void dump_voices() {
     for (int c = 0; c < 2; ++c) {

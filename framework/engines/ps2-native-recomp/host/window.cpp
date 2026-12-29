@@ -58,6 +58,7 @@
 #include "ps2/os.hpp"
 #include "ps2/video.hpp"
 #include "stretch.hpp"
+#include "surround.hpp"
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #include <atomic>
@@ -123,6 +124,9 @@ SDL_MetalView g_metal_view = nullptr;
 SDL_Renderer *g_renderer = nullptr;
 SDL_Texture *g_texture = nullptr;
 SDL_AudioDeviceID g_audio = 0;
+int g_speakers = 2;           // channels the sound device was opened with: 2, or 6 or 8 (PS2_SURROUND)
+ps2sound::Surround *g_surround = nullptr;
+ps2sound::Tap g_surround_tap;  // PS2_SURROUND_HEARD: what goes to all the speakers
 ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emulation thread, played (and stretched) by the device thread, host/stretch.hpp
 // the keyboard drives the first controller port along with the first game controller, a second one is player 2
 SDL_GameController *g_pads[2] = {};
@@ -3826,7 +3830,8 @@ void hold_for_menu() {
 class WavOut {
 public:
     ~WavOut() { close(); }
-    bool open(const std::string &path) {
+    bool open(const std::string &path, int channels = 2) {
+        size_ = static_cast<std::size_t>(channels) * 2;
         file_ = ps2::os::open(path, "wb");
         if (!file_) std::fprintf(stderr, "[audio] cannot write %s\n", path.c_str());
         path_ = path;
@@ -3834,8 +3839,8 @@ public:
         return file_ != nullptr;
     }
     void write(const std::int16_t *samples, std::size_t frames) {
-        if (!file_ || frames_ + frames > (0xFFFFFFFFull - 36) / 4) return;
-        std::fwrite(samples, 4, frames, file_);
+        if (!file_ || frames_ + frames > (0xFFFFFFFFull - 36) / size_) return;
+        std::fwrite(samples, size_, frames, file_);
         frames_ += frames;
         if (frames_ - synced_ >= 48000) header();
     }
@@ -3849,8 +3854,8 @@ public:
 
 private:
     void header() {
-        const std::uint32_t bytes = static_cast<std::uint32_t>(frames_ * 4);
-        const std::uint32_t words[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16, 0x00020001u, 48000, 48000 * 4, 0x00100004u, 0x61746164u, bytes};
+        const std::uint32_t bytes = static_cast<std::uint32_t>(frames_ * size_), size = static_cast<std::uint32_t>(size_);
+        const std::uint32_t words[] = {0x46464952u, 36 + bytes, 0x45564157u, 0x20746D66u, 16, size / 2 << 16 | 1u, 48000, 48000 * size, 0x00100000u | size, 0x61746164u, bytes};
         std::fseek(file_, 0, SEEK_SET);
         std::fwrite(words, 4, sizeof words / 4, file_);
         std::fseek(file_, 0, SEEK_END);
@@ -3860,9 +3865,10 @@ private:
     std::FILE *file_ = nullptr;
     std::string path_;
     std::uint64_t frames_ = 0, synced_ = 0;
+    std::size_t size_ = 4;   // bytes of a frame
 };
 
-WavOut g_dump, g_heard;
+WavOut g_dump, g_heard, g_surround_heard;
 
 // PS2_AUDIO_PUSHLOG=<file>: when the sound chip pushed its sound and when each video frame ended (time in seconds, kind and size, waiting
 // ms, frame), written at the end. tests/stretch_test.cpp replay <file> runs the sound pipe on the real timing (docs/sound.md).
@@ -3898,7 +3904,8 @@ constexpr Tone kBeepReport[] = {{1047, 70}, {0, 40}, {784, 70}, {0, 40}, {523, 1
 constexpr Tone kBeepTrouble[] = {{196, 300}};
 bool g_beep_running = false;
 
-// Adds the tone that was asked for to the game's sound (48000 Hz stereo), in place. Runs on the sound device's thread.
+// Adds the tone that was asked for to the game's sound (48000 Hz; the first two of kChannels), in place. Runs on the sound device's thread.
+template <int kChannels>
 void mix_beep(std::int16_t *samples, std::size_t frames) {
     static const Tone *seq = nullptr;
     static std::size_t count = 0, index = 0;
@@ -3927,7 +3934,7 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
         const double ramp = std::min({1.0, position / 240.0, left / 240.0});  // 5 ms in and out, so the tone does not click
         const int v = static_cast<int>(std::sin(phase) * ramp * 3500.0);
         phase += 2.0 * 3.14159265358979 * seq[index].hz / 48000.0;
-        for (int ch = 0; ch < 2; ++ch) samples[i * 2 + ch] = static_cast<std::int16_t>(std::clamp(samples[i * 2 + ch] + v, -32768, 32767));
+        for (int ch = 0; ch < 2; ++ch) samples[i * kChannels + ch] = static_cast<std::int16_t>(std::clamp(samples[i * kChannels + ch] + v, -32768, 32767));
     }
 }
 
@@ -3936,7 +3943,15 @@ void queue_audio(const std::int16_t *samples, std::size_t frames) {
     const double now = audio_seconds();
     g_pushlog.add(0, static_cast<int>(frames), now);
     g_pipe->allow_more(ps2::twin::ahead_ms());
-    g_pipe->push(samples, frames, now);
+    if (!g_surround) return g_pipe->push(samples, frames, now);
+    static std::vector<std::int16_t> wide;   // the mix with its speech and its echo (none known, as while the music plays apart from a sped-up game: all of it is 'the rest')
+    const std::int16_t *const stems = ps2::audio_stems(samples);
+    wide.assign(frames * ps2sound::kStemChannels, 0);
+    for (std::size_t i = 0; i < frames; ++i) {
+        std::copy_n(samples + i * 2, 2, &wide[i * ps2sound::kStemChannels]);
+        if (stems) std::copy_n(stems + i * 4, 4, &wide[i * ps2sound::kStemChannels + 2]);
+    }
+    g_pipe->push(wide.data(), frames, now);
 }
 
 // The sound device asks for its next block (its own thread): the pipe hands over the game's sound, stretched when the game is slow,
@@ -3948,7 +3963,18 @@ void audio_callback(void *, Uint8 *stream, int length) {
         ps2::crash::enter_thread(ps2::crash::Thread::Sound);
     }
     ps2::crash::test_poll(ps2::crash::Thread::Sound);
-    g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
+    if (g_surround) {
+        static std::vector<std::int16_t> stems;
+        std::int16_t *const out = reinterpret_cast<std::int16_t *>(stream);
+        const std::size_t frames = static_cast<std::size_t>(length) / 2 / static_cast<std::size_t>(g_speakers);
+        stems.resize(frames * ps2sound::kStemChannels);
+        g_pipe->render(stems.data(), frames, audio_seconds());
+        g_surround->run(stems.data(), out, frames);
+        g_speakers == 8 ? mix_beep<8>(out, frames) : mix_beep<6>(out, frames);
+        g_surround_tap.add(out, frames * static_cast<std::size_t>(g_speakers) / 2);
+    } else {
+        g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep<2>);
+    }
     if (const int volume = g_menu_quiet.load(std::memory_order_relaxed) || (g_speed.load(std::memory_order_relaxed) > 1 && !ps2::twin::heard()) ? 0 : g_volume.load(std::memory_order_relaxed); volume < 100) {
         std::int16_t *s = reinterpret_cast<std::int16_t *>(stream);
         const int n = length / 2;
@@ -3967,6 +3993,11 @@ void write_audio_dumps() {
         chunk.clear();
         g_pipe->heard_tap.take(chunk);
         g_heard.write(chunk.data(), chunk.size() / 2);
+    }
+    if (g_surround_tap.on) {
+        chunk.clear();
+        g_surround_tap.take(chunk);
+        g_surround_heard.write(chunk.data(), chunk.size() / static_cast<std::size_t>(g_speakers));
     }
 }
 
@@ -4005,6 +4036,7 @@ void finish_audio() {
         g_pushlog.write();
         g_dump.close();
         g_heard.close();
+        g_surround_heard.close();
     }
 }
 
@@ -4208,6 +4240,24 @@ bool open_window(bool fullscreen) {
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
+    // PS2_SURROUND: 'auto' uses the speakers the sound device has (5.1 or 7.1), '5.1' and '7.1' ask for them; anything else is stereo
+    if (const std::string wanted = ps2::os::env("PS2_SURROUND"); wanted == "auto" || wanted == "5.1" || wanted == "7.1") {
+        SDL_AudioSpec device{};
+        char *name = nullptr;
+        const int there = SDL_GetDefaultAudioInfo(&name, &device, 0) == 0 ? device.channels : 2;
+        SDL_free(name);
+        g_speakers = wanted == "7.1" ? 8 : wanted == "5.1" ? 6 : there >= 8 ? 8 : there >= 6 ? 6 : 2;
+        if (g_speakers == 2) std::fprintf(stderr, "[audio] surround: the sound device has %d channels, so the sound stays stereo\n", there);
+    }
+    if (g_speakers > 2) {
+        ps2sound::SurroundLevels v;   // PS2_SURROUND_LEVELS=<centre>,<sides>,<rear>,<echo>,<bass>
+        std::sscanf(ps2::os::env("PS2_SURROUND_LEVELS").c_str(), "%f,%f,%f,%f,%f", &v.center, &v.sides, &v.rear, &v.echo, &v.bass);
+        static ps2sound::Surround surround(g_speakers, v);
+        g_surround = &surround;
+        config.channels = ps2sound::kStemChannels;
+        want.channels = static_cast<Uint8>(g_speakers);
+        std::fprintf(stderr, "[audio] surround %s: centre %.2f, sides %.2f, rear %.2f, echo %.2f, bass %.2f\n", g_speakers == 8 ? "7.1" : "5.1", v.center, v.sides, v.rear, v.echo, v.bass);
+    }
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
     want.callback = audio_callback;
@@ -4230,6 +4280,9 @@ bool open_window(bool fullscreen) {
             g_pipe->heard_tap.on = true;
             std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
         }
+        ps2::want_audio_stems(g_surround != nullptr);
+        const std::string all = ps2::os::env("PS2_SURROUND_HEARD");
+        if (g_surround && !all.empty()) g_surround_tap.on = g_surround_heard.open(all, g_speakers);
         std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                           : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
         SDL_PauseAudioDevice(g_audio, 0);

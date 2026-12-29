@@ -2490,6 +2490,8 @@ void set_pad_connected(int pad, bool connected) {
 void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { twin::set_sink(std::move(sink)); }
+void want_audio_stems(bool on) { iop::spu2::want_stems(on); }
+const std::int16_t *audio_stems(const std::int16_t *samples) { return iop::spu2::stems(samples); }
 
 
 // ---------------------------------------------------------------------------------------------------------------- crash information

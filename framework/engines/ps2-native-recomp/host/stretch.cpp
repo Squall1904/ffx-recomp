@@ -22,7 +22,7 @@ std::int16_t to_s16(float v) {
 
 }  // namespace
 
-Stretcher::Stretcher() : ring_(static_cast<std::size_t>(kCapacity) * 2, 0) {
+Stretcher::Stretcher(int channels) : ch_(channels), ring_(static_cast<std::size_t>(kCapacity) * static_cast<std::size_t>(channels), 0), pend_(static_cast<std::size_t>(kHop * channels), 0) {
     mono_.resize(static_cast<std::size_t>(2 * kSeek + kHop + 8));
     ref_.resize(kHop);
     coarse_ref_.resize(kCoarseLen);
@@ -33,7 +33,6 @@ Stretcher::Stretcher() : ring_(static_cast<std::size_t>(kCapacity) * 2, 0) {
         const double w = (n + 0.5) / kHop;
         fade_in_[static_cast<std::size_t>(n)] = static_cast<float>(0.5 - 0.5 * std::cos(3.14159265358979323846 * w));
     }
-    std::memset(pend_, 0, sizeof pend_);
 }
 
 std::size_t Stretcher::push(const std::int16_t *lr, std::size_t frames) {
@@ -43,9 +42,8 @@ std::size_t Stretcher::push(const std::int16_t *lr, std::size_t frames) {
     const std::uint64_t room = used >= static_cast<std::uint64_t>(kCapacity) ? 0 : static_cast<std::uint64_t>(kCapacity) - used;
     const std::size_t n = static_cast<std::size_t>(std::min<std::uint64_t>(frames, room));
     for (std::size_t i = 0; i < n; ++i) {
-        const std::size_t at = static_cast<std::size_t>((head + i) & static_cast<std::uint64_t>(kMask)) * 2;
-        ring_[at] = lr[i * 2];
-        ring_[at + 1] = lr[i * 2 + 1];
+        const std::size_t at = static_cast<std::size_t>((head + i) & static_cast<std::uint64_t>(kMask)) * static_cast<std::size_t>(ch_);
+        std::copy_n(lr + i * static_cast<std::size_t>(ch_), ch_, &ring_[at]);
     }
     head_.store(head + n, std::memory_order_release);
     return n;
@@ -69,7 +67,7 @@ std::size_t Stretcher::pull(std::int16_t *out, std::size_t frames, double tempo)
     while (done < frames) {
         if (pend_pos_ < pend_len_) {
             const std::size_t n = std::min<std::size_t>(frames - done, static_cast<std::size_t>(pend_len_ - pend_pos_));
-            std::memcpy(out + done * 2, pend_ + pend_pos_ * 2, n * 4);
+            std::copy_n(pend_.data() + pend_pos_ * ch_, n * static_cast<std::size_t>(ch_), out + done * static_cast<std::size_t>(ch_));
             pend_pos_ += static_cast<int>(n);
             done += n;
             continue;
@@ -79,9 +77,8 @@ std::size_t Stretcher::pull(std::int16_t *out, std::size_t frames, double tempo)
                 const std::int64_t waiting = static_cast<std::int64_t>(head()) - read_;
                 const std::size_t n = static_cast<std::size_t>(std::min<std::int64_t>(waiting, static_cast<std::int64_t>(frames - done)));
                 for (std::size_t i = 0; i < n; ++i) {
-                    const std::size_t at = static_cast<std::size_t>((read_ + static_cast<std::int64_t>(i)) & kMask) * 2;
-                    out[(done + i) * 2] = ring_[at];
-                    out[(done + i) * 2 + 1] = ring_[at + 1];
+                    const std::size_t at = static_cast<std::size_t>((read_ + static_cast<std::int64_t>(i)) & kMask) * static_cast<std::size_t>(ch_);
+                    std::copy_n(&ring_[at], ch_, out + (done + i) * static_cast<std::size_t>(ch_));
                 }
                 read_ += static_cast<std::int64_t>(n);
                 done += n;
@@ -185,17 +182,15 @@ bool Stretcher::step(double tempo) {
     float *const unused = nullptr;
     (void)unused;
     if (best == cont_) {
-        for (int n = 0; n < kHop; ++n) {
-            pend_[n * 2] = at(cont_ + n, 0);
-            pend_[n * 2 + 1] = at(cont_ + n, 1);
-        }
+        for (int n = 0; n < kHop; ++n)
+            for (int ch = 0; ch < ch_; ++ch) pend_[static_cast<std::size_t>(n * ch_ + ch)] = at(cont_ + n, ch);
     } else {
         const float r = std::max(0.0f, std::min(1.0f, best_ncc));
         for (int n = 0; n < kHop; ++n) {
             const float gi = fade_in_[static_cast<std::size_t>(n)];
             const float go = -r * gi + std::sqrt(r * r * gi * gi + 1.0f - gi * gi);
-            for (int ch = 0; ch < 2; ++ch)
-                pend_[n * 2 + ch] = to_s16(go * static_cast<float>(at(cont_ + n, ch)) + gi * static_cast<float>(at(best + n, ch)));
+            for (int ch = 0; ch < ch_; ++ch)
+                pend_[static_cast<std::size_t>(n * ch_ + ch)] = to_s16(go * static_cast<float>(at(cont_ + n, ch)) + gi * static_cast<float>(at(best + n, ch)));
         }
     }
     pend_pos_ = 0;
@@ -225,10 +220,11 @@ constexpr double kDropAbove = 500.0 * (kRate / 1000.0);  // more than this waiti
 
 }  // namespace
 
-void Tap::add(const std::int16_t *lr, std::size_t frames) {
+void Tap::add(const std::int16_t *lr, std::size_t frames, int stride) {
     if (!on) return;
     std::lock_guard<std::mutex> lock(mutex_);
-    data_.insert(data_.end(), lr, lr + frames * 2);
+    if (stride == 2) data_.insert(data_.end(), lr, lr + frames * 2);
+    else for (std::size_t i = 0; i < frames; ++i, lr += stride) data_.insert(data_.end(), lr, lr + 2);
 }
 
 void Tap::take(std::vector<std::int16_t> &out) {
@@ -237,7 +233,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), stretcher_(config.channels), marks_(512), pace_limit_ms_(config.pace_ms) {}
 
 // ---- emulation thread
 
@@ -255,8 +251,8 @@ void SoundPipe::push(const std::int16_t *lr, std::size_t frames, double now) {
             return;
         }
         refill_.store(false, std::memory_order_relaxed);
-        const std::vector<std::int16_t> quiet(static_cast<std::size_t>(config_.refill_ms * (kRate / 1000.0)) * 2, 0);
-        stretcher_.push(quiet.data(), quiet.size() / 2);  // (not in pushed_: the game did not make it)
+        const std::vector<std::int16_t> quiet(static_cast<std::size_t>(config_.refill_ms * (kRate / 1000.0)) * static_cast<std::size_t>(config_.channels), 0);
+        stretcher_.push(quiet.data(), quiet.size() / static_cast<std::size_t>(config_.channels));  // (not in pushed_: the game did not make it)
     }
     if (static_cast<double>(stretcher_.head()) - position_.load(std::memory_order_relaxed) > kDropAbove + more_ms_ * (kRate / 1000.0)) {
         dropped_ += frames;
@@ -319,12 +315,11 @@ double SoundPipe::choose_tempo(double now, double waiting_ms) {
 }
 
 void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
-    const std::size_t n = std::min(frames, kFade);
+    const std::size_t n = std::min(frames, kFade), width = static_cast<std::size_t>(config_.channels);
     for (std::size_t i = 0; i < n; ++i) {
         const float g = (static_cast<float>(i) + 0.5f) / static_cast<float>(kFade);
-        const std::size_t at = (in ? i : frames - 1 - i) * 2;
-        lr[at] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(lr[at]) * g));
-        lr[at + 1] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(lr[at + 1]) * g));
+        const std::size_t at = (in ? i : frames - 1 - i) * width;
+        for (std::size_t ch = 0; ch < width; ++ch) lr[at + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(lr[at + ch]) * g));
     }
 }
 
@@ -343,6 +338,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     last_render_ = now;
     level_ms_ = level_ms_ < 0.0 ? waiting_ms : level_ms_ + (waiting_ms - level_ms_) * (1.0 - std::exp(-dt / kLevelTau));
 
+    const std::size_t width = static_cast<std::size_t>(config_.channels);
     std::size_t made = 0;
     double tempo = 1.0;
     bool capped = false;
@@ -378,17 +374,14 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         fade(out, made, true);
         fade_in_ = false;
     }
-    if (made < frames) std::memset(out + made * 2, 0, (frames - made) * 4);
+    if (made < frames) std::fill_n(out + made * width, (frames - made) * width, std::int16_t{0});
     if (config_.stretch) {
         if (made == 0 && last_live_) {  // the sound just stopped (it ran dry or was cleared): let the last sample die away instead of a step to zero
             for (std::size_t i = 0; i < std::min(frames, kFade); ++i)
-                for (int ch = 0; ch < 2; ++ch) out[i * 2 + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(last_[ch]) * (1.0f - (static_cast<float>(i) + 1.0f) / kFade)));
+                for (std::size_t ch = 0; ch < width; ++ch) out[i * width + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(last_[ch]) * (1.0f - (static_cast<float>(i) + 1.0f) / kFade)));
         }
         last_live_ = made == frames;  // a fade (above) already brought the sound to zero when it ended inside this block
-        if (made > 0) {
-            last_[0] = out[(made - 1) * 2];
-            last_[1] = out[(made - 1) * 2 + 1];
-        }
+        if (made > 0) std::copy_n(out + (made - 1) * width, width, last_);
     }
     // "ran dry": a piece of sound that ended because there was no more (inside this block, or exactly at the end of the one before)
     std::uint64_t dry = 0;
@@ -400,8 +393,8 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         first_ = now;
     }
     if (overlay) overlay(out, frames);
-    if (made > 0) device_tap.add(out, made);
-    if (playing_) heard_tap.add(out, frames);
+    if (made > 0) device_tap.add(out, made, config_.channels);
+    if (playing_) heard_tap.add(out, frames, config_.channels);
 
     tempo_.store(tempo, std::memory_order_relaxed);
     position_.store(stretcher_.position(), std::memory_order_relaxed);
