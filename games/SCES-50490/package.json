@@ -129,6 +129,10 @@
       "to": "mods/README.txt"
     },
     {
+      "from": "games/SCES-50490/release/mods/English titles",
+      "to": "mods/English titles"
+    },
+    {
       "from": "games/SCES-50490/build/sdk",
       "to": "sdk"
     },
