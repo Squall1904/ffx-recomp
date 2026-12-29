@@ -80,7 +80,7 @@ struct Values {
     std::vector<std::uint32_t> load_thumb;  // that save's small picture (RGBA, red in the low byte), shown while Quick load is highlighted
     int load_thumb_w = 0, load_thumb_h = 0;
     bool nintendo = true;   // a Nintendo controller: A confirms
-    int icons_choice = -1;  // the button icons: -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys
+    int icons_choice = -1;  // the button icons: -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys, 4 Steam Controller
     int icons_now = 1;      // the ones in use (as ps2::button_icons; auto: by what is being used)
     int icons_pad = 1;      // the controller's, for the menu's own hints
     bool pad = false;       // the menu is used with a controller (opened by L3 + R3, or its buttons used last): the hints show its buttons

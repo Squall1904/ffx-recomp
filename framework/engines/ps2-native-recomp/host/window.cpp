@@ -571,8 +571,8 @@ void close_pad(SDL_JoystickID id) {
 // The button icons of the game's prompts (framework.md 4.4; keys.ini "icons", the quick menu and the launcher): PlayStation (the game's
 // own), Xbox, Nintendo or the keys of the keyboard (ours, laid over them by the gpu). Auto follows what is being played with: the keyboard while its keys are
 // used last (or no controller is there), else the controller: a DualShock or DualSense keeps PlayStation, a Switch Pro Controller or Joy-Cons are Nintendo,
-// any other kind is Xbox. Picked again when a controller is plugged in or out, and when the player goes from one to the other.
-int g_icons_choice = -1;  // -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard
+// a Steam Controller or a Steam Deck seen as itself is Steam (through Steam Input it is an Xbox one: chosen by hand then), any other kind is Xbox. Picked again when a controller is plugged in or out, and when the player goes from one to the other.
+int g_icons_choice = -1;  // -1 auto, 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard, 4 Steam Controller
 bool g_nintendo_layout = true;  // keys.ini nintendo_layout: with a Nintendo controller A, at the right, confirms (off: the button at the bottom)
 // PS2_CONFIRM=circle: a game where the circle, at the right, confirms (a Japanese one): a Nintendo controller has it right by its places alone, and there is nothing to choose
 bool circle_confirms() {
@@ -586,19 +586,26 @@ bool sped_up() {
     static const bool own = ps2::os::env("PS2_DISC_HZ") == "60";
     return !own && ps2::refresh_rate() > 55;
 }
-const char *icons_name(int layout) { return layout == 4 ? "Keyboard" : layout >= 2 ? "Nintendo" : layout ? "Xbox" : "PlayStation"; }
+const char *icons_name(int layout) { return layout == 5 ? "Steam Controller" : layout == 4 ? "Keyboard" : layout >= 2 ? "Nintendo" : layout ? "Xbox" : "PlayStation"; }
 bool nintendo_pad(SDL_GameController *pad) {
     const SDL_GameControllerType type = pad ? SDL_GameControllerGetType(pad) : SDL_CONTROLLER_TYPE_UNKNOWN;
     return type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO || type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT ||
            type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT || type == SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR;
 }
-int pad_icons() {   // the controller's: 0 PlayStation, 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (the button at the bottom confirms)
+bool steam_pad(SDL_GameController *pad) {   // Valve's own controllers: the Steam Controller of 2026 (by cable, Bluetooth, its Puck) and the Steam Deck
+    if (!pad || SDL_GameControllerGetVendor(pad) != 0x28DE) return false;
+    const std::uint16_t product = SDL_GameControllerGetProduct(pad);
+    return (product >= 0x1302 && product <= 0x1305) || product == 0x1205;
+}
+int pad_icons() {   // the controller's: 0 PlayStation, 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (the button at the bottom confirms), 5 Steam Controller
+    if (g_icons_choice == 4) return 5;
     if (g_icons_choice == 2) return g_nintendo_layout ? 2 : 3;
     if (g_icons_choice >= 0 && g_icons_choice < 2) return g_icons_choice;
     for (SDL_GameController *pad : g_pads) {
         if (!pad) continue;
         const SDL_GameControllerType type = SDL_GameControllerGetType(pad);
         if (nintendo_pad(pad)) return g_nintendo_layout ? 2 : 3;
+        if (steam_pad(pad)) return 5;
         return type == SDL_CONTROLLER_TYPE_PS3 || type == SDL_CONTROLLER_TYPE_PS4 || type == SDL_CONTROLLER_TYPE_PS5 ? 0 : 1;
     }
     return 1;
@@ -2225,12 +2232,12 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] VRAM line %s\n", g_vram_on ? "on" : "off");
         if (!g_menu.is_open()) menu_paint(false);
         break;
-    case Command::icons: {  // Auto, PlayStation, Xbox, Nintendo, Keyboard
-        g_icons_choice = (g_icons_choice + 1 + step + 5) % 5 - 1;
+    case Command::icons: {  // Auto, PlayStation, Xbox, Nintendo, Keyboard, Steam Controller
+        g_icons_choice = (g_icons_choice + 1 + step + 6) % 6 - 1;
         g_keys.icons = g_icons_choice;
         rewrite_keys_file([](const std::string &t) { return keymap::with_icons(t, g_icons_choice); }, "button icons");
         apply_icons();
-        set_notice(std::string("Button icons: ") + (g_icons_choice < 0 ? "auto" : icons_name(g_icons_choice == 3 ? 4 : g_icons_choice)));
+        set_notice(std::string("Button icons: ") + (g_icons_choice < 0 ? "auto" : icons_name(g_icons_choice >= 3 ? g_icons_choice + 1 : g_icons_choice)));
         std::fprintf(stderr, "[menu] button icons: %s\n", keymap::icons_word(g_icons_choice));
         break;
     }

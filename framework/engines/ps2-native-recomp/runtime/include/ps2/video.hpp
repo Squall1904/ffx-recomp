@@ -11,6 +11,6 @@ std::uint32_t video_options();
 void set_video_scale(std::uint32_t scale);
 std::uint32_t video_scale();
 // The button icons the game's prompts show (framework.md 4.4): 0 the game's own (PlayStation), 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (the button at the bottom confirms) (the gpu lays our icons over them).
-void set_button_icons(std::uint32_t layout);   // 0 PlayStation, 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (by the places), 4 the keyboard's keys
+void set_button_icons(std::uint32_t layout);   // 0 PlayStation, 1 Xbox, 2 Nintendo (A confirms), 3 Nintendo (by the places), 4 the keyboard's keys, 5 Steam Controller
 std::uint32_t button_icons();
 }

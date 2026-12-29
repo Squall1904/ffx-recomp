@@ -273,7 +273,7 @@ std::string with_distant(const std::string &file_text, bool smooth) {
 std::string with_setting(const std::string &file_text, const std::string &name, const std::string &value) { return with_line(file_text, squash(name), name + " = " + value); }
 std::string with_fullscreen(const std::string &file_text, bool on) { return with_line(file_text, "fullscreen", std::string("fullscreen = ") + (on ? "on" : "off")); }
 std::string with_language(const std::string &file_text, int lang) { return with_line(file_text, "language", std::string("language = ") + language_code(lang)); }
-const char *icons_word(int icons) { return icons == 0 ? "playstation" : icons == 1 ? "xbox" : icons == 2 ? "nintendo" : icons == 3 ? "keyboard" : "auto"; }
+const char *icons_word(int icons) { return icons == 0 ? "playstation" : icons == 1 ? "xbox" : icons == 2 ? "nintendo" : icons == 3 ? "keyboard" : icons == 4 ? "steam" : "auto"; }
 std::string with_icons(const std::string &file_text, int icons) { return with_line(file_text, "icons", std::string("icons = ") + icons_word(icons)); }
 
 const char *sharp_2d_word(int sharp) {
@@ -500,7 +500,8 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else if (v == "xbox") config.icons = 1;
             else if (v == "nintendo" || v == "switch") config.icons = 2;
             else if (v == "keyboard" || v == "keys") config.icons = 3;
-            else bad("icons is auto, playstation, xbox, nintendo or keyboard, ignored");
+            else if (v == "steam" || v == "steamcontroller" || v == "steamdeck") config.icons = 4;
+            else bad("icons is auto, playstation, xbox, nintendo, keyboard or steam, ignored");
             continue;
         }
         if (name == "language") {
@@ -799,7 +800,7 @@ std::string default_file_text() {
         "# itself. Used when the game starts. PS2_PACE, when it is set, wins over this line.\n"
         "# pace = 30\n"
         "\n# The button icons in the game's prompts: auto (the default: what you play with, the controller's own or the keys of the\n"
-        "# keyboard), playstation, xbox, nintendo or keyboard. The quick menu (F1) and the launcher write it here; used at once.\n"
+        "# keyboard), playstation, xbox, nintendo, keyboard or steam. The quick menu (F1) and the launcher write it here; used at once.\n"
         "# icons = auto\n"
         "\n# With a Nintendo controller: on (the default) lays the buttons out as the game's Switch version does (A, at the right, confirms,\n"
         "# B cancels); off keeps the places of a PlayStation pad (the button at the bottom confirms). The quick menu and the launcher write it.\n"
