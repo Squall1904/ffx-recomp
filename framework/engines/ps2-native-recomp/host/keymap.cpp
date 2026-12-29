@@ -257,6 +257,7 @@ std::string with_scale(const std::string &file_text, int scale) { return with_li
 std::string with_taa(const std::string &file_text, bool on) { return with_line(file_text, "taa", std::string("taa = ") + (on ? "on" : "off")); }
 std::string with_fps(const std::string &file_text, bool on) { return with_line(file_text, "fps", std::string("fps = ") + (on ? "on" : "off")); }
 std::string with_vram(const std::string &file_text, bool on) { return with_line(file_text, "vram", std::string("vram = ") + (on ? "on" : "off")); }
+std::string with_films(const std::string &file_text, bool whole) { return with_line(file_text, "films", std::string("films = ") + (whole ? "whole" : "cut")); }
 std::string with_vsync(const std::string &file_text, int how) { return with_line(file_text, "vsync", std::string("vsync = ") + (how == 2 ? "always" : how ? "on" : "off")); }
 std::string with_nintendo(const std::string &file_text, bool on) { return with_line(file_text, "nintendolayout", std::string("nintendo_layout = ") + (on ? "on" : "off")); }
 std::string with_detail(const std::string &file_text, bool on) { return with_line(file_text, "detail", std::string("detail = ") + (on ? "on" : "off")); }
@@ -530,6 +531,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("vram is on or off, ignored");
             continue;
         }
+        if (name == "films") {
+            const std::string v = squash(value);
+            if (v == "whole") config.films = 1;
+            else if (v == "cut") config.films = 0;
+            else bad("films is whole or cut, ignored");
+            continue;
+        }
         if (name == "vsync") {
             const std::string v = squash(value);
             if (v == "always") config.vsync = 2;
@@ -749,6 +757,9 @@ std::string default_file_text() {
         "#   16:10     the same for a 16:10 screen, as the Steam Deck's and many laptops' (the default on one)\n"
         "#   stretch   the console's picture fills the whole window, whatever its shape\n"
         "# shape = 16:9\n"
+        "\n# Films in the 16:9 and 16:10 shapes: cut (the default) fills the picture and loses a little at the top and the bottom;\n"
+        "# whole shows all of them, in 4:3 with bars at the sides. The quick menu (F1) writes it here; used at once.\n"
+        "# films = cut\n"
         "\n# The inner resolution: 1, 2, 3 or 4 times the console's (sharper, and more work for the graphics chip). Used when the game\n"
         "# starts; the quick menu (F1) writes it here. The environment variable PS2_SCALE, when it is set, wins over this line.\n"
         "# scale = auto  (by the screen: 2x up to 900 lines, 3x up to 1200, else 4x; at most 2x on a graphics chip inside the processor)\n"

@@ -950,6 +950,7 @@ void scene_starts(std::uint32_t bits) { g_scene = bits, ++g_group_clock; }
 // For each frame buffer, whether the picture in it was made for 4:3: a room that is a painting, or a film, which the processor uploads into the picture. It goes with
 // the picture to the screen (gpu.hpp DisplaySource), which can be from before the room changed or the film ended. Drawing thread only.
 std::array<bool, 512> g_flat_of{};
+std::array<bool, 512> g_film_of{};            // the picture in it is a film that is shown whole, in 4:3 (Options::film_whole): not cut, and what is drawn on it stays as the game drew it
 std::array<std::uint64_t, 512> g_film_at{};   // the vblank of the last piece of a film
 std::uint32_t g_shown_fb[2] = {~0u, ~0u};     // the buffers that were on the screen last
 [[maybe_unused]] void wide_upload(const State &s) {
@@ -959,12 +960,13 @@ std::uint32_t g_shown_fb[2] = {~0u, ~0u};     // the buffers that were on the sc
     // The second of the two buffers, written as the lines below the first (Final Fantasy X puts every second picture of a film there, from line 416 of the first)
     const std::uint32_t at = fbp + (static_cast<std::uint32_t>(s.trxpos >> 48) & 0x7FFu) / (psm > 1u ? 64u : 32u) * (static_cast<std::uint32_t>(s.bitbltbuf >> 48) & 0x3Fu);
     for (const std::uint32_t shown : g_shown_fb) if (shown != ~0u && shown > fbp && shown <= at) fbp = shown;
-    g_flat_of[fbp] = true, g_film_at[fbp] = g_group_clock;
+    g_film_of[fbp] = ps2::g_options.film_whole, g_flat_of[fbp] = !g_film_of[fbp], g_film_at[fbp] = g_group_clock;
 }
 [[maybe_unused]] bool shown_flat(std::uint32_t fbp) {   // the picture in this buffer goes to the screen
     if (g_shown_fb[0] != fbp) g_shown_fb[1] = g_shown_fb[0], g_shown_fb[0] = fbp;
     return g_flat_of[fbp];
 }
+[[maybe_unused]] bool shown_film(std::uint32_t fbp) { return g_film_of[fbp]; }
 std::atomic<std::uint32_t> g_as_is{0};                      // a bit for each path, primitive, and textured or not (wide_as_is)
 // Groups of the HUD that belong to a side of the wide screen, found by how the game draws them (drawing thread only; wide_hud, wide_hud_scissor):
 // - the small map, and the radar of a blitzball match: path 3, untextured, through a scissor of its own near a side of the picture. Its marks can stand out of it,
@@ -1027,7 +1029,7 @@ std::uint64_t g_strip_at = 0;
     static std::uint32_t marked_fb = ~0u;
     if (marked != g_group_clock || marked_fb != fbp) {   // the picture in this buffer is drawn as this scene is (not a film with something on it)
         marked = g_group_clock, marked_fb = fbp;
-        if (g_group_clock - g_film_at[fbp] > 8) g_flat_of[fbp] = g_scene & 1u;
+        if (g_group_clock - g_film_at[fbp] > 8) g_flat_of[fbp] = g_scene & 1u, g_film_of[fbp] = false;
     }
     wide_hud_log(s, needed, pm, c);
     g_page_wide = g_smooth = false;
@@ -1056,7 +1058,7 @@ std::uint64_t g_strip_at = 0;
         if (g_as_is.load(std::memory_order_relaxed) >> ((static_cast<std::uint32_t>(g_draw_path) & 1u) << 4 | prim << 1 | (textured ? 1u : 0u)) & 1u) return false;
     }
     const bool copy = (g_scene & 10u) == 10u && textured && uv && !palette;   // the last picture of a room that is a painting, over a menu that comes or goes
-    if (g_scene & 8u && page && !spread && g_draw_path == 3 && prim == 4u && palette && tested && depth >= 2u) return g_flat_of[fbp] = true, false;   // the painting itself: this picture is cut, and the page with it
+    if (g_scene & 8u && page && !spread && g_draw_path == 3 && prim == 4u && palette && tested && depth >= 2u) return g_film_of[fbp] = false, g_flat_of[fbp] = true, false;   // the painting itself: this picture is cut, and the page with it
     if (textured && !(palette && (page || over || one || window)) && !copy) {  // only the HUD's textures (a menu: all that have a palette)
         const std::uint32_t tbp = static_cast<std::uint32_t>(c.tex0) & 0x3FFFu;
         if (tbp < g_wide_hud.lo || tbp > g_wide_hud.hi) return false;
@@ -1073,12 +1075,16 @@ std::uint64_t g_strip_at = 0;
     // The subtitles of a film: written on a strip of its own, the last lines of the picture, that the game then copies onto the film. The film is cut when it is shown, so they move up with what is left of it (28/12)
     const bool shown = fbp == g_shown_fb[0] || fbp == g_shown_fb[1];
     if (!textured && !page && !shown && prim == 6u && line && lo <= center - width / 2 + 32 && hi >= center + width / 2 - 32 && top <= top_y + 32) g_strip_fb = fbp, g_strip = (low - top_y + 8) / 16, g_strip_at = g_group_clock, g_strip_up = 0;
+    // A film shown whole: its subtitles (on their strip, and the strip onto the film) and all else drawn on it stay where the game puts them
+    const auto film_shown = [&](std::uint32_t fb) { return fb != ~0u && g_film_of[fb]; };
+    const bool new_picture = !textured && lo <= center - width / 2 + 32 && hi >= center + width / 2 - 32 && !((pm >> 6) & 1u);   // (black over it all: below)
+    if (!page && !new_picture && (g_film_of[fbp] || (!shown && fbp == g_strip_fb && g_group_clock - g_strip_at <= 8 && (film_shown(g_shown_fb[0]) || film_shown(g_shown_fb[1]))))) return false;
     const auto cut_when_shown = [&](std::uint32_t fb) { return fb != ~0u && g_flat_of[fb]; };
     const bool subtitle = whole_middle && !page && textured && palette && !shown && fbp == g_strip_fb && g_group_clock - g_strip_at <= 8 && g_strip >= 32 && g_strip <= line && (cut_when_shown(g_shown_fb[0]) || cut_when_shown(g_shown_fb[1]));
     if (subtitle) g_strip_up = static_cast<std::int64_t>(std::lround(static_cast<double>((g_strip - line) * 1600 - g_strip * 1300 - lowered(ten, (g_strip - line) * 1600 - g_strip * 1300)) / 1600.0));
     const std::int64_t middle = subtitle ? top_y + g_strip * 13 : whole_middle;   // (its line 104 of 128: among the letters)
     const bool whole = lo <= center - width / 2 + 32 && hi >= center + width / 2 - 32, all = top <= top_y + 32 && low >= top_y + line * 32 - 32;
-    if (whole && all && !((pm >> 6) & 1u)) g_flat_of[fbp] = g_scene & 1u, g_film_at[fbp] = 0;   // a picture starts
+    if (whole && all && !((pm >> 6) & 1u)) g_flat_of[fbp] = g_scene & 1u, g_film_of[fbp] = false, g_film_at[fbp] = 0;   // a picture starts
     const bool cut = middle && (subtitle || g_flat_of[fbp]);   // it will be cut at the top and the bottom
     if (copy) {   // that picture was cut, a menu's is not: as much larger here
         if (!whole || !middle || cut) return false;
@@ -2320,7 +2326,7 @@ bool present(const DisplayRegs &r) {
     if (!width || !height || width > 2048 || height > 2048) return true;
     const gpu::DisplaySource src{(static_cast<std::uint32_t>(fb) & 0x1FFu) * 32, static_cast<std::uint32_t>(fb >> 9) & 0x3Fu, static_cast<std::uint32_t>(fb >> 15) & 0x1Fu,
                                  static_cast<std::uint32_t>(fb >> 32) & 0x7FFu, static_cast<std::uint32_t>(fb >> 43) & 0x7FFu, width, height, (r.smode2 & 3u) == 3u, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]),
-                                 shown_flat(static_cast<std::uint32_t>(fb) & 0x1FFu)};
+                                 shown_flat(static_cast<std::uint32_t>(fb) & 0x1FFu), shown_film(static_cast<std::uint32_t>(fb) & 0x1FFu)};
     return gpu::present(src);
 #else
     return false;

@@ -1442,6 +1442,11 @@ bool g_hd_locked = false;
 // the films made HD (gpu.cpp film::init, keys.ini 'film_hd'), from the next start; 60 FPS (gpu.cpp mid, keys.ini 'fps60'), at once
 bool g_film_run = false, g_film_pick = false, g_film_locked = false;
 bool g_world_run = false, g_world_pick = false, g_world_locked = false;   // the 3D world made HD (gpu.cpp g_tex_made, keys.ini 'hd_world'), from the next start
+void pick_films(bool whole) {
+    ps2::g_options.film_whole = whole, g_keys.films = whole ? 1 : 0;
+    std::fprintf(stderr, "[video] films in the wide shape: %s\n", whole ? "whole" : "cut");
+    rewrite_keys_file([](const std::string &t) { return keymap::with_films(t, g_keys.films == 1); }, "films");
+}
 void pick_vsync(int how) {
     g_vsync_pick = g_keys.vsync = how;
     ps2::gs::gpu::set_vsync(how);
@@ -1549,6 +1554,7 @@ void menu_paint(bool show_again) {
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         v.show_fps = g_fps_on;
         v.show_vram = g_vram_on;
+        v.film_whole = ps2::g_options.film_whole;
         v.vsync = g_vsync_pick;
         v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
@@ -2213,6 +2219,7 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] FPS box %s\n", g_fps_on ? "on" : "off");
         if (!g_menu.is_open()) menu_paint(false);
         break;
+    case Command::films: pick_films(!ps2::g_options.film_whole); break;
     case Command::vsync:
         pick_vsync((g_vsync_pick + (step < 0 ? 2 : 1)) % 3);   // auto, on, off
         break;
@@ -2287,6 +2294,7 @@ void menu_command(quickmenu::Command c, int step) {
         g_vram_text.clear();
         g_keys.vram = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_vram(t, false); }, "Show VRAM");
+        if (const bool whole = ps2::os::env("PS2_FILMS") == "whole"; ps2::g_options.film_whole != whole) pick_films(whole);
         if (g_vsync_pick != 1) pick_vsync(1);
         g_icons_choice = -1;
         g_keys.icons = -1;
@@ -4044,6 +4052,7 @@ bool open_window(bool fullscreen) {
     load_game_options();
     g_fps_on = g_keys.fps == 1 || ps2::os::env("PS2_SHOW_FPS") == "1";
     g_vram_on = g_keys.vram == 1 || ps2::os::env("PS2_SHOW_VRAM") == "1";
+    ps2::g_options.film_whole = g_keys.films < 0 ? ps2::os::env("PS2_FILMS") == "whole" : g_keys.films == 1;   // (no line in keys.ini: what PS2_FILMS says)
     g_vsync_pick = g_keys.vsync < 0 ? 1 : g_keys.vsync;
     ps2::gs::gpu::set_vsync(g_vsync_pick);
     // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read

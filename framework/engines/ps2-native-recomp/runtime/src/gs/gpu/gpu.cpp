@@ -9754,9 +9754,11 @@ bool film_showing() {
 // 16:9 as the HD Remaster (F3 "16:9"): films fill the 16:9 picture, cut at the top and the bottom (blit.wgsl, kCropFilm), as the
 // Remaster shows them. "16:9 (bars on films and 2D)": films and 2D-only screens in 4:3 with bars at the sides.
 constexpr std::uint32_t kCropFilm = 1u << 24;   // blit options: the 4:3 picture cut to 16:9 (the middle 21/26 of its lines, gs.cpp lowered); with kCropTen, 1u << 26, to 16:10 (35/39)
-bool crop_film() { return g_options.widescreen && !g_options.wide_bars && !g_options.stretch && (ps2::gs::wide_hud_on() ? g_last_src.flat : film_showing()); }   // (a room that is a painting too)
+bool whole_film() { return g_options.widescreen && g_options.film_whole && !g_options.stretch && (ps2::gs::wide_hud_on() ? g_last_src.film : film_showing()); }   // films whole, in 4:3 (a room that is a painting is still cut)
+bool crop_film() { return !whole_film() && g_options.widescreen && !g_options.wide_bars && !g_options.stretch && (ps2::gs::wide_hud_on() ? g_last_src.flat : film_showing()); }   // (a room that is a painting too)
 float picture_aspect(float w, float h) {
     if (g_options.widescreen && g_options.wide_bars && !g_options.stretch && (film_showing() || ps2::gs::screen_2d() || g_last_src.flat)) return 4.0f / 3.0f;   // films; 2D-only screens (gs.cpp)
+    if (whole_film()) return 4.0f / 3.0f;
     if (g_options.stretch && w > 0.0f && h > 0.0f) return w / h;
     return !g_options.widescreen ? 4.0f / 3.0f : g_options.wide_10 ? 16.0f / 10.0f : 16.0f / 9.0f;
 }
@@ -16532,7 +16534,7 @@ void refresh(double v) {   // the screen at vblank v
     // coming or may still come (nothing of the next picture has begun), X's own shapes go all the way: they are whole.
     const auto there = [](const std::shared_ptr<Pairing> &q) { return q && q->state.load(std::memory_order_acquire) == 1; };
     const bool whole = there(s.pairs), coming = (g_tail && !g_rest && g_spans.size() == 1) || unfinished();
-    const bool other_shape = g_spans.size() > 1 && g_spans[1].src.flat != s.src.flat;   // (16:9: one of the two was made for 4:3 and is cut when it is shown: nothing between them)
+    const bool other_shape = g_spans.size() > 1 && (g_spans[1].src.flat != s.src.flat || g_spans[1].src.film != s.src.film);   // (16:9: one of the two was made for 4:3 and is cut when it is shown: nothing between them)
     const Pairing *const pairs = other_shape ? nullptr : whole ? s.pairs.get() : there(s.early) ? s.early.get() : nullptr;
     if (s.pairs && !s.pairs->state.load(std::memory_order_acquire)) ++g_ticks.early;
     double p = pairs ? std::clamp((v - s.at) / std::max(0.5, length), 0.0, 1.0) : 0.0;
@@ -18321,7 +18323,7 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[29]) {
     const DisplayOverlay &o = src.overlay;
     const std::uint32_t words[29] = {src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby,
                                      static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height, g_surface_width, g_surface_height,
-                                     (g_options.widescreen ? 1u : 0u) | (g_options.stretch ? 2u : 0u) | (src.flat ? 4u : 0u) | (g_options.wide_10 ? 8u : 0u), ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch};
+                                     (g_options.widescreen ? 1u : 0u) | (g_options.stretch ? 2u : 0u) | (src.flat ? 4u : 0u) | (g_options.wide_10 ? 8u : 0u) | (src.film ? 16u : 0u), ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch};
     std::memcpy(key, words, sizeof words);
 }
 
@@ -18474,6 +18476,7 @@ bool present(const DisplaySource &given) {
     if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
         if (st.texture) wgpuTextureRelease(st.texture);
         submit();  // the chip still gets the work; only the screen misses this picture
+        present_shot();  // (tests: a window that is not shown gets no screen picture on a Mac)
         if (between) mid::put_back();
         g_same.valid = false;  // the screen does not show this picture: the next one is presented even if it looks the same
         if (reconfigure) configure_surface();

@@ -45,6 +45,7 @@ struct Options {
     bool widescreen = false;
     bool wide_10 = false;    // with widescreen: the wide picture is 16:10 (the Steam Deck's screen, and many laptops'), not 16:9
     bool wide_bars = false;  // with widescreen: films and 2D-only screens in 4:3 with bars (F3 "16:9 (bars on films and 2D)"); else as the HD Remaster
+    bool film_whole = false; // with widescreen: films whole, in 4:3 with bars at the sides, not cut to the wide shape (keys.ini 'films = whole'); painted rooms stay cut
     bool stretch = false;  // the picture fills the whole window, whatever its shape (F3, keys.ini 'shape = stretch'); wins over widescreen
     unsigned language = 0;  // --language: the console's language the game reads (1 English ... 7 Portuguese); 0 leaves PS2_LANGUAGE in charge
     bool rate_forced = false;
