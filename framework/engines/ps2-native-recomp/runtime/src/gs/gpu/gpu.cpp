@@ -13456,7 +13456,7 @@ bool where_were(const Picture &g_last, const Picture &g_now, const std::vector<S
         static std::vector<Fan> had_[2], has_[2];
         auto &had = had_[side], &has = has_[side];
         find(g_now, B, has);
-        if (!has.empty()) find(g_last, A, had);
+        find(g_last, A, had);   // (always: the list is kept from picture to picture, and an old one points past the end of this one's shapes)
         const auto same_spot = [](const Vertex &u, const Vertex &v) {
             const float p = u.q != 0.0f ? u.q : 1.0f, q = v.q != 0.0f ? v.q : 1.0f;
             return std::fabs(u.s / p - v.s / q) < 0.001f && std::fabs(u.t / p - v.t / q) < 0.001f;
