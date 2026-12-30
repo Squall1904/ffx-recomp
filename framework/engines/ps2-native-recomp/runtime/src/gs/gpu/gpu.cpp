@@ -7419,7 +7419,8 @@ void place_letters(std::uint32_t prims) {
     const auto slanted = [&](std::uint32_t *first) {
         static constexpr int offsets[kCopies][2] = {{-2, -2}, {0, -2}, {2, -2}, {-1, 0}, {-2, 0}, {1, 0}, {2, 0}, {-2, 2}, {0, 2}, {2, 2}};
         const float fx = across(first), fy = down(first);
-        const float w = (num(first[18]) - num(first[15])) / 16 + 0.75f, h = (num(first[22]) - num(first[16])) / 16;
+        const float texels = (num(first[18]) - num(first[15])) / 16;
+        const float w = texels + 0.75f, h = (num(first[22]) - num(first[16])) / 16;
         if (w < 2 || h != static_cast<float>(g_letter_sheets[g_letter_marks[first[0]] >> 2].cell_h)) return false;
         const float x = num(first[4]) + 2 / fx, y = num(first[5]) + 2 / fy;
         // Squeezed corners are rounded separately to the console's 1/16 pixel grid.
@@ -7448,6 +7449,8 @@ void place_letters(std::uint32_t prims) {
             x1 = std::max(x1, rec[3] & 0xFFFFu), y1 = std::max(y1, rec[3] >> 16);
             rec[2] = 0x7FFF7FFFu, rec[3] = 0;   // empty box
         }
+        // Match the face's horizontal sampling through both margins. A full texel per pixel leaves the right edge thin.
+        const float du = texels / w;
         // Extend the slant through the padding, keeping the original scissor, winding and edge rules.
         for (std::size_t j = 0; j < 2; ++j) {
             std::uint32_t *rec = first + j * kPrimWords;
@@ -7457,7 +7460,7 @@ void place_letters(std::uint32_t prims) {
                 const float row = bottom ? h + 2 : -2;
                 rec[4 + 2 * i] = f2u(x + ((right ? w + 2 : -2) - 5 * row / h) / fx);
                 rec[5 + 2 * i] = f2u(y + row / fy);
-                rec[15 + 3 * i] = f2u((eu + (right ? w + 4 : 0) + 0.5f) * 16);
+                rec[15 + 3 * i] = f2u((eu + 2 + (right ? w + 2 : -2) * du + 0.5f) * 16);
                 rec[16 + 3 * i] = f2u((ev + (bottom ? h + 4 : 0) + 0.5f) * 16);
             }
             rec[10] = f2u((j ? -1.0f : 1.0f) * fx * fy / ((w + 4) * (h + 4)));
