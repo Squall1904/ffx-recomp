@@ -7329,6 +7329,7 @@ bool resolve_name(std::uint32_t *w, bool chip) {
 // A game gives its letters a border by drawing each of them some times over in a dark colour around the place where it goes. With letters as fine as ours the copies show one by one, as stairs and
 // gaps, where there is something bright behind them: Final Fantasy X's subtitles have ten, up to two pixels away. Together they draw our border of the letter, one smooth line: six of them each the
 // part of it that none before it covers (inside the box the copy has anyway: the tile lists stay as they are), and the other four nothing.
+void drop_stream();
 void place_letters(std::uint32_t prims) {
     constexpr std::size_t kCopies = 10;
     static constexpr int kAround[2][kCopies][2] = {{{-2, -2}, {0, -2}, {2, -2}, {-2, 2}, {0, 2}, {2, 2}, {-2, 0}, {-1, 0}, {1, 0}, {2, 0}},   // (the first six: what each of them draws, by column and row)
@@ -7343,6 +7344,32 @@ void place_letters(std::uint32_t prims) {
     std::uint32_t run[kCopies] = {}, n = 0;
     const auto across = [](const std::uint32_t *rec) { return wide_by(rec[1]); };   // (squeezed for the wide screen: as wide as it was,
     const auto down = [](const std::uint32_t *rec) { return high_by(rec[1]); };     // and as high)
+    const auto border_cell = [&](const std::uint32_t *first, float w, float h, bool film, float &eu, float &ev) {
+        const std::uint32_t setup = first[0], mark = g_letter_marks[setup];
+        const LetterSheet &s = g_letter_sheets[mark >> 2];
+        const float u = num(first[15]) / 16 - 0.5f, v = num(first[16]) / 16 - 0.5f;
+        if (s.margin != 2 || w < 2 || h < 4 || w > static_cast<float>(s.cell_w) || h > static_cast<float>(s.cell_h)) return 0xFFFFFFFFu;
+        const float cx = std::nearbyint(u / static_cast<float>(s.cell_w)), cy = std::nearbyint(v / static_cast<float>(s.cell_h));
+        if (cx < 0 || cy < 0 || !near(cx * static_cast<float>(s.cell_w), u) || !near(cy * static_cast<float>(s.cell_h), v)) return 0xFFFFFFFFu;   // (not from a cell's own corner)
+        std::uint32_t &own_setup = edges[setup + (film ? marked : 0)];
+        if (!own_setup) {
+            std::array<std::uint32_t, kSetupWords> own;
+            std::copy_n(b.setups.data() + static_cast<std::size_t>(setup) * kSetupWords, kSetupWords, own.data());
+            own_setup = 0xFFFFFFFFu;
+            if (const std::uint32_t ov = resolve_letters(own.data(), (mark & 3u) == 1, film && s.film ? 4 : 1); ov != 0xFFFFFFFFu) {
+                std::uint32_t high = 0;
+                while ((1u << high) < s.edge_rows) ++high;
+                own[24] = ov, own[15] = (own[15] & 0xFFu) | (high << 8), own[7] = (own[7] & ~(15u << 24)) | (5u << 24);   // (clamped both ways)
+                own_setup = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
+                b.setups.insert(b.setups.end(), own.begin(), own.end()), b.mips.insert(b.mips.end(), kMipWords, 0u);
+            }
+        }
+        if (own_setup == 0xFFFFFFFFu) return 0xFFFFFFFFu;   // (on its way to the card)
+        const std::uint32_t cell = static_cast<std::uint32_t>(cy) * (s.w / s.cell_w) + static_cast<std::uint32_t>(cx), row = s.w / (s.cell_w + s.margin * 2);
+        eu = static_cast<float>(cell % row * (s.cell_w + s.margin * 2));
+        ev = static_cast<float>(cell / row * (s.cell_h + s.margin * 2));
+        return own_setup;
+    };
     const auto border = [&]() {
         std::uint32_t *copy[kCopies] = {};
         const std::uint32_t marks = b.prims.data()[static_cast<std::size_t>(run[0]) * kPrimWords + 1];
@@ -7360,28 +7387,10 @@ void place_letters(std::uint32_t prims) {
                 if (near(num(rec[4]) * fx - x, static_cast<float>(kAround[film][k][0])) && near(num(rec[5]) * fy - y, static_cast<float>(kAround[film][k][1]))) copy[k] = rec;
         }
         for (const std::uint32_t *rec : copy) if (!rec) return;
-        const std::uint32_t setup = copy[0][0], mark = g_letter_marks[setup];
-        const LetterSheet &s = g_letter_sheets[mark >> 2];
-        const float w = grid(num(copy[0][6]) * fx), h = grid(num(copy[0][7]) * fy), m = static_cast<float>(s.margin), u = num(copy[0][15]) / 16 - 0.5f, v = num(copy[0][16]) / 16 - 0.5f;
-        if (s.margin != 2 || w < 2 || h < 4 || w > static_cast<float>(s.cell_w) || h > static_cast<float>(s.cell_h)) return;
-        const float cx = std::nearbyint(u / static_cast<float>(s.cell_w)), cy = std::nearbyint(v / static_cast<float>(s.cell_h));
-        if (cx < 0 || cy < 0 || !near(cx * static_cast<float>(s.cell_w), u) || !near(cy * static_cast<float>(s.cell_h), v)) return;   // (not from a cell's own corner)
-        std::uint32_t &own_setup = edges[setup + (film ? marked : 0)];
-        if (!own_setup) {
-            std::array<std::uint32_t, kSetupWords> own;
-            std::copy_n(b.setups.data() + static_cast<std::size_t>(setup) * kSetupWords, kSetupWords, own.data());
-            own_setup = 0xFFFFFFFFu;
-            if (const std::uint32_t ov = resolve_letters(own.data(), (mark & 3u) == 1, film && s.film ? 4 : 1); ov != 0xFFFFFFFFu) {
-                std::uint32_t high = 0;
-                while ((1u << high) < s.edge_rows) ++high;
-                own[24] = ov, own[15] = (own[15] & 0xFFu) | (high << 8), own[7] = (own[7] & ~(15u << 24)) | (5u << 24);   // (clamped both ways)
-                own_setup = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
-                b.setups.insert(b.setups.end(), own.begin(), own.end()), b.mips.insert(b.mips.end(), kMipWords, 0u);
-            }
-        }
-        if (own_setup == 0xFFFFFFFFu) return;   // (on its way to the card)
-        const std::uint32_t cell = static_cast<std::uint32_t>(cy) * (s.w / s.cell_w) + static_cast<std::uint32_t>(cx), row = s.w / (s.cell_w + s.margin * 2);
-        const float eu = static_cast<float>(cell % row * (s.cell_w + s.margin * 2)), ev = static_cast<float>(cell / row * (s.cell_h + s.margin * 2));
+        const float w = grid(num(copy[0][6]) * fx), h = grid(num(copy[0][7]) * fy), m = 2.0f;
+        float eu, ev;
+        const std::uint32_t own_setup = border_cell(copy[0], w, h, film, eu, ev);
+        if (own_setup == 0xFFFFFFFFu) return;
         const float xs[4] = {x - m, x - m + w, x + w, x + w + m}, ys[3] = {y - m, y - m + h, y + h + m};
         for (std::size_t k = 0; k < kCopies; ++k) {
             std::uint32_t *rec = copy[k];
@@ -7404,12 +7413,71 @@ void place_letters(std::uint32_t prims) {
         static std::uint64_t told_film = 0;
         if (g_pcsx_log && film && !told_film++) std::fprintf(stderr, "[gpu] HD letters: the first border of a film's subtitles, at %.2f, %.2f (frame %llu)\n", x, y, static_cast<unsigned long long>(ps2::frames_run()));
     };
+    // A slanted letter has all ten copies in one strip, including the triangles joining them.
+    // Its bottom edge is five pixels to the left. The texture stops 3/4 texel short on the right.
+    constexpr std::size_t kStrip = 4 * kCopies - 2;
+    const auto slanted = [&](std::uint32_t *first) {
+        static constexpr int offsets[kCopies][2] = {{-2, -2}, {0, -2}, {2, -2}, {-1, 0}, {-2, 0}, {1, 0}, {2, 0}, {-2, 2}, {0, 2}, {2, 2}};
+        const float fx = across(first), fy = down(first);
+        const float texels = (num(first[18]) - num(first[15])) / 16;
+        const float w = texels + 0.75f, h = (num(first[22]) - num(first[16])) / 16;
+        if (w < 2 || h != static_cast<float>(g_letter_sheets[g_letter_marks[first[0]] >> 2].cell_h)) return false;
+        const float x = num(first[4]) + 2 / fx, y = num(first[5]) + 2 / fy;
+        // Squeezed corners are rounded separately to the console's 1/16 pixel grid.
+        const float dx = first[1] & kFine ? 0.125f : 0.0f, dy = first[1] & kLow ? 0.125f : 0.0f;
+        for (std::size_t j = 0; j < kStrip; ++j) {
+            const std::uint32_t *rec = first + j * kPrimWords;
+            if (rec[0] != first[0] || rec[1] != first[1] || rec[24] != first[24] || rec[25] || rec[26]) return false;
+            for (std::size_t i = 0; i < 3; ++i) {
+                const auto &offset = offsets[(j + i) / 4];
+                const bool right = (j + i) & 1, bottom = (j + i) & 2;
+                if (rec[12 + i] != first[12] || rec[15 + 3 * i] != first[right ? 18 : 15] || rec[16 + 3 * i] != first[bottom ? 22 : 16]) return false;
+                if (std::fabs(num(rec[4 + 2 * i]) - (x + (offset[0] + (right ? w : 0) - (bottom ? 5 : 0)) / fx)) > dx ||
+                    std::fabs(num(rec[5 + 2 * i]) - (y + (offset[1] + (bottom ? h : 0)) / fy)) > dy) return false;
+            }
+        }
+        float eu, ev;
+        const std::uint32_t setup = border_cell(first, w, h, false, eu, ev);
+        if (setup == 0xFFFFFFFFu) return false;
+
+        // The tile helper reads triangle edges as well as boxes. Rebuild its lists only for a matched strip.
+        drop_stream();
+        std::uint32_t x0 = 2048, y0 = 2048, x1 = 0, y1 = 0;
+        for (std::size_t j = 0; j < kStrip; ++j) {
+            std::uint32_t *rec = first + j * kPrimWords;
+            x0 = std::min(x0, rec[2] & 0xFFFFu), y0 = std::min(y0, rec[2] >> 16);
+            x1 = std::max(x1, rec[3] & 0xFFFFu), y1 = std::max(y1, rec[3] >> 16);
+            rec[2] = 0x7FFF7FFFu, rec[3] = 0;   // empty box
+        }
+        // Match the face's horizontal sampling through both margins. A full texel per pixel leaves the right edge thin.
+        const float du = texels / w;
+        // Extend the slant through the padding, keeping the original scissor, winding and edge rules.
+        for (std::size_t j = 0; j < 2; ++j) {
+            std::uint32_t *rec = first + j * kPrimWords;
+            rec[0] = setup, rec[2] = x0 | (y0 << 16), rec[3] = x1 | (y1 << 16);
+            for (std::size_t i = 0; i < 3; ++i) {
+                const bool right = (j + i) & 1, bottom = (j + i) & 2;
+                const float row = bottom ? h + 2 : -2;
+                rec[4 + 2 * i] = f2u(x + ((right ? w + 2 : -2) - 5 * row / h) / fx);
+                rec[5 + 2 * i] = f2u(y + row / fy);
+                rec[15 + 3 * i] = f2u((eu + 2 + (right ? w + 2 : -2) * du + 0.5f) * 16);
+                rec[16 + 3 * i] = f2u((ev + (bottom ? h + 4 : 0) + 0.5f) * 16);
+            }
+            rec[10] = f2u((j ? -1.0f : 1.0f) * fx * fy / ((w + 4) * (h + 4)));
+        }
+        return true;
+    };
     static const bool whole = os::env("PS2_HD_LETTERS_WHOLE") != "0", borders = os::env("PS2_HD_LETTERS_BORDER") != "0";   // (tests: as before)
     for (std::uint32_t q = 0; q < prims; ++q) {
         std::uint32_t *rec = b.prims.data() + static_cast<std::size_t>(q) * kPrimWords;
-        const bool letter = (rec[1] & kKindMask) == 1 && rec[0] < g_letter_marks.size() && g_letter_marks[rec[0]];
+        const bool letter = rec[0] < marked && g_letter_marks[rec[0]];
+        if (letter && !(rec[1] & kKindMask) && borders && q + kStrip <= prims && slanted(rec)) {
+            n = 0;
+            q += kStrip - 1;
+            continue;
+        }
         const float w = num(rec[6]) * across(rec), h = num(rec[7]) * down(rec);
-        if (!letter || !(w > 0) || !(h > 0) || !near((num(rec[18]) - num(rec[15])) / 16, w) || !near((num(rec[19]) - num(rec[16])) / 16, h)) { n = 0; continue; }
+        if (!letter || (rec[1] & kKindMask) != 1 || !(w > 0) || !(h > 0) || !near((num(rec[18]) - num(rec[15])) / 16, w) || !near((num(rec[19]) - num(rec[16])) / 16, h)) { n = 0; continue; }
         if (whole) rec[1] |= kUpscaledSource;
         if (n) {
             const std::uint32_t *first = b.prims.data() + static_cast<std::size_t>(run[0]) * kPrimWords;
