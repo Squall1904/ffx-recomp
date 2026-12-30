@@ -1041,6 +1041,19 @@ static bool on_deck() {
     const Card *c = used_card();
     return c && c->deck;
 }
+// What is compiled once (the effects, the graphics card's programs) is compiled before the player plays, not beside the game (the engine's start screen, PS2_PREPARE=0: none). Not where the player
+// chose "Skip and play" in this window: there it stays beside the game, as asked
+static bool prepares_first() {
+    wchar_t asked[8] = L"";
+    GetEnvironmentVariableW(L"PS2_PREPARE", asked, 8);
+    return wcscmp(asked, L"0") && (!wcscmp(asked, L"1") || on_deck() || !g_skip_compile || effects_compiled(cache_dir()));
+}
+// ... in the installation Recomp Launcher makes too: on a Steam Deck (PS2_PREPARE=1: as if on one, for the tests)
+static bool prepares_here() {
+    wchar_t asked[8] = L"";
+    GetEnvironmentVariableW(L"PS2_PREPARE", asked, 8);
+    return on_deck() || !wcscmp(asked, L"1");
+}
 
 // The preset of this PC, when it was never left, goes with the PC: another screen or card, or a resolution the game had to go down from (launcher.ini "preset_auto": which one it was when the settings were
 // written). A file from before 1.0.13 has no lines for the HD options: the preset it had is the one of the same name now. What was changed by hand stays.
@@ -1474,7 +1487,7 @@ static std::vector<Row> all_rows() {
     r.push_back({T(L"HD textures", L"Texturas HD"), {g_textures_shown.c_str()}, nullptr, nullptr, true});
     if (!scenery_not_needed()) {
         g_scenery_shown = scenery_all_made() ? T(L"All made", L"Todos feitos") : scenery_made().count > 0 ? T(L"Go on\u2026", L"Continuar\u2026") : T(L"Start\u2026", L"Começar\u2026");
-        r.push_back({T(L"All the HD scenery at once", L"Preparar todos os cenários em HD"), {g_scenery_shown.c_str()}, nullptr, nullptr, true});
+        r.push_back({T(L"All the HD backgrounds at once", L"Preparar todos os fundos em HD"), {g_scenery_shown.c_str()}, nullptr, nullptr, true});
         r.back().scenery = true;
     }
     if (films_can()) {
@@ -3081,7 +3094,7 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                 std::swprintf(use_it, 240, T(L"Delete the ones made", L"Apagar os que estão feitos"));
                 std::swprintf(note60, 240, L"%ls", films_time().c_str());
             } else if (g_ask_all) {
-                std::swprintf(title60, 240, T(L"All the HD scenery at once", L"Preparar todos os cenários em HD"));
+                std::swprintf(title60, 240, T(L"All the HD backgrounds at once", L"Preparar todos os fundos em HD"));
                 if (none) std::swprintf(body, 700, T(L"The HD scenery needs a resolution of 2x or more. Choose one in Picture first.", L"Os cenários em HD precisam de uma resolução de 2x ou mais. Escolhe primeiro uma em Imagem."));
                 else
                     std::swprintf(body, 700, T(L"The game's painted backgrounds (about 3,100) are read from your disc, made sharper and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.",
@@ -3625,8 +3638,12 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
     const bool beside = program_built() && !effects_compiled(cache_dir());
     const std::wstring progress_file = cache_dir() + L"\\ee-live\\pre-progress.txt";
     DeleteFileW(progress_file.c_str());
+    DeleteFileW((cache_dir() + L"\\ee-live\\pre-pace.txt").c_str());   // (the game's word on how fast: window.cpp set_pace)
     SetEnvironmentVariableW(L"PS2_EE_LIVE_RESCAN", beside ? L"1" : nullptr);
     SetEnvironmentVariableW(L"PS2_PRE_PROGRESS", beside ? progress_file.c_str() : nullptr);
+    static const bool asked = GetEnvironmentVariableW(L"PS2_PREPARE", nullptr, 0) > 0;   // (from outside: left as it is)
+    if (!asked) SetEnvironmentVariableW(L"PS2_PREPARE", nullptr);
+    if (!prepares_first()) SetEnvironmentVariableW(L"PS2_PREPARE", L"0");
     if (only_environment) return 0;
     STARTUPINFOW si{};
     si.cb = sizeof si;
@@ -3641,9 +3658,10 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
     if (beside) {
         HANDLE game = nullptr;
         DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &game, SYNCHRONIZE, FALSE, 0);
-        std::thread([game, exe] {
+        const bool waits = prepares_first();   // (the game shows how far they are, and waits)
+        std::thread([game, exe, waits] {
             // after the game's own start (it clears the cache's unfinished work folders when it starts)
-            if (!game || WaitForSingleObject(game, 20000) != WAIT_TIMEOUT) return;
+            if (!game || WaitForSingleObject(game, waits ? 5000 : 20000) != WAIT_TIMEOUT) return;
             const std::wstring compiler_bin = g_dir + L"\\compiler\\bin";
             wchar_t path_now[32768];
             const DWORD pn = GetEnvironmentVariableW(L"PATH", path_now, 32768);
@@ -4339,7 +4357,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         else if (!game_arg.empty()) take_game(game_arg);
         else load_iso();
         if (g_disc.empty() && g_iso.empty()) { say("error no disc image (--game=<file>)"); return kBuildWrongDisc; }
-        const int code = build_game(disc_arg(), program_only);
+        // On a Steam Deck RecompLauncher's setup makes the effects too: its game opens by itself there (Big Picture), so ours never asked, and they took the first half hour of play (28/12, a Deck's logs).
+        // (Not from this launcher's own window, this_disc: there the player chose "Skip and play")
+        const int code = build_game(disc_arg(), program_only, program_only && !this_disc && prepares_here() && prepares_first());   // (elsewhere the game's start screen does them, which has a button to play at once)
         if (g_build_log) std::fclose(g_build_log);
         std::string v;
         if (code == 0 && !ini_get(read_text(keys_path()), "hd_world", v)) {   // no settings yet, or from before 1.0.13: this PC's preset, written before the first start, so that Recomp Launcher's settings page shows it

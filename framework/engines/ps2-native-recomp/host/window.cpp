@@ -62,7 +62,7 @@
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #include <atomic>
 namespace ps2::gs::gpu::mid { extern std::atomic<bool> g_gave_up; std::uint64_t left_out(); }
-namespace ps2::gs::gpu { bool card_is_slow(); bool programs_building(); int scale_ahead(); }
+namespace ps2::gs::gpu { bool card_is_slow(); bool programs_building(); int scale_ahead(); void programs_left(int &left, int &all); void set_hurry(bool on); bool has_picture(); }
 namespace ps2::gs::gpu { void mid_rate(int hz); extern std::atomic<bool> g_world_refused; }
 
 namespace ps2::gs::gpu {
@@ -411,6 +411,12 @@ bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (t
 // game (PS2_PRE_PROGRESS: the file that process writes, "<done> <total>"; gone, finished or not written for 2 minutes: nothing shown)
 std::string g_compile_text;   // (or that another resolution is being prepared: scale_ahead)
 void read_compile_progress(bool now = false);
+// The start's screen (PS2_PREPARE=0: none; seen only where something is still to be made after 2.5 s): what is still to be compiled, the effects of the disc and the graphics card's programs, is made with the game waiting, all the processor on it, and a button plays at
+// once. Beside the game it took the first half hour, and the game went down to 35 of its 50 pictures a second while the card's were made (28/12, a Deck's logs). 0 not, 1 looking (nothing shown), 2 shown
+int g_wait = 0;
+struct WaitSeen { Uint32 since = 0, first = 0; int effects = -1, effects_all = 0, effects_first = -1, card = 0, card_all = 0, card_first = -1, minutes = -1; bool effects_seen = false; } g_wait_seen;
+void wait_end(const char *why);
+bool wait_event(const SDL_Event &e);
 std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
 
 void refresh_title() {
@@ -790,7 +796,7 @@ void plug_virtual(int n, bool on) {
 void play_pad_script() {
     static Uint32 last_ticks = SDL_GetTicks(), menu_ms = 0;
     const Uint32 ticks = SDL_GetTicks();
-    if (g_menu.is_open()) {
+    if (g_menu.is_open() || g_menu_hold.load()) {
         menu_ms += ticks - last_ticks;
         g_script_extra += menu_ms / 17;  // about one frame of the script per 1/60 s while the game waits
         menu_ms %= 17;
@@ -1314,7 +1320,7 @@ void poll_port(int port) {
         stick(pad, SDL_CONTROLLER_AXIS_LEFTX, SDL_CONTROLLER_AXIS_LEFTY, lx, ly);
         stick(pad, SDL_CONTROLLER_AXIS_RIGHTX, SDL_CONTROLLER_AXIS_RIGHTY, rx, ry);
     }
-    if (g_menu.is_open()) g_block_input[port] = true;
+    if (g_menu.is_open() || g_wait) g_block_input[port] = true;
     if (g_block_input[port]) {
         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
         pressed = 0;
@@ -1507,8 +1513,9 @@ void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
     const bool badge = g_speed.load(std::memory_order_relaxed) > 1 && !g_skip_fast_until;   // the game speed in the bottom left corner while above 1x (not while a skipped film's time goes by)
     const bool skip = g_skip_until != 0;                                // the film skip prompt in the bottom right corner
-    const bool compiling = !g_compile_text.empty() && !skip;            // the effects compiled beside the game (same corner, under the prompt)
-    g_overlay_on = g_menu.is_open() || !g_note_text.empty() || (g_fps_on && g_ft_count > 1) || (g_vram_on && !g_vram_text.empty()) || badge || skip || compiling;
+    const bool compiling = !g_compile_text.empty() && !skip && g_wait != 2;   // (that screen says it itself)
+               // the effects compiled beside the game (same corner, under the prompt)
+    g_overlay_on = g_menu.is_open() || g_wait == 2 || !g_note_text.empty() || (g_fps_on && g_ft_count > 1) || (g_vram_on && !g_vram_text.empty()) || badge || skip || compiling;
     if (!g_overlay_on) {
 #ifdef PS2_GPU
         if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
@@ -1519,7 +1526,22 @@ void menu_paint(bool show_again) {
     window_pixels(w, h);
     bool fps_box = false;           // the FPS box is drawn: the video memory line goes under it
     quickmenu::Picture vram_pic;
-    if (g_menu.is_open()) {
+    if (g_wait == 2 && !g_menu.is_open()) {
+        const WaitSeen &s = g_wait_seen;
+        quickmenu::WaitText t;
+        t.title = keymap::tr("Preparing the game for this device", "A preparar o jogo para este aparelho");
+        t.note = keymap::tr("Usually only once. After it the game runs smoother.", "Normalmente s\xC3\xB3 uma vez. Depois disto o jogo corre mais suave.");
+        if (s.effects_all > 0) t.lines.push_back(std::string(keymap::tr("Spells and effects", "Magias e efeitos")) + "  " + std::to_string(s.effects) + "/" + std::to_string(s.effects_all));
+        else if (s.effects == 0) t.lines.push_back(std::string(keymap::tr("Spells and effects", "Magias e efeitos")) + "  " + keymap::tr("reading the disc...", "a ler o disco..."));
+        if (s.card_first > 0) t.lines.push_back(std::string(keymap::tr("Graphics programs", "Programas da placa gr\xC3\xA1" "fica")) + "  " + std::to_string(s.card_all - s.card) + "/" + std::to_string(s.card_all));
+        const double e = s.effects_all > 0 ? static_cast<double>(s.effects) / s.effects_all : 0.0, g = s.card_all > 0 ? static_cast<double>(s.card_all - s.card) / s.card_all : 1.0;
+        t.done = static_cast<float>(!s.effects_seen ? g : s.card_first > 0 ? 0.7 * e + 0.3 * g : e);
+        if (s.minutes >= 0) t.left = s.minutes <= 1 ? std::string(keymap::tr("about a minute left", "falta cerca de um minuto")) : trf("about %s minutes left", "faltam cerca de %s minutos", std::to_string(s.minutes));
+        t.play = keymap::tr("to play now (the rest is made while you play)", "para jogar j\xC3\xA1 (o resto \xC3\xA9 feito enquanto jogas)");
+        bool pad = false;
+        for (SDL_GameController *one : g_pads) pad = pad || one;
+        g_menu.draw_wait(w, h, pad ? pad_icons() : -1, circle_confirms(), t, g_menu_picture);
+    } else if (g_menu.is_open()) {
         g_scale_now = g_scale_next = static_cast<int>(ps2::video_scale());
         quickmenu::Values v;
         v.look = keymap::look_name(g_look);
@@ -1759,6 +1781,7 @@ void close_menu(const char *why) {
     apply_mouse_mode();
     std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
     g_menu_steps = 0, g_menu_quiet = false;
+    if (g_wait) return;   // (opened over the start's screen: the game goes on waiting)
     g_menu_hold.store(false, std::memory_order_release);
 }
 
@@ -2411,6 +2434,7 @@ Uint32 g_r3_at = 0;
 
 bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
+    if (wait_event(e)) return true;
     if ((e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) &&
         (e.cbutton.button == SDL_CONTROLLER_BUTTON_LEFTSTICK || e.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK)) {
         SDL_GameController *pad = SDL_GameControllerFromInstanceID(e.cbutton.which);
@@ -2596,7 +2620,96 @@ bool menu_event(const SDL_Event &e) {
     }
 }
 
+// How fast the effects are made beside the game (ee_live.cpp, pretranslate): a word in a file beside their progress
+void set_pace(const char *word) {
+    static const std::string path = ps2::os::env("PS2_PRE_PROGRESS");
+    static std::string then = "?";
+    if (path.empty()) return;
+    const std::filesystem::path file = ps2::os::path(path).parent_path() / "pre-pace.txt";
+    std::error_code error;
+    if (then == word && (!*word || std::filesystem::exists(file, error))) return;   // (written again when it is not there: on a first start its folder comes a moment later)
+    then = word;
+    if (!*word) std::filesystem::remove(file, error);
+    else if (std::FILE *f = ps2::os::open(file.string(), "wb")) std::fputs(word, f), std::fclose(f);
+}
+void wait_end(const char *why) {
+    if (!g_wait) return;
+    const bool shown = g_wait == 2;
+    g_wait = 0;
+    if (shown) std::fprintf(stderr, "[prepare] the start's screen closes (%s) after %.1f s: effects %d of %d, graphics programs %d of %d still to come\n", why, (SDL_GetTicks() - g_wait_seen.since) / 1000.0, std::max(0, g_wait_seen.effects), g_wait_seen.effects_all, g_wait_seen.card, g_wait_seen.card_all);
+    g_block_input[0] = g_block_input[1] = true;
+    menu_paint(shown);
+    if (!g_menu.is_open()) g_menu_hold.store(false, std::memory_order_release);
+}
+void prepare_step() {
+#ifdef PS2_GPU
+    static Uint32 next = 0;
+    if (SDL_GetTicks() < next) return;
+    next = SDL_GetTicks() + 250;
+    static const bool small = std::thread::hardware_concurrency() <= 8 && ps2::os::env("PS2_GPU_INTEGRATED") == "1";
+    ps2::gs::gpu::set_hurry(g_wait || g_menu.is_open());
+    set_pace(g_wait || g_menu.is_open() ? "fast" : small && ps2::gs::gpu::programs_building() ? "hold" : "");
+    if (!g_wait) return;
+    if (ps2::gs::gpu::has_picture()) g_menu_hold.store(true, std::memory_order_release);
+    WaitSeen &s = g_wait_seen;
+    static const std::string path = ps2::os::env("PS2_PRE_PROGRESS");
+    s.effects_seen = !path.empty();
+    ps2::gs::gpu::programs_left(s.card, s.card_all);
+    if (s.card_first < 0) s.card_first = s.card;
+    bool effects_left = s.effects_seen;
+    if (s.effects_seen) {
+        std::error_code error;
+        const std::filesystem::path p = ps2::os::path(path);
+        const auto when = std::filesystem::last_write_time(p, error);
+        unsigned done = 0, all = 0;
+        if (!error)
+            if (std::FILE *f = ps2::os::open(path, "rb")) {
+                if (std::fscanf(f, "%u %u", &done, &all) != 2) all = 0;
+                std::fclose(f);
+            }
+        if (all) s.effects = static_cast<int>(done), s.effects_all = static_cast<int>(all);
+        else if (s.effects < 0) s.effects = 0;
+        if (all && s.effects_first < 0) s.effects_first = s.effects, s.first = SDL_GetTicks();
+        if (error && s.effects_all) s.effects = s.effects_all, effects_left = false;                                        // (the file goes when they are done)
+        else if (error && SDL_GetTicks() - s.since > 90000) effects_left = false;                                           // nobody makes them
+        else if (!error && std::filesystem::file_time_type::clock::now() - when > std::chrono::minutes(3)) effects_left = false;   // nor any more
+        else if (all && done >= all) effects_left = false;
+    }
+    const Uint32 now = SDL_GetTicks();
+    if (g_wait == 1) {   // what the card's driver kept comes back in a few milliseconds each: nothing to show then
+        if (!s.card && !effects_left) return wait_end("nothing to wait for");
+        if (now - s.since < 2500 || !ps2::gs::gpu::has_picture()) return;
+        s.card_first = s.card;
+        g_wait = 2, s.since = now;
+        std::fprintf(stderr, "[prepare] the start's screen: effects %s, %d of %d graphics programs to compile\n", effects_left ? "to compile" : "there", s.card, s.card_all);
+    }
+    if (!s.card && !effects_left) return wait_end("all of it is ready");
+    static Uint32 painted = 0;
+    if (now - painted < 500) return;
+    painted = now;
+    // How long still: by the pace of each so far (they run side by side)
+    double most = -1;
+    if (const double t = (now - s.since) / 1000.0; t > 12 && s.card_first > s.card && s.card) most = std::max(most, t * s.card / (s.card_first - s.card));
+    if (const double t = (now - s.first) / 1000.0; effects_left && s.effects_first >= 0 && t > 12 && s.effects > s.effects_first) most = std::max(most, t * (s.effects_all - s.effects) / (s.effects - s.effects_first));
+    if (most >= 0) s.minutes = static_cast<int>(most / 60 + 0.99);
+    menu_paint();
+#endif
+}
+bool wait_event(const SDL_Event &e) {   // the buttons of that screen: the one that confirms, Enter, Space or a click plays now
+    if (g_wait != 2 || g_menu.is_open()) return false;
+    bool play = false;
+    if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+        const bool a = e.cbutton.button == SDL_CONTROLLER_BUTTON_A, b = e.cbutton.button == SDL_CONTROLLER_BUTTON_B;
+        play = circle_confirms() ? b : a;
+    }
+    if (e.type == SDL_KEYDOWN && !e.key.repeat) play = e.key.keysym.scancode == SDL_SCANCODE_RETURN || e.key.keysym.scancode == SDL_SCANCODE_KP_ENTER || e.key.keysym.scancode == SDL_SCANCODE_SPACE;
+    if (!play) return false;
+    wait_end("play now");
+    return true;
+}
+
 void show_notice() {
+    prepare_step();
     ps2::QuickNotice n;
     if (ps2::quick_notice(n)) {
         g_notice_text = notice_text(n.text);
@@ -4021,6 +4134,8 @@ bool open_window(bool fullscreen) {
     // its XInput slot, which waits for a button press, and may not happen at all ("Controller isn't correlated yet"), so the game's
     // vibration was lost. PS2_SDL_RAWINPUT=1 keeps Raw Input.
     if (ps2::os::env("PS2_SDL_RAWINPUT") != "1") SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+    // Windows: the window is measured in the screen's own pixels, whatever the display scaling (125 %, 150 %...). Without this Windows draws the finished picture larger, blurred (2026-12-29)
+    if (ps2::os::env("PS2_DPI") != "0") SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
@@ -4167,6 +4282,10 @@ bool open_window(bool fullscreen) {
             win_w = std::atoi(sz.c_str());
             win_h = std::atoi(sz.c_str() + x + 1);
         }
+#ifdef _WIN32
+    if (float dpi = 0; ps2::os::env("PS2_WINDOW_SIZE").empty() && ps2::os::env("PS2_DPI") != "0" && SDL_GetDisplayDPI(0, &dpi, nullptr, nullptr) == 0 && dpi > 96 && dpi <= 480)
+        win_w = static_cast<int>(win_w * dpi / 96), win_h = static_cast<int>(win_h * dpi / 96);   // (the window looks as large as before: its size is in the screen's pixels now)
+#endif
     // PS2_WINDOW_HIDDEN=1: a window that is never shown, for the launcher's comparison pictures (PS2_PRESENT_SHOT of a quick save with each option)
     const bool hidden = ps2::os::env("PS2_WINDOW_HIDDEN") == "1";
     if (hidden) flags = (flags & ~static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP)) | SDL_WINDOW_HIDDEN;
@@ -4414,6 +4533,13 @@ int run_window(const std::function<int()> &emulate) {
         menu_paint(false);
     }
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
+#ifdef PS2_GPU
+    if (const std::string want = ps2::os::env("PS2_PREPARE"); threads && g_gpu_present && want != "0" && ps2::g_options.load_state_path.empty()) {
+        g_wait = 1, g_wait_seen = WaitSeen{};
+        g_wait_seen.since = SDL_GetTicks();
+        ps2::gs::gpu::set_hurry(true);   // (the game itself is held in prepare_step, from its first picture on: the screen is laid over one)
+    }
+#endif
     if (!threads) {
         ps2::g_options.on_vblank = on_vblank;
         // The game runs on this thread, so while it waits for a live translation (15 to 35 s) it must still take the window's messages, or

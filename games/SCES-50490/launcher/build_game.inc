@@ -395,7 +395,7 @@ static bool bring_program(const std::string &wanted, const std::vector<unsigned 
 }
 
 // The whole step. Returns a BuildExit.
-static int build_game(const std::wstring &iso, bool program_only = false) {
+static int build_game(const std::wstring &iso, bool program_only = false, bool effects_too = false) {   // (effects_too: with program_only, the effects as well, and the program alone is enough if they fail)
     const std::wstring B = build_dir(), W = B + L"\\work", GEN = B + L"\\gen", OBJ = B + L"\\obj", C = cache_dir();
     make_dirs(B);
     g_build_log = _wfopen((B + L"\\build.log").c_str(), L"w");
@@ -571,7 +571,7 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
         remove_tree(GEN);
         write_text(program_ok, stamp + "\n");
     }
-    if (program_only) {  // the launcher's "Skip and play": the effects are compiled as they first appear
+    if (program_only && !effects_too) {  // the launcher's "Skip and play": the effects are compiled as they first appear
         progress(1.0, T(L"Ready to play", L"Pronto a jogar"));
         return kBuildOk;
     }
@@ -582,6 +582,7 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
     const std::wstring args = L"--disc " + q(iso) + L" --game-dir " + q(C);
     if (!start_proc(p, game_program(), args,
                     {L"PS2_EE_LIVE=1", L"PS2_EE_LIVE_PRETRANSLATE=1", L"SDL_AUDIODRIVER=dummy", L"PS2_VU_CXX=" + compiler_exe(), tool_path})) {
+        if (effects_too) return progress(1.0, T(L"Ready to play", L"Pronto a jogar")), kBuildOk;
         say("error cannot start " + to_utf8(game_program()));
         return kBuildPrepare;
     }
@@ -600,6 +601,7 @@ static int build_game(const std::wstring &iso, bool program_only = false) {
     });
     log_only("pretranslate (code " + std::to_string(code) + "):\n" + tail);
     if (!exists(C + L"\\ee-live\\pretranslated3.mark")) {
+        if (effects_too) return progress(1.0, T(L"Ready to play", L"Pronto a jogar")), kBuildOk;   // (the rest is made at the game's start)
         say("error " + to_utf8(T(L"Compiling the effects from the disc did not finish (see recompdata\\build\\build.log).",
                                  L"A compilação dos efeitos do disco não terminou (ver recompdata\\build\\build.log).")));
         return kBuildPrepare;

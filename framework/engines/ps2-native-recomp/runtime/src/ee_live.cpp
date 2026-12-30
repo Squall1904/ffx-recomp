@@ -39,8 +39,10 @@ void frame_tick() {}
 #include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // The headers the generated code includes, embedded in the runner (cmake/embed.cmake) so the library is compiled against exactly the
@@ -120,6 +122,7 @@ struct State {
     std::vector<std::pair<std::uint32_t, std::uint32_t>> file_segments;   // everything the executable's file fills, code or data: {address, size in memory}
     std::uint64_t stamp = 0;
     std::vector<std::string> flags;
+    std::vector<std::string> pre_flags;   // for what is translated beforehand (pretranslate)
     std::vector<std::string> quick_flags; // for the first translation of a window, which the game waits for: fast to compile, slower code
     bool two_step = false;                // quick_flags differ from flags: such a library is followed by one made with flags, in the background
     std::set<std::string> fast;           // window images whose whole library is a quick one, still to be made again (marker files)
@@ -586,7 +589,7 @@ Built build_library(recomp::LiveRequest request, const std::string &what, bool b
             if (ps2::os::env("PS2_LIVE_PCH") != "0") {
                 const auto t0 = Clock::now();
                 const fs::path pch = g->cache / "include" / ("live-" + lb::hex(g->stamp, 16) + ".pch");
-                if (lb::build_pch(g->compiler, g->flags, g->cache / "include", "#define PS2_LIVE_EE 1\n#include \"ps2/generated.hpp\"\n", pch, g->cache / "work-pch")) {
+                if (lb::build_pch(g->compiler, g->pre_flags, g->cache / "include", "#define PS2_LIVE_EE 1\n#include \"ps2/generated.hpp\"\n", pch, g->cache / "work-pch")) {
                     g->pch = pch;
                     say("the runtime's headers precompiled once for the builds made beforehand, in %.1f s", lb::seconds_since(t0));
                 } else {
@@ -609,7 +612,7 @@ Built build_library(recomp::LiveRequest request, const std::string &what, bool b
     job.work = b.work;
     job.library = b.work / ("library" + std::string(lb::kLibraryExtension));
     job.compiler = g->compiler;
-    job.flags = quick ? g->quick_flags : g->flags;
+    job.flags = quick ? g->quick_flags : pre ? g->pre_flags : g->flags;
     job.jobs = std::min(background ? g->jobs : g->jobs_now, job.sources.size());
     job.jobs_urgent = std::min(g->jobs_now, job.sources.size());
     if (g->pretranslating) job.jobs = job.jobs_urgent = std::min<std::size_t>(job.sources.size(), 2);   // many builds run side by side
@@ -1738,6 +1741,22 @@ void pretranslate() {
         parallel = 1;
         if (const std::string v = ps2::os::env("PS2_EE_LIVE_PRE_JOBS"); !v.empty()) parallel = std::clamp<std::size_t>(std::strtoul(v.c_str(), nullptr, 10), 1, 16);
     }
+    // Beside the game, the game says how fast (host window.cpp, set_pace: pre-pace.txt beside the progress): "fast" while it waits (the start's
+    // screen, the quick menu), every processor; "hold" while the graphics card's own programs are being compiled on a small processor, none
+    // (a Steam Deck's processor and graphics share one budget of power: both at once, and the game ran at 35 of its 50 pictures, 28/12).
+    const std::size_t most = g->pre_bg ? std::clamp<std::size_t>(std::thread::hardware_concurrency(), 2, 16) : parallel;
+    const fs::path pace_file = g->cache / "pre-pace.txt";
+    const auto pace = [&]() -> int {   // 0 as usual, 1 fast, 2 hold
+        static Clock::time_point looked{};
+        static int now = 0;
+        if (!g->pre_bg || lb::seconds_since(looked) < 0.25) return now;
+        looked = Clock::now();
+        std::string word;
+        if (std::ifstream in(pace_file); in) in >> word;
+        const int then = std::exchange(now, word == "fast" ? 1 : word == "hold" ? 2 : 0);
+        if (now != then && g->verbose) say("compiling beforehand: the game asks for %s", now == 1 ? "all of it" : now == 2 ? "a pause" : "the usual pace");
+        return now;
+    };
     g->pretranslating = true;
     {
         std::lock_guard lock(g->mutex);
@@ -1747,14 +1766,14 @@ void pretranslate() {
             std::thread(worker_main, true).detach();
             std::thread(worker_main, false).detach();
         }
-        for (; g->workers < parallel; ++g->workers) std::thread(worker_main, true).detach();
+        for (; g->workers < most; ++g->workers) std::thread(worker_main, true).detach();
     }
-    const std::size_t max_active = g->pre_bg ? parallel + 1 : std::max(kMaxActive, parallel + 2);
+    const auto max_active = [&]() -> std::size_t { return !g->pre_bg ? std::max(kMaxActive, parallel + 2) : pace() == 1 ? most + 2 : parallel + 1; };
     say("compiling beforehand: %zu builds at a time", parallel);
     g_pre_stats = {};
-    const auto drain = [](std::size_t below) {
+    const auto drain = [&](bool all) {
         const auto wait_began = Clock::now();
-        while (g->active.size() > below) {
+        while (all ? !g->active.empty() : pace() == 2 || g->active.size() > max_active() - 1) {
             if (g->done_count.load()) take_finished();
             else std::this_thread::sleep_for(std::chrono::milliseconds(20));
         }
@@ -1830,7 +1849,7 @@ void pretranslate() {
                 }
                 continue;
             }
-            drain(max_active - 1);
+            drain(false);
             const std::uint32_t size = std::min<std::uint32_t>(std::max<std::uint32_t>((hi - lo + 3u) & ~3u, 0x400u), kRamSize - lo);
             auto job = std::make_shared<BgJob>();
             job->base = lo;
@@ -1853,7 +1872,7 @@ void pretranslate() {
         }
         std::fprintf(stderr, "[pretranslate] %zu/%zu\n", step + 1, programs.size());
     }
-    drain(0);
+    drain(true);
     tell(programs.size());
     // Check: every place a function of these programs may begin is served now, with all its checks (the miss of a function that only an
     // address built by the code names is what stopped Final Fantasy X for 3 s at Ifrit's summon).
@@ -1922,7 +1941,7 @@ void pretranslate() {
         if (!left) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
-    if (g->pre_bg) fs::remove(progress, error);
+    if (g->pre_bg) fs::remove(progress, error), fs::remove(pace_file, error);
     std::ofstream(mark) << programs.size() << " programs, " << stretches << " stretches of code: " << made << " translated, " << served << " served already\n";
     say("translated beforehand: %zu programs from the disc, %zu stretches of code, %zu translated now and %zu served already, in %.0f s", programs.size(), stretches, made, served, lb::seconds_since(began));
     {
@@ -2054,6 +2073,15 @@ void start(std::span<const std::uint8_t> program, const std::string &cache, cons
     std::string opt = "-O1";
     if (const std::string v = ps2::os::env("PS2_EE_LIVE_OPT"); !v.empty()) opt = v;
     g->flags = lb::compile_flags(opt);
+    // PS2_EE_LIVE_PRE_OPT=<options> (tests; words with spaces between) are those of the programs translated beforehand. Not in the stamp: what is there already stays in use. At -O0 the 563 of Final Fantasy X
+    // take 38 s in place of 109 (32 threads), and most fights run as fast, but the last seconds of Ixion's and Ifrit's summons at half the speed (130 pictures a second against 240, 8 threads, 30/12).
+    g->pre_flags = g->flags;
+    if (std::istringstream words(ps2::os::env("PS2_EE_LIVE_PRE_OPT")); words >> std::ws && !words.eof()) {
+        std::string word;
+        words >> word;
+        g->pre_flags = lb::compile_flags(word);
+        while (words >> word) g->pre_flags.push_back(word);
+    }
     // PS2_EE_LIVE_QUICK=<level> is the level of the first translation of a window, the one the game waits for (default -O0: about half the
     // compile time, code a few percent slower); it is followed by the same translation at the PS2_EE_LIVE_OPT level in the background.
     // PS2_EE_LIVE_QUICK=off waits for a build at the normal level.
