@@ -66,6 +66,31 @@ The same build on your own PC, without a disc. Leave out `deps/llvm-mingw`: when
 
     bash games/SCES-50490/scripts/gerar_recomp.sh --no-disc
 
+## Build and play on a Mac
+
+There is no Mac release: two scripts build the game on your own Mac, from your own disc image, and start it. It runs natively
+(Apple's compiler, Metal through wgpu-native), without the launcher. This is separate from the Windows release above.
+
+- Xcode or its Command Line Tools (`xcode-select --install`), and from [Homebrew](https://brew.sh): `brew install cmake ninja sdl2`.
+- A disc image of one of the European discs (SCES-50490 to SCES-50494) or of the Japanese International one (SLPS-25088).
+- About 1 GB of free space besides the disc image.
+
+At the top folder of this repository:
+
+    bash games/SCES-50490/scripts/build_mac.sh "<your disc image>.iso"
+    bash games/SCES-50490/scripts/play_mac.sh
+
+The first script downloads wgpu-native (fixed version and SHA-256, the engine's `fetch_wgpu.sh`), translates and compiles the game,
+and then compiles the spells, summons and effects. With `--skip-effects` it leaves those out, and each one is compiled when it is
+first seen in the game, with a short wait. Keep the compiler installed: the game uses it for code it has not seen before. After an
+update of this repository, run the script again: only what changed is compiled. The logs are in `games/SCES-50490/build/mac/logs`.
+
+The settings are in the game's menu (F1, or both sticks pressed in). Saves are in `recompdata/savefiles`.
+
+Tested on an M4 Mac mini with macOS 27 and the Japanese International disc. **Not tested:** the European discs, Macs with an
+Intel processor, and the HD scenery, 3D world and films. Not there on a Mac: the launcher and what only it does (the Japanese
+voices, mods, making the HD films, achievements).
+
 ## Where things are
 
 | Folder | What it is |
