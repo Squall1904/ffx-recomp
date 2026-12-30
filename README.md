@@ -24,6 +24,7 @@ your disc the first time you set it up.
   and about 3 GB of free space for the build.
 - **Linux / Steam Deck:** works through Proton (tested with RecompLauncher on Linux). The first setup and the first Play take
   longer there, only once and after updates.
+- **Mac:** no release, but an installer builds it on your own Mac, natively, from this repository: see [BUILDING.md](BUILDING.md#build-and-play-on-a-mac).
 
 **With RecompLauncher** (recommended)
 1. Install FFX Recomp from RecompLauncher.

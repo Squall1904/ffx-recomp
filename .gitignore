@@ -21,6 +21,7 @@ build/
 *.zip
 # the build (BUILDING.md) and what it downloads or makes
 /iso/
+/FFX Recomp.app/
 /deps/
 /games/SCES-50490/output/
 /games/SCES-50490/registos/
