@@ -1,6 +1,7 @@
 #!/bin/bash
 # FFX Recomp on a Mac: builds the game from the player's own disc image, for this Mac only.
 #   bash games/SCES-50490/scripts/build_mac.sh "<disc image>.iso" [--skip-effects]
+#   bash games/SCES-50490/scripts/build_mac.sh --check-disc "<disc image>.iso"   (only looks whether the disc is one that works)
 # Then play with scripts/play_mac.sh. It does what the Windows launcher does (launcher/build_game.inc), with Apple's compiler and Metal:
 #   1  the program from the disc                                   -> games/SCES-50490/build/mac/work
 #   2  the engine's tools and runtime                              -> framework/engines/ps2-native-recomp/build
@@ -17,15 +18,16 @@ O=$G/build/mac
 fail() { echo "error: $*" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || fail "this script is for macOS (Windows: gerar_recomp.sh)"
-iso=; effects=1
+iso=; effects=1; check=
 for a in "$@"; do
   case "$a" in
     --skip-effects) effects= ;;
+    --check-disc) check=1 ;;
     -*) fail "unknown option $a" ;;
     *) [ -z "$iso" ] || fail "one disc image only"; iso=$a ;;
   esac
 done
-[ -n "$iso" ] || { sed -n '2,3p' "$0" | sed 's/^# //'; exit 2; }
+[ -n "$iso" ] || { sed -n '2,4p' "$0" | sed 's/^# //'; exit 2; }
 [ -f "$iso" ] || fail "$iso: no such file"
 iso=$(cd "$(dirname "$iso")" && pwd)/$(basename "$iso")
 
@@ -38,7 +40,7 @@ mkdir -p "$O/work/disc" "$O/work/vu0" "$O/gen" "$O/logs"
 # <log> <command...>: the output goes to a log, whose end is shown when the command fails
 logged() { local log="$O/logs/$1.txt"; shift; "$@" > "$log" 2>&1 || { tail -30 "$log" >&2; fail "see $log"; }; }
 
-echo "-- 1. disc"
+[ -n "$check" ] || echo "-- 1. disc"
 python3 -I "$E/scripts/disc.py" extract "$iso" "$O/work/disc" SYSTEM.CNF > /dev/null || fail "cannot read $iso"
 boot=$(tr '\r' '\n' < "$O/work/disc/SYSTEM.CNF" | awk -f "$E/scripts/boot2.awk")
 program=${boot##*[\\/:]}; program=${program%;*}
@@ -53,11 +55,18 @@ case "$program" in
 esac
 python3 -I "$E/scripts/disc.py" extract "$iso" "$O/work/disc" "$program" > /dev/null || fail "cannot read $program from the disc"
 echo "$program"
+[ -z "$check" ] || exit 0
 
 echo "-- 2. engine"
 [ -f "$E/third_party/wgpu-native/lib/libwgpu_native.a" ] || logged wgpu bash "$E/scripts/fetch_wgpu.sh"
 # -ffp-contract=off: on ARM the compiler joins a multiplication and an addition into one operation by itself, which rounds once and
 # not twice and changes what the vector units calculate (scripts/cxx.sh gives it only to processors with AVX2)
+# CMake refuses a build folder that was made somewhere else (the repository was moved): both are made again
+for b in "$E/build/mac" "$O/native"; do
+  [ -f "$b/CMakeCache.txt" ] || continue
+  was=$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$b/CMakeCache.txt")
+  [ "$was" -ef "$b" ] || rm -rf "$b"
+done
 flags=(-G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_COMPILER=$cxx" "-DCMAKE_CXX_FLAGS=-ffp-contract=off")
 logged engine-cmake cmake -S "$E" -B "$E/build/mac" "${flags[@]}"
 logged engine ninja -C "$E/build/mac" -j "$jobs" eerecomp vurecomp ps2runtime
@@ -78,10 +87,19 @@ ln -sfn "$iso" "$O/disc.iso"
 echo "$program" > "$O/program.txt"
 
 if [ -n "$effects" ]; then
-  echo "-- 5. spells, summons and effects"
+  echo "-- 5. spells, summons and effects (a few minutes the first time)"
   mkdir -p "$P/recompdata/cache/ffx"
+  if [ -t 1 ]; then   # how far it is: the last "[pretranslate] 120/560" of the log
+    ( while sleep 1; do
+        n=$(tail -c 200 "$O/logs/effects.txt" 2> /dev/null | tr '\r' '\n' | sed -n 's/^\[pretranslate\] \([0-9]*\/[0-9]*\)$/\1/p' | tail -1) || true
+        [ -z "$n" ] || printf '\r   %s ' "$n"
+      done ) &
+    progress=$!; trap 'kill $progress 2> /dev/null || true' EXIT
+    rm -f "$O/logs/effects.txt"
+  fi
   logged effects env PS2_EE_LIVE=1 PS2_EE_LIVE_PRETRANSLATE=1 SDL_AUDIODRIVER=dummy "PS2_VU_CXX=$cxx" \
     "$O/native/ps2run" --disc "$O/disc.iso" --game-dir "$P/recompdata/cache/ffx"
+  if [ -n "${progress:-}" ]; then kill $progress 2> /dev/null || true; wait $progress 2> /dev/null || true; echo; fi
   grep '^\[pretranslate\]' "$O/logs/effects.txt" | tail -1 || true
 fi
 echo "Done. Play it with:  bash games/SCES-50490/scripts/play_mac.sh"

@@ -68,8 +68,27 @@ The same build on your own PC, without a disc. Leave out `deps/llvm-mingw`: when
 
 ## Build and play on a Mac
 
-There is no Mac release: two scripts build the game on your own Mac, from your own disc image, and start it. It runs natively
-(Apple's compiler, Metal through wgpu-native), without the launcher. This is separate from the Windows release above.
+There is no Mac release: the game is built on your own Mac, from your own disc image. It runs natively (Apple's compiler, Metal
+through wgpu-native), without the launcher. This is separate from the Windows release above.
+
+**The easy way**
+
+1. Download this repository (Code > Download ZIP), unzip it and put the folder where it can stay.
+2. Double-click `Install on a Mac.command`. It offers to install what is missing (Apple's Command Line Tools, and `cmake`, `ninja`
+   and `sdl2` from [Homebrew](https://brew.sh)), asks for your disc image, and builds the game.
+3. Open `FFX Recomp.app`, which it makes in the same folder. It can be dragged to the Dock.
+
+macOS stops a downloaded file like this one the first time. Either open System Settings > Privacy & Security and choose Open Anyway,
+or open the Terminal, type `bash` and a space, drag the file into the window and press Return.
+
+The app is only for your own Mac, and it uses the folder and the disc image where they are. If you move either, or update the
+repository, open `Install on a Mac.command` again: only what changed is compiled. Your saves are in the folder's `recompdata`: when
+you update by downloading the ZIP again, move `recompdata` into the new folder first. When the app does not start, the log is
+`recompdata/savefiles/logs/app.txt`.
+
+**With the Terminal**
+
+What the installer does can also be done by hand. It needs:
 
 - Xcode or its Command Line Tools (`xcode-select --install`), and from [Homebrew](https://brew.sh): `brew install cmake ninja sdl2`.
 - A disc image of one of the European discs (SCES-50490 to SCES-50494) or of the Japanese International one (SLPS-25088).

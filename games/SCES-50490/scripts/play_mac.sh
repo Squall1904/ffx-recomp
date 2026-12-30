@@ -9,8 +9,13 @@ P=$(cd "$G/../.." && pwd)
 O=$G/build/mac
 A=$G/assets
 D=$P/recompdata
-[ -x "$O/native/ps2run" ] && [ -f "$O/program.txt" ] || { echo "the game is not built yet: bash games/SCES-50490/scripts/build_mac.sh \"<disc image>.iso\"" >&2; exit 1; }
-[ -f "$O/disc.iso" ] || { echo "the disc image is not where it was: run build_mac.sh again with its new place" >&2; exit 1; }
+fail() {   # (FFX_MAC_APP: started by FFX Recomp.app, where nobody sees the Terminal)
+  echo "$*" >&2
+  [ -z "${FFX_MAC_APP:-}" ] || osascript -e 'on run a' -e 'display alert "FFX Recomp" message (item 1 of a) as critical' -e 'end run' "$*" > /dev/null
+  exit 1
+}
+[ -x "$O/native/ps2run" ] && [ -f "$O/program.txt" ] || fail "The game is not built yet: open \"Install on a Mac\", or run games/SCES-50490/scripts/build_mac.sh with your disc image."
+[ -f "$O/disc.iso" ] || fail "The disc image is not where it was: $(readlink "$O/disc.iso" || true). Put it back or connect its drive, or run \"Install on a Mac\" again and choose its new place."
 mkdir -p "$D/savefiles" "$D/cache/ffx" "$D/cache/hd_scenery"
 
 say() { [ -n "${!1+set}" ] || export "$1=$2"; }          # <variable> <value>
