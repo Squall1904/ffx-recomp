@@ -16,6 +16,7 @@ struct DisplaySource {
     bool halved;
     DisplayOverlay overlay;
     bool flat = false;   // made for 4:3: a room that is a painting, or a film (gs.cpp g_flat_of): cut to the wide shape at the top and the bottom
+    bool film = false;   // a film shown whole, in 4:3 (Options::film_whole); then not flat
 };
 
 struct SurfaceTarget {
