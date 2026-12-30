@@ -1,3 +1,6 @@
+#ifndef PS2_TWIN_SIDE
+#include "../placed.hpp"
+#endif
 #include "spu2.hpp"
 
 #include "hw.hpp"
@@ -18,6 +21,7 @@
 #include <deque>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::iop {
@@ -739,10 +743,114 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
+// What comes in pieces plays on whatever voices of the core are free, not only on the last two, and on one or on two of them. The sound program's table does not
+// know of it: there such a voice still belongs to the effect that had it before, with its place.
+bool is_stream(int core, const Voice &v) { return v.ssa - kStreams[core] < kStreamWords; }
+// Speech: all that plays from there is on the same piece (see is_music); the voices, one bit each
+std::uint32_t speech_voices(int core) {
+    std::uint32_t voices = 0, piece = 0;
+    for (int i = 0; i < 24; ++i) {
+        const Voice &v = g_cores[core].voices[i];
+        if ((v.phase == kOff && !v.key_on) || !is_stream(core, v)) continue;
+        if (voices && v.ssa != piece) return 0;
+        voices |= 1u << i, piece = v.ssa;
+    }
+    return voices;
+}
+std::uint32_t g_started[2] = {};   // the voices that started since the last batch (a key on takes effect at once: key)
+bool g_want_stems = false;
+std::int16_t g_stems[kBatch * kStems];
+
+#ifndef PS2_TWIN_SIDE
+// Sounds with a place (placed.hpp): which effect plays on a voice says the sound program's table (see is_music); its track has the number of the sound the game asked for.
+constexpr int kBeds = 6;
+constexpr std::uint32_t kTrackNumber = 0xE0;   // (its top bit is set)
+int g_placed_speakers = 0;
+float g_place_gain[48][kBeds + 1] = {};   // of each speaker, and of the game's own left and right
+bool g_place_on[48] = {};
+
+std::uint32_t voice_table() {
+    static std::uint32_t table = 0;
+    static std::uint64_t next = 0;
+    const auto is = [](std::uint32_t t) {
+        for (std::uint32_t v = 0; v < 48; ++v)
+            if (ram32(t + v * 0x74 + 0x5C) != 1u << v % 24 || ram32(t + v * 0x74 + 0x58) != v % 24 * 2 + v / 24) return false;
+        return true;
+    };
+    if (table && ram32(table + 0x5C) == 1 && ram32(table + 47 * 0x74 + 0x5C) == 1u << 23) return table;
+    table = 0;
+    if (kernel::now() < next) return 0;
+    next = kernel::now() + 36864000;   // (not there: a second later again)
+    for (std::uint32_t t = 0; t + 48 * 0x74 + 24 * 0x13C <= kRamSize; t += 4)
+        if (ram32(t + 0x5C) == 1 && is(t)) return table = t;
+    return 0;
+}
+
+// The direction of the sound on this voice; false for all that has none (music, speech, menus, what the game does not place)
+bool place_of(int core, int i, placed::Place &place) {
+    if (is_stream(core, g_cores[core].voices[i])) return false;
+    const std::uint32_t table = voice_table();
+    if (!table) return false;
+    const std::uint32_t effects = table + 48 * 0x74, track = ram32(table + static_cast<std::uint32_t>(core * 24 + i) * 0x74 + 8) - 0x28;
+    if (track - effects >= 24 * 0x13Cu) return false;
+    return placed::find(ram32(track + kTrackNumber) & 0x7FFFFFFFu, place);
+}
+
+// How loud on each speaker (front left, right, back left, right, side left, right): between the two on either side of it, the same power everywhere
+void speakers_for(float angle, float (&gain)[kBeds]) {
+    struct Speaker { float at; int bed; };
+    static constexpr float kDeg = 3.14159265f / 180;
+    static constexpr Speaker seven[] = {{-150 * kDeg, 2}, {-90 * kDeg, 4}, {-30 * kDeg, 0}, {30 * kDeg, 1}, {90 * kDeg, 5}, {150 * kDeg, 3}};
+    static constexpr Speaker five[] = {{-110 * kDeg, 2}, {-30 * kDeg, 0}, {30 * kDeg, 1}, {110 * kDeg, 3}};
+    const Speaker *const all = g_placed_speakers >= 7 ? seven : five;
+    const int n = g_placed_speakers >= 7 ? 6 : 4;
+    for (float &g : gain) g = 0;
+    int after = 0;
+    while (after < n && angle >= all[after].at) ++after;
+    const Speaker &a = all[(after + n - 1) % n], &b = all[after % n];
+    constexpr float turn = 360 * kDeg;
+    const float from = after == 0 ? a.at - turn : a.at, to = after == n ? b.at + turn : b.at;
+    const float t = (angle - from) / (to - from) * (90 * kDeg);
+    gain[a.bed] = std::cos(t), gain[b.bed] = std::sin(t);
+}
+
+// The voice alone, on the speakers of its place. The game's own left and right are the same sample at two volumes: together they give it back at the power it had.
+// What has only some of a direction stays with the rest of it as the game made it; what is so in front goes on the front speakers of the bed.
+void place_voice(const Voice &v, int at, const placed::Place &place, bool starts, const std::int32_t (*alone)[2], std::int32_t (*bed)[kBeds]) {
+    const float l = v.vol[0].level, r = v.vol[1].level, power = std::sqrt(l * l + r * r);
+    float want[kBeds + 1], speaker[kBeds];
+    speakers_for(place.angle, speaker);
+    const float own = 1 - place.much, level = 1 / std::sqrt(place.much * place.much + own * own + 2 * place.much * own * std::max(0.0f, std::cos(place.angle)));   // (the same power in all; what is ahead adds up)
+    for (int s = 0; s < kBeds; ++s) want[s] = speaker[s] * place.much * level;
+    want[kBeds] = own * level;
+    float (&gain)[kBeds + 1] = g_place_gain[at];
+    if (starts || !g_place_on[at]) std::copy_n(want, kBeds + 1, gain);   // (one that moves goes over in 15 ms, without a click)
+    static const bool trace = std::getenv("PS2_TRACE_PLACED") != nullptr;
+    if (trace && power > 0 && (starts || !g_place_on[at] || kernel::now() / 3686400 != (kernel::now() - kBatch * kCyclesPerSample) / 3686400))
+        std::fprintf(stderr, "[placed] voice %d angle %.1f of the mix %.0f %.0f, speakers %.2f %.2f %.2f %.2f %.2f %.2f own %.2f\n", at, place.angle * 57.29578f, l, r, want[0], want[1], want[2], want[3], want[4], want[5], want[6]);
+    g_place_on[at] = true;
+    float step[kBeds + 1];
+    for (int s = 0; s <= kBeds; ++s) step[s] = (want[s] - gain[s]) * (0.045f / kBatch);
+    for (unsigned n = 0; n < kBatch; ++n) {
+        gain[kBeds] += step[kBeds];
+        for (int s = 0; s < 2; ++s) bed[n][s] += static_cast<std::int32_t>(std::lrintf(static_cast<float>(alone[n][s]) * gain[kBeds]));
+        for (int s = 0; s < kBeds; ++s) {
+            gain[s] += step[s];
+            if (power > 0) bed[n][s] += static_cast<std::int32_t>(std::lrintf((static_cast<float>(alone[n][0]) * l + static_cast<float>(alone[n][1]) * r) / power * gain[s]));
+        }
+    }
+}
+#endif
+const std::int16_t *g_stems_of = nullptr;   // the block they belong to, while the sink has it
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
-    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
+    std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {}, speech[2][kBatch][2] = {};
+#ifndef PS2_TWIN_SIDE
+    std::int32_t placed_mix[2][kBatch][2] = {}, bed[2][kBatch][kBeds] = {};
+    const bool place = g_want_stems && g_placed_speakers && placed::any();
+#endif
     std::int16_t rings[2][8][kBatch] = {};
     static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
@@ -752,6 +860,7 @@ void tick() {
         std::int16_t noise[kBatch];
         run_noise(g_cores[c], noise);
         const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
+        const std::uint32_t says = g_want_stems ? speech_voices(c) : 0, started = std::exchange(g_started[c], 0u);
         for (int i = 0; i < 24; ++i) {
             Voice &v = g_cores[c].voices[i];
             const bool active_voice = v.key_on || v.phase != kOff;
@@ -776,6 +885,25 @@ void tick() {
                     continue;
                 }
             }
+            if ((says >> i) & 1u) {   // (alone first, then into the mix: the same sums)
+                std::int32_t alone[kBatch][2] = {};
+                render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], nullptr, (non >> i) & 1u ? noise : nullptr);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int s = 0; s < 2; ++s) sum[c][n][s] += alone[n][s], speech[c][n][s] += alone[n][s];
+                continue;
+            }
+#ifndef PS2_TWIN_SIDE
+            if (placed::Place where; place && active_voice && place_of(c, i, where) && where.much > 0) {
+                std::int32_t alone[kBatch][2] = {};
+                const bool starts = v.key_on || ((started >> i) & 1u);
+                render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
+                place_voice(v, c * 24 + i, where, starts, alone, bed[c]);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int s = 0; s < 2; ++s) sum[c][n][s] += alone[n][s], placed_mix[c][n][s] += alone[n][s];
+                continue;
+            }
+            g_place_on[c * 24 + i] = false;
+#endif
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
         }
@@ -823,7 +951,30 @@ void tick() {
     g_last_tick = kernel::now();
     g_chip_wav.write(out, kBatch);
     g_out_wav.write(out, kBatch);
+    if (g_want_stems) {
+        for (unsigned n = 0; n < kBatch; ++n)
+            for (int s = 0; s < 2; ++s) {
+                std::int32_t said = 0, echoed = 0;
+                for (int c = 0; c < 2; ++c) {
+                    said += speech[c][n][s] * master(g_cores[c].mvol[s]) >> 15;
+                    echoed += (echo[c][n][s] * master(g_cores[c].evol[s]) >> 15) * master(g_cores[c].mvol[s]) >> 15;
+                }
+                g_stems[n * kStems + s] = clamp16(said), g_stems[n * kStems + 2 + s] = clamp16(echoed);
+            }
+#ifndef PS2_TWIN_SIDE
+        for (unsigned n = 0; n < kBatch; ++n) {
+            std::int32_t made[2 + kBeds] = {};
+            for (int c = 0; place && c < 2; ++c) {
+                for (int s = 0; s < 2; ++s) made[s] += placed_mix[c][n][s] * master(g_cores[c].mvol[s]) >> 15;
+                for (int s = 0; s < kBeds; ++s) made[2 + s] += bed[c][n][s] * master(g_cores[c].mvol[s & 1]) >> 15;
+            }
+            for (int s = 0; s < 2 + kBeds; ++s) g_stems[n * kStems + 4 + s] = clamp16(made[s]);
+        }
+#endif
+        g_stems_of = out;
+    }
     if (g_sink) g_sink(out, kBatch);
+    g_stems_of = nullptr;
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;
@@ -931,6 +1082,7 @@ void key(Core &k, std::uint32_t mask, bool on) {
                          on ? "on" : "off", v.key_on ? 1 : 0, static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
         if (on) {
             v.key_on = true;
+            g_started[&k - g_cores] |= 1u << i;
             if (!kon_late()) key_on(v);
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
@@ -1188,6 +1340,16 @@ void dma_stop(int core) {
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
+void want_stems(bool on, int placed_speakers) {
+    g_want_stems = on;
+#ifndef PS2_TWIN_SIDE
+    g_placed_speakers = placed_speakers;
+    placed::want(on && placed_speakers);
+#else
+    (void)placed_speakers;
+#endif
+}
+const std::int16_t *stems(const std::int16_t *samples) { return samples && samples == g_stems_of ? g_stems : nullptr; }
 
 void dump_voices() {
     for (int c = 0; c < 2; ++c) {

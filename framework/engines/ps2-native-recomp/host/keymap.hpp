@@ -54,6 +54,9 @@ struct Config {
     int taa = -1;              // temporal anti-aliasing (the quick menu's Anti-aliasing): 1 on, 0 off, -1 when the file has no 'taa' line
     int smaa = -1;             // SMAA (the quick menu's Anti-aliasing): 1 on, 0 off, -1 when the file has no 'smaa' line
     int volume = -1;           // the game's sound volume in percent (0 to 100, the quick menu's Volume), -1 when the file has no 'volume' line
+    int speakers = -1;         // surround (at the next start): 0 stereo, 1 auto (what the sound device has), 2 5.1, 3 7.1, -1 no line (stereo)
+    int placed = -1;           // with surround, the sounds the game places come from there (at the next start): 1 on, 0 off, -1 no line (on)
+    int speech_level = -1, surround_level = -1, bass_level = -1;   // with surround: how loud these are, 0 to 150 percent (used at once), -1 no line (100)
     int speed = -1;            // the game speed at the start (1, 2 or 4: the quick menu's Game speed, F6, the launcher), -1 no line (1x)
     int nintendo = -1;         // a Nintendo controller's buttons: 0 by their places (B, at the bottom, confirms), else as in the game's Switch version (A does)
     int refresh_note = -1;     // the note at the start on a 60 Hz screen with the game at 50 Hz: 0 off (launcher, Advanced), else on
@@ -93,6 +96,7 @@ std::string with_taa(const std::string &file_text, bool on);
 // the same for the 'smaa' line (SMAA anti-aliasing, used at once) and the 'volume' line (percent)
 std::string with_smaa(const std::string &file_text, bool on);
 std::string with_volume(const std::string &file_text, int percent);
+const char *speakers_word(int speakers);   // the word of the 'speakers' line
 std::string with_speed(const std::string &file_text, int speed);
 // the same for the 'fullscreen' line (full screen at the start)
 std::string with_fullscreen(const std::string &file_text, bool on);
