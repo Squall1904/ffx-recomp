@@ -242,7 +242,7 @@ struct Settings {
     bool hz60 = false;   // the European disc only: 60 Hz (--ntsc); the default is 50 Hz (--pal), the original PAL speed
     int api = 0;         // 0 Vulkan, 1 Direct3D 12 (PS2_GPU_BACKEND)
     int volume = 10;     // the game's sound, in tens of percent (keys.ini "volume", 0..100): 10 = 100%
-    int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys
+    int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys, 5 Steam Controller
     bool nintendo = true;  // with a Nintendo controller A, at the right, confirms, as in the game's Switch version (keys.ini "nintendo_layout"); off: B, at the bottom
     bool film_skip = false;    // films can be skipped (keys.ini "film_skip"; host flag 2, which the game's window reads: options.txt)
     bool bonus_en = false;     // with the Japanese voices, the scenes that only have English ones (the Dark Aeons) are heard in English (keys.ini "english_bonus"; Discs; F1): the user's request, 27/12
@@ -1143,7 +1143,7 @@ static void load_settings() {
     if (ini_get(k, "distanttextures", v)) g_set.distant = v == "smooth" || v == "on" || v == "1" ? 1 : 0;
     if (ini_get(k, "refreshnote", v)) g_set.refresh_note = !(v == "off" || v == "0" || v == "no");
     if (ini_get(k, "volume", v)) g_set.volume = std::clamp((std::atoi(v.c_str()) + 5) / 10, 0, 10);
-    if (ini_get(k, "icons", v)) g_set.icons = v == "playstation" || v == "ps" || v == "ps2" ? 1 : v == "xbox" ? 2 : v == "nintendo" || v == "switch" ? 3 : v == "keyboard" ? 4 : 0;
+    if (ini_get(k, "icons", v)) g_set.icons = v == "playstation" || v == "ps" || v == "ps2" ? 1 : v == "xbox" ? 2 : v == "nintendo" || v == "switch" ? 3 : v == "keyboard" ? 4 : v == "steam" ? 5 : 0;
     if (ini_get(k, "nintendolayout", v)) g_set.nintendo = !(v == "off" || v == "0" || v == "no");
     if (ini_get(k, "film_skip", v)) g_set.film_skip = v == "on" || v == "1" || v == "yes" || v == "true";
     if (ini_get(k, "albhed_subtitles", v)) g_set.albhed_text = v == "on" || v == "1" || v == "yes" || v == "true";
@@ -1238,8 +1238,8 @@ static void save_settings() {
     k = ini_set(k, "distanttextures", std::string("distant_textures = ") + (g_set.distant ? "smooth" : "normal"));
     k = ini_set(k, "refreshnote", std::string("refresh_note = ") + (g_set.refresh_note ? "on" : "off"));
     k = ini_set(k, "volume", "volume = " + std::to_string(g_set.volume * 10));
-    static const char *const kIcons[] = {"auto", "playstation", "xbox", "nintendo", "keyboard"};
-    k = ini_set(k, "icons", std::string("icons = ") + kIcons[std::clamp(g_set.icons, 0, 4)]);
+    static const char *const kIcons[] = {"auto", "playstation", "xbox", "nintendo", "keyboard", "steam"};
+    k = ini_set(k, "icons", std::string("icons = ") + kIcons[std::clamp(g_set.icons, 0, 5)]);
     k = ini_set(k, "nintendolayout", std::string("nintendo_layout = ") + (g_set.nintendo ? "on" : "off"));
     k = ini_set(k, "film_skip", std::string("film_skip = ") + (g_set.film_skip ? "on" : "off"));
     k = ini_set(k, "albhed_subtitles", std::string("albhed_subtitles = ") + (g_set.albhed_text ? "on" : "off"));
@@ -1482,7 +1482,7 @@ static std::vector<Row> all_rows() {
         g_textures_shown = slash == std::wstring::npos ? g_textures : g_textures.substr(slash + 1);
     }
     r.push_back({T(L"Controls", L"Controlos"), {T(L"Keyboard  (edit \u203A)", L"Teclado  (editar \u203A)")}, nullptr, nullptr, true, false, true});
-    r.push_back({T(L"Button icons", L"Ícones dos botões"), {T(L"Auto (what you play with)", L"Auto (o que estiveres a usar)"), L"PlayStation", L"Xbox", L"Nintendo", T(L"Keyboard", L"Teclado")}, &g_set.icons, nullptr});
+    r.push_back({T(L"Button icons", L"Ícones dos botões"), {T(L"Auto (what you play with)", L"Auto (o que estiveres a usar)"), L"PlayStation", L"Xbox", L"Nintendo", T(L"Keyboard", L"Teclado"), L"Steam Controller"}, &g_set.icons, nullptr});
     if (!ntsc_disc()) r.push_back({T(L"Nintendo layout (A confirms)", L"Disposição Nintendo (A confirma)"), {}, nullptr, &g_set.nintendo});   // (the Japanese disc has it that way by itself)
     r.push_back({T(L"HD textures", L"Texturas HD"), {g_textures_shown.c_str()}, nullptr, nullptr, true});
     if (!scenery_not_needed()) {
@@ -2180,7 +2180,7 @@ static void draw_flag(gp::Graphics &g, int lang, float x, float y, float w, floa
 
 // The four face buttons of a layout, small and round, ending at `right` (as the quick menu draws them): PlayStation's green triangle, red
 // circle, blue cross and pink square; Xbox's Y, B, A and X in their colours; Nintendo's X, A, B and Y in white. For the "Button icons" row and its
-// list. layout: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard (a small one).
+// list. layout: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard (a small one), 4 Steam Controller (the Xbox letters in white).
 static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, int layout) {
     if (skip(right - 5 * d, cy - d, 5 * d, 2 * d)) return;
     if (layout == 3) {
@@ -2204,7 +2204,7 @@ static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, int layo
         g.DrawEllipse(&rim, x, cy - d / 2, d, d);
         const float cx = x + d / 2, s = d * 0.27f;
         if (layout) {
-            text(g, kLetters[layout - 1][k], x, cy - d / 2, d, d, d * 0.62f, layout == 2 ? rgba(236, 238, 242) : kXb[k], gp::FontStyleBold, gp::StringAlignmentCenter);
+            text(g, kLetters[layout == 2][k], x, cy - d / 2, d, d, d * 0.62f, layout >= 2 ? rgba(236, 238, 242) : kXb[k], gp::FontStyleBold, gp::StringAlignmentCenter);
             continue;
         }
         gp::Pen pen(kPs[k], d * 0.13f);

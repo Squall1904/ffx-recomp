@@ -1977,8 +1977,8 @@ bool near_ref(std::uint32_t a, std::uint32_t b) {
     return true;
 }
 // one set of pictures per layout (0 Xbox, 1 Nintendo with A confirming, 2 Nintendo by the buttons' places, 3 PlayStation: the game's own buttons drawn again larger, for a
-// player who has something HD on; without it, and beside a pack that has the sheet, the game's own stay). The keyboard's keys are drawn while the game runs (KeyIcons).
-constexpr std::size_t kIconSets = 4;
+// player who has something HD on; without it, and beside a pack that has the sheet, the game's own stay; 4 Steam Controller). The keyboard's keys are drawn while the game runs (KeyIcons).
+constexpr std::size_t kIconSets = 5;
 std::unordered_map<std::uint64_t, ButtonOverlay> g_overlays_of[kIconSets];  // by mix64(tex hash, bits)
 std::unordered_map<std::uint32_t, ButtonOverlay> g_any_overlays_of[kIconSets];  // by bits (any-<bits>)
 // The keys the player has the buttons on, as pictures of keys with their names (host/quickmenu.cpp draw_keys): the sheet of buttons, and the boxes of the turn list when
@@ -1988,9 +1988,10 @@ std::mutex g_key_icons_lock;
 std::shared_ptr<const KeyIcons> g_key_icons_next, g_key_icons;   // (g_key_icons: the drawing thread's)
 std::atomic<std::uint32_t> g_key_icons_made{0};
 thread_local const ButtonOverlay *g_icons_under = nullptr;   // icons that go on the texels before the network makes them larger (chip_prepare)
-std::size_t overlay_set() {   // (no Nintendo pictures: the Xbox ones)
+std::size_t overlay_set() {   // (no Nintendo or Steam Controller pictures: the Xbox ones)
     const std::uint32_t l = ps2::button_icons();
     if (!l) return 3;
+    if (l == 5) return g_overlays_of[4].empty() ? 0 : 4;
     return l >= 2 && l <= 3 && !g_overlays_of[l - 1].empty() ? l - 1 : 0;
 }
 std::unordered_map<PcsxName, PcsxEntry, PcsxNameHash> g_overlay_index;
@@ -4161,7 +4162,7 @@ void load_button_overlays() {
     load_button_folder(dir, 0);
     // the Nintendo ones lie beside them (buttons/xbox, buttons/nintendo, buttons/nintendo_b)
     for (std::size_t set = 1; set < kIconSets; ++set) {
-        const std::string beside = os::utf8(os::path(dir).parent_path() / (set == 1 ? "nintendo" : set == 2 ? "nintendo_b" : "playstation"));
+        const std::string beside = os::utf8(os::path(dir).parent_path() / (set == 1 ? "nintendo" : set == 2 ? "nintendo_b" : set == 3 ? "playstation" : "steam"));
         if (std::filesystem::is_directory(os::path(beside), ec)) load_button_folder(beside, set);
     }
     if (g_overlays_of[0].empty() && g_any_overlays_of[0].empty()) return;
@@ -4169,6 +4170,7 @@ void load_button_overlays() {
     if (os::env("PS2_ICONS") == "nintendo_b") ps2::set_button_icons(3);
     if (os::env("PS2_ICONS") == "xbox") ps2::set_button_icons(1);  // (runs without a window: the window picks them, keys.ini "icons")
     if (os::env("PS2_ICONS") == "playstation") ps2::set_button_icons(0);
+    if (os::env("PS2_ICONS") == "steam") ps2::set_button_icons(5);
     if (!g_pcsx_mode) {
         g_pcsx_mode = true;
         g_tex_overrides_enabled = true;

@@ -73,7 +73,7 @@ struct Config {
     int hd_letters = -1;       // the game's letters drawn again (a game that comes with them), used at once: 1 on, 2 in their other design (slim), 0 off, -1 auto (with any of the HD options)
     int deck = -1;             // the Steam Deck preset is the one chosen ('preset = deck'): 1 yes, 0 no, -1 no line (yes on a Steam Deck)
     int distant = -1;          // distant textures smoothed (gs.wgsl MIN_FILTER, at the next start): 1 smooth, 0 normal, -1 no line (normal)
-    int icons = -1;            // the button icons of the game's prompts: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys, -1 auto (what is being played with: the controller's kind, or the keyboard)
+    int icons = -1;            // the button icons of the game's prompts: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard's keys, 4 Steam Controller, -1 auto (what is being played with: the controller's kind, or the keyboard)
     std::string gpu;           // the graphics card (the launcher's Advanced › Graphics card): its name, "" or "auto" for the fastest one
     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
 };
@@ -116,7 +116,7 @@ std::string with_setting(const std::string &file_text, const std::string &name, 
 std::string with_language(const std::string &file_text, int lang);
 // the same for the 'icons' line (auto, playstation, xbox or nintendo: the game's button icons; the launcher reads and writes it too)
 std::string with_icons(const std::string &file_text, int icons);
-const char *icons_word(int icons);  // "auto", "playstation", "xbox", "nintendo", "keyboard"
+const char *icons_word(int icons);  // "auto", "playstation", "xbox", "nintendo", "keyboard", "steam"
 // What is on a key, short enough for a picture of the key: "F", "Esc", "Ctrl", "Num\n4" (two lines), the letters as they are on the player's own keyboard (a French or a German one
 // has other letters in some places), or a sign to be drawn: "@enter", "@back", "@space", "@shift", "@up", "@down", "@left", "@right", "@lmb", "@mmb", "@rmb", "@wup", "@wdn".
 std::string key_label(int input);

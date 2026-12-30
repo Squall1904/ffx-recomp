@@ -412,7 +412,7 @@ std::string value_of(Command c, const Values &v) {
         return v.vsync == 1 ? std::string("Auto") + kDot + name(v.vsync_now) : name(v.vsync != 0);
     }
     case Command::icons: {
-        const char *now = v.icons_now == 4 ? keymap::tr("Keyboard", "Teclado") : v.icons_now >= 2 ? "Nintendo" : v.icons_now ? "Xbox" : "PlayStation";
+        const char *now = v.icons_now == 5 ? "Steam Controller" : v.icons_now == 4 ? keymap::tr("Keyboard", "Teclado") : v.icons_now >= 2 ? "Nintendo" : v.icons_now ? "Xbox" : "PlayStation";
         return v.icons_choice < 0 ? std::string("Auto") + kDot + now : std::string(now);
     }
     case Command::scale: {
@@ -576,7 +576,7 @@ void draw_flag(Canvas &c, const Scale &u, int lang, int x, int y, int w, int h, 
 
 // The four face buttons of a layout, as small round buttons in a row ending at `right` (PlayStation: the green triangle, red circle, blue
 // cross and pink square; Xbox: Y, B, A, X in their colours; Nintendo: X, A, B, Y in white, as in the game's Switch version:
-// A, at the right, confirms), for the entry of the button icons and the launcher's choice. Returns the left end.
+// A, at the right, confirms; Steam Controller (5): the Xbox letters in white), for the entry of the button icons and the launcher's choice. Returns the left end.
 std::uint32_t pad_glyph_colour(int layout, int which) {
     static const std::uint32_t kPs[4] = {rgba(64, 226, 160, 255), rgba(255, 102, 102, 255), rgba(124, 178, 232, 255), rgba(255, 105, 248, 255)};
     static const std::uint32_t kXb[4] = {rgba(242, 194, 27, 255), rgba(225, 55, 47, 255), rgba(96, 190, 43, 255), rgba(47, 127, 214, 255)};
@@ -586,7 +586,7 @@ std::uint32_t pad_glyph_colour(int layout, int which) {
 float pad_glyph_distance(int layout, int which, float px, float py, float d) {
     const float s = d * 0.27f, stroke = d * (layout ? 0.085f : 0.07f);
     if (layout) {
-        if (layout >= 2 && which % 3 == 0) which = 3 - which;   // (X for the triangle, Y for the square)
+        if ((layout == 2 || layout == 3) && which % 3 == 0) which = 3 - which;   // (X for the triangle, Y for the square)
         else if (layout == 3) which = 3 - which;                // (by places: A for the circle, B for the cross)  // the letters Y, B, A, X drawn from strokes
         switch (which & 3) {
         case 0: return std::min({segment_distance(px, py, -s * 0.8f, -s, 0, 0), segment_distance(px, py, s * 0.8f, -s, 0, 0), segment_distance(px, py, 0, 0, 0, s)}) - stroke;
@@ -1049,7 +1049,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                                                                           {"Tab", keymap::tr("Language (L1 / R1)", "Idioma (L1 / R1)")}};
     const std::vector<std::pair<std::string, std::string>> pad_footer = {{pad_choose(), keymap::tr("Select", "Escolher")}, {"\xE2\x86\x90 \xE2\x86\x92", keymap::tr("Change", "Mudar")},
                                                                          {pad_back(), keymap::tr("Back", "Voltar")}, {"L3 + R3", keymap::tr("Resume", "Continuar")},
-                                                                         {g_hint_layout >= 2 ? "L / R" : g_hint_layout ? "LB / RB" : "L1 / R1", keymap::tr("Language", "Idioma")}};
+                                                                         {g_hint_layout == 5 ? "L1 / R1" : g_hint_layout >= 2 ? "L / R" : g_hint_layout ? "LB / RB" : "L1 / R1", keymap::tr("Language", "Idioma")}};
     const auto &footer = values.pad ? pad_footer : keys_footer;
     // (both footers count, so the panel keeps its width when the hints change from the keys to the buttons)
     const int inner_w = std::max({u(620), 2 * pad + u(16) + label_w + u(40) + value_w + chevrons + u(70), 2 * pad + hints_width(u, keys_footer), 2 * pad + hints_width(u, pad_footer)});

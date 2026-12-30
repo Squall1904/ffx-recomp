@@ -1,4 +1,4 @@
-Ícones de botões por layout (framework 4.4): xbox/, playstation/, nintendo/, nintendo_b/, keyboard/.
+Ícones de botões por layout (framework 4.4): xbox/, playstation/, nintendo/, nintendo_b/, keyboard/, steam/.
 
 xbox/ — ícones nossos (não são do jogo), postos por cima das texturas do jogo quando os ícones são Xbox (keys.ini "icons", menu F1, launcher):
 - 5b206f1c97633c05-00005e14.hd.png / .1x.png: o atlas dos botões (PSMT4 256x128; △ ○ × □, L1 L2 R1 R2, SELECT, START → Y B A X, LB LT RB RT, VIEW, MENU).
@@ -15,6 +15,9 @@ nintendo_b/ — pelos sítios dos botões (B, em baixo, confirma): nintendo_layo
   "R 1" fica "R" e a "R 2" fica como está (as duas usam o mesmo "R", não dá "ZR"). No comando da ajuda as letras seguem o que cada sítio faz.
 playstation/ — os quatro símbolos, L/R, SELECT e START desenhados de novo (os do jogo ficavam ásperos ao lado dos outros): só com uma opção
   HD ligada; sem HD ficam os ícones do jogo, tal como estão.
+steam/ — o Steam Controller (2026) e a Steam Deck: Y B A X a branco, L1 L2 R1 R2, View e Menu, e a cruz. Desenhos nossos
+  (make_button_icons.py steam), sem logótipos. Sem any-00002213: na coluna CTB o "R1" / "R2" do jogo já é o que está escrito no comando.
+  Sem any-00002653: as páginas de ajuda ficam com o comando do jogo.
 keyboard/ — o molde das teclas (a base e a tampa): o motor escreve em cada uma o nome da tecla que o jogador lhe deu (keymap/quickmenu).
   O ficheiro traz as teclas de origem desenhadas. "Auto" segue o que se está a usar: comando ou teclado.
 

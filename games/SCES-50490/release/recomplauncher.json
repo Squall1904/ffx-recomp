@@ -691,6 +691,12 @@
           "set": {
             "icons": "keyboard"
           }
+        },
+        {
+          "label": "Steam Controller",
+          "set": {
+            "icons": "steam"
+          }
         }
       ],
       "defaults": {

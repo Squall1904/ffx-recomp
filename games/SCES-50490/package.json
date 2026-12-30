@@ -81,6 +81,10 @@
       "to": "assets/buttons/keyboard"
     },
     {
+      "from": "games/SCES-50490/assets/buttons/steam",
+      "to": "assets/buttons/steam"
+    },
+    {
       "from": "games/SCES-50490/assets/letters",
       "to": "assets/letters"
     },
