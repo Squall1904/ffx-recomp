@@ -1,4 +1,5 @@
 #include "spu2.hpp"
+#include "../music_player.hpp"
 
 #include "hw.hpp"
 #include "iop.hpp"
@@ -739,8 +740,8 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
-// How loud the player wants the music (set_music_level), percent; the second sound side reads the same one
-extern "C" int music_level_wanted();
+music::Player g_song;   // (the game's music from the HD Remaster)
+// How loud the player wants the music (set_music_level), percent; the second sound side reads the same one: music_level_wanted
 int g_music_now = -1;   // how loud it is made: goes over to that 1 a batch, so nothing clicks
 
 // The sound program's table of voices (see Parts), found by what its 48 entries say of themselves: the voice's number and its bit. 0: another sound program
@@ -787,7 +788,9 @@ void tick() {
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     const int music_goal = music_level_wanted();
     g_music_now = g_music_now < 0 ? music_goal : g_music_now + std::clamp(music_goal - g_music_now, -1, 1);
-    const std::uint32_t table = g_music_now != 100 ? voice_table() : 0;
+    const std::uint32_t table = music_wanted() || g_song.active() || g_music_now != 100 ? voice_table() : 0;
+    g_song.look(table, g_parts.part == Part::kAll || g_parts.part == Part::kMusic, kBatch, [](std::uint32_t a) { return ram32(a); });
+    const bool replaced = table && g_song.active();
     for (int c = 0; c < 2; ++c) {
         const Routing route = routing(g_cores[c]);
         std::int16_t noise[kBatch];
@@ -801,7 +804,7 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
-            const int loud = table && counts_as_music(c, i, table) ? g_music_now : 100;
+            const int loud = table && g_music_now != 100 && counts_as_music(c, i, table) ? g_music_now : 100;
             int part_of = 16;
             bool music = false;
             if (g_parts.part != Part::kAll) {
@@ -812,6 +815,7 @@ void tick() {
                 else if (heard ? gain < 16 : gain > 0) gain = static_cast<std::uint8_t>(heard ? gain + 1 : gain - 1);
                 part_of = gain;
             }
+            if (replaced) part_of = std::min(part_of, g_song.keep(c * 24 + i, v.ssa - kStreams[c] >= kStreamWords && counts_as_music(c, i, table), v.key_on));   // (a song in pieces from the disc has no other recording)
             if (part_of < 16 || loud != 100) {
                 std::int32_t dry_alone[kBatch][2] = {}, wet_alone[kBatch][2] = {};
                 render_voice(v, static_cast<unsigned>(i), route, dry_alone, wet_alone, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
@@ -842,6 +846,7 @@ void tick() {
             }
         }
     }
+    g_song.mix(sum[1], kBatch, static_cast<float>(g_music_now) / 100.0f);
     std::int32_t peak_pre[2] = {}, peak_out = 0;  // for the problem report: the loudest sample before and after the master volume
     for (unsigned n = 0; n < kBatch; ++n) {
         std::int32_t mix[2] = {};

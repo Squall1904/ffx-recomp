@@ -913,6 +913,7 @@ void load_keys() {
     if (config.smaa >= 0) g_smaa = config.smaa != 0;
     g_keys.smaa = g_smaa ? 1 : 0;
     if (config.volume >= 0) g_volume = config.volume;
+    ps2::set_music(config.music > 0);
     if (config.music_level >= 0) g_music_level = config.music_level;
     ps2::set_music_level(g_music_level);
     g_keys.volume = g_volume;
@@ -1577,6 +1578,7 @@ void menu_paint(bool show_again) {
         v.vsync = g_vsync_pick;
         v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
+        v.music = g_keys.music > 0;
         v.music_level = g_music_level;
         v.speed = g_speed;
         v.load_choice = load_choice_text();
@@ -2063,6 +2065,14 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[audio] volume %d%%\n", g_volume.load());
         break;
     }
+    case Command::music: {
+        const bool remaster = !(g_keys.music > 0);
+        g_keys.music = remaster ? 1 : 0;
+        ps2::set_music(remaster);
+        rewrite_keys_file([remaster](const std::string &t) { return keymap::with_music(t, remaster); }, "music");
+        std::fprintf(stderr, "[audio] music: %s\n", remaster ? "HD Remaster" : "original");
+        break;
+    }
     case Command::music_level:
         g_music_level = g_keys.music_level = std::clamp(g_music_level + step * 10, 0, 150);
         ps2::set_music_level(g_music_level);
@@ -2298,6 +2308,11 @@ void menu_command(quickmenu::Command c, int step) {
         g_volume = 100;
         g_keys.volume = 100;
         rewrite_keys_file([](const std::string &t) { return keymap::with_volume(t, 100); }, "volume");
+        if (g_keys.music > 0) {
+            g_keys.music = 0;
+            ps2::set_music(false);
+            rewrite_keys_file([](const std::string &t) { return keymap::with_music(t, false); }, "music");
+        }
         if (g_music_level != 100) {
             g_music_level = g_keys.music_level = 100;
             ps2::set_music_level(100);
@@ -2815,8 +2830,14 @@ void menu_test_tick() {
     };
     open_menu("test (PS2_MENU_TEST)");
     shot(0);
-    g_menu.move(5);
-    menu_command(g_menu.choose(), 1);
+    g_menu.move(6);
+    if (ps2::music_available()) {   // Music: the other one, and back
+        menu_command(g_menu.choose(), 1);
+        shot(10);
+        menu_command(g_menu.side(), -1);
+        g_menu.move(1);
+    }
+    menu_command(g_menu.choose(), 1);   // Game options
     shot(1);
     menu_command(g_menu.choose(), 1);   // the first option
     shot(2);

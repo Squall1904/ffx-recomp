@@ -183,6 +183,9 @@ std::uint16_t pad_rumble(int pad = 0);
 void latch_pads_now();
 // How loud the music is, 0 to 150 percent, at once. Only with a sound program whose music is known from its effects (Final Fantasy X's); not the music in films, which is one with their speech.
 void set_music_level(int percent);
+// The game's songs from the HD Remaster (true) or its own, at once; only where the player's copy of them was found (runtime/src/music.cpp).
+void set_music(bool remaster);
+bool music_available();
 void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 // Writes the memory card file if the game changed the card since the last write; call it wherever the game can end. hurry: do not wait
 // long for the card (Ctrl+C, a crash).

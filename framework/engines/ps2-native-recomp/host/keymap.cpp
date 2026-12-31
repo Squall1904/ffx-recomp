@@ -296,6 +296,7 @@ const char *shape_word(int shape) {
 std::string with_shape(const std::string &file_text, int shape) { return with_line(file_text, "shape", std::string("shape = ") + shape_word(shape)); }
 
 std::string with_smaa(const std::string &file_text, bool on) { return with_line(file_text, "smaa", std::string("smaa = ") + (on ? "on" : "off")); }
+std::string with_music(const std::string &file_text, bool remaster) { return with_line(file_text, "music", std::string("music = ") + (remaster ? "remaster" : "original")); }
 std::string with_music_level(const std::string &file_text, int percent) { return with_line(file_text, "musiclevel", "music_level = " + std::to_string(percent)); }
 std::string with_volume(const std::string &file_text, int percent) { return with_line(file_text, "volume", "volume = " + std::to_string(percent)); }
 std::string with_speed(const std::string &file_text, int speed) { return with_line(file_text, "speed", "speed = " + std::to_string(speed)); }
@@ -616,6 +617,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             if (v == "1" || v == "2" || v == "4") config.speed = v[0] - '0';
             else if (v == "6" || v == "8") config.speed = 4;   // 6x is gone (2026-12-18): 4x
             else bad("speed is 1, 2 or 4, ignored");
+            continue;
+        }
+        if (name == "music") {
+            const std::string v = squash(value);
+            if (v == "remaster" || v == "on" || v == "1") config.music = 1;
+            else if (v == "original" || v == "off" || v == "0") config.music = 0;
+            else bad("music is original or remaster, ignored");
             continue;
         }
         if (name == "musiclevel") {
