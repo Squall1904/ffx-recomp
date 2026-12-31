@@ -332,10 +332,13 @@ struct Entry {
     const char *key;
     const char *group_en, *group_pt;
 };
-const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display
+const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display, 4 HDR
     static const std::vector<Entry> kMain = {
         {Command::resume, "F1", "GAME", "JOGO"}, {Command::save, "F5", "", ""}, {Command::load, "F8", "", ""}, {Command::speed, "F6", "", ""},
         {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""},
+#ifdef __APPLE__
+        {Command::hdr_page, "", "", ""},
+#endif
         {Command::controls_page, "", "", ""}, {Command::defaults, "", "", ""}, {Command::restart, "", "", ""}, {Command::quit, "", "", ""}};
     static const std::vector<Entry> kPicture = [] { std::vector<Entry> list = {
         {Command::preset, "", "", ""}, {Command::scale, "", "", ""}, {Command::look, "F2", "", ""}, {Command::aa, "", "", ""}, {Command::sharp_2d, "", "", ""}, {Command::detail, "", "", ""},
@@ -344,12 +347,14 @@ const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 contr
         if (ps2::os::env("PS2_HD_LETTERS_FILE").empty()) list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::hd_letters; }), list.end());
         return list; }();
     static const std::vector<Entry> kDisplay = {
-        {Command::fps60, "", "", ""}, {Command::fullscreen, "F11", "", ""}, {Command::shape, "F3", "", ""}, {Command::vsync, "", "", ""}, {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
+        {Command::fps60, "", "", ""}, {Command::fullscreen, "F11", "", ""}, {Command::shape, "F3", "", ""}, {Command::vsync, "", "", ""},
+        {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
     static const std::vector<Entry> kControls = [] { std::vector<Entry> list = {
         {Command::icons, "", "", ""}, {Command::nintendo, "", "", ""}, {Command::keys, "", "", ""}, {Command::change_keys, "", "", ""}, {Command::back_page, "", "", ""}};
         if (ps2::os::env("PS2_CONFIRM") == "circle") list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::nintendo; }), list.end());   // (window.cpp circle_confirms)
         return list; }();
-    return page == 1 ? kPicture : page == 2 ? kControls : page == 3 ? kDisplay : kMain;
+    static const std::vector<Entry> kHdr = {{Command::hdr, "", "", ""}, {Command::hdr_white, "", "", ""}, {Command::hdr_limit, "", "", ""}, {Command::back_page, "", "", ""}};
+    return page == 4 ? kHdr : page == 1 ? kPicture : page == 2 ? kControls : page == 3 ? kDisplay : kMain;
 }
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 
@@ -381,6 +386,10 @@ std::string label_of(Command c) {
     case Command::fps: return tr("Show FPS", "Mostrar FPS");
     case Command::vram: return tr("Show VRAM", "Mostrar VRAM");
     case Command::vsync: return "V-Sync";
+    case Command::hdr_page: return "HDR";
+    case Command::hdr: return tr("HDR highlights", "Brilhos HDR");
+    case Command::hdr_white: return tr("Paper white", "Brilho do branco");
+    case Command::hdr_limit: return tr("Screen limit", "Limite do ecr\xC3\xA3");
     case Command::speed: return tr("Game speed", "Velocidade do jogo");
     case Command::nintendo: return tr("Nintendo layout (A confirms)", "Disposi\xC3\xA7\xC3\xA3o Nintendo (A confirma)");
     case Command::icons: return tr("Button icons", "\xC3\x8D" "cones dos bot\xC3\xB5" "es");
@@ -407,6 +416,16 @@ std::string value_of(Command c, const Values &v) {
     case Command::look: return v.look;
     case Command::aa: return v.aa;
     case Command::shape: return v.shape;
+    case Command::hdr: {
+        const auto name = [](int p) { return p <= 0 ? std::string(keymap::tr("Off", "Desligado")) : std::to_string(p / 100) + (p % 100 ? "." + std::to_string(p % 100 / 10) : std::string()) + "x"; };
+        if (!v.hdr_screen && v.hdr_next > 0) return name(v.hdr_next) + kDot + keymap::tr("no HDR screen", "sem ecr\xC3\xA3 HDR");
+        return name(v.hdr_next) + (v.hdr_next != v.hdr_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
+    case Command::hdr_white: return std::to_string(v.hdr_white) + "%";
+    case Command::hdr_limit: {
+        const std::string level = std::to_string(v.hdr_limit / 100) + "." + std::to_string(v.hdr_limit % 100 / 10) + std::to_string(v.hdr_limit % 10) + "x";
+        return v.hdr_limit > 0 ? level : std::string(v.hdr_now ? keymap::tr("Not set, press to test", "Por definir, carrega para testar") : keymap::tr("Not set", "Por definir"));
+    }
     case Command::vsync: {
         const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligado") : keymap::tr("Off", "Desligado")); };
         return v.vsync == 1 ? std::string("Auto") + kDot + name(v.vsync_now) : name(v.vsync != 0);
@@ -655,7 +674,7 @@ int Menu::flag_at(int x, int y) const {
 }
 
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0).size());
+    return page_ == Page::keys ? key_rows_ + 2 : page_ == Page::options ? option_rows_ + 1 : static_cast<int>(entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::hdr ? 4 : 0).size());
 }
 
 void Menu::fit() {
@@ -725,14 +744,14 @@ Command Menu::choose() {
         back();
         return Command::none;
     }
-    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
+    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::hdr ? 4 : 0)[static_cast<std::size_t>(selected_)].cmd;
     if (c == Command::back_page) {
         back();
         return c;
     }
-    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page || c == Command::display_page) {
+    if (c == Command::game_options || c == Command::picture_page || c == Command::controls_page || c == Command::display_page || c == Command::hdr_page) {
         main_selected_ = selected_;
-        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : c == Command::display_page ? Page::display : Page::controls;
+        page_ = c == Command::game_options ? Page::options : c == Command::picture_page ? Page::picture : c == Command::display_page ? Page::display : c == Command::hdr_page ? Page::hdr : Page::controls;
         selected_ = 0;
         return c;
     }
@@ -771,8 +790,8 @@ Command Menu::choose() {
 Command Menu::side() const {
     if (page_ == Page::options) return selected_ < option_rows_ ? Command::option_toggle : Command::none;
     if (page_ == Page::keys) return Command::none;
-    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
-    return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
+    const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::hdr ? 4 : 0)[static_cast<std::size_t>(selected_)].cmd;
+    return c == Command::preset || c == Command::hdr || c == Command::hdr_white || c == Command::hdr_limit || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
                                                                                                                                               : Command::none;
 }
 
@@ -1034,9 +1053,9 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     const int margin = u(18), pad = u(26), row_h = u(40), label_px = u(17), value_px = u(16), caption_px = u(12);
     // the widest label and value decide the width (at least 620 units)
     int label_w = 0, value_w = 0;
-    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0;
+    const int page = page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : page_ == Page::hdr ? 4 : 0;
     const std::vector<Entry> &list = entries_of(page);
-    for (int pg = 0; pg < 4; ++pg)   // over all four pages, so that the panel keeps its width from page to page
+    for (int pg = 0; pg < 5; ++pg)   // over all the pages, so that the panel keeps its width from page to page
         for (const Entry &e : entries_of(pg)) {
         label_w = std::max(label_w, t.width(label_of(e.cmd), label_px, true));
         value_w = std::max(value_w, t.width(value_of(e.cmd, values), value_px, true) + (e.cmd == Command::volume ? u(162) : e.cmd == Command::icons ? u(122) : 0));
@@ -1072,7 +1091,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         } else {
             flag_w_ = 0;
         }
-        const std::string title = page == 1 ? keymap::tr("Picture", "Imagem") : page == 2 ? keymap::tr("Controls", "Controlos") : page == 3 ? keymap::tr("Display", "Ecr\xC3\xA3") : keymap::tr("Quick menu", "Menu r\xC3\xA1pido");
+        const std::string title = page == 1 ? keymap::tr("Picture", "Imagem") : page == 2 ? keymap::tr("Controls", "Controlos") : page == 3 ? keymap::tr("Display", "Ecr\xC3\xA3") : page == 4 ? "HDR" : keymap::tr("Quick menu", "Menu r\xC3\xA1pido");
         y += title_line(c, u, margin + pad, page == 0 ? fx_en - u(18) : out.width - margin - pad, y, title, keymap::tr("PAUSED", "EM PAUSA"), true);
         divider(c, u, margin + pad, inner_w - 2 * pad, y);
         y += u(6);
@@ -1114,7 +1133,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 int right = x0 + row_w - u(14) - u(46) - u(14);
                 if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
                     toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
-                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page) {
+                } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page || cmd == Command::hdr_page) {
                     const int rw = t.width(kRight, value_px, true);   // opens a page
                     t.draw(*c, right - rw, mid - t.line_height(value_px) / 2, kRight, value_px, true, lit ? kAccent : kDim);
                 } else if (const std::string value = value_of(cmd, values); !value.empty()) {
@@ -1143,6 +1162,21 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
             if (cmd == Command::load) load_bottom = y + row_h;
             y += row_h;
         }
+        if (page == 4) {   // two lines about the highlighted entry
+            const Command cmd = list[static_cast<std::size_t>(selected_)].cmd;
+            std::string say[2];
+            if (cmd != Command::back_page && !values.hdr_screen) say[0] = keymap::tr("This screen shows nothing brighter than white.", "Este ecr\xC3\xA3 n\xC3\xA3o mostra nada mais claro que o branco.");
+            else if (cmd == Command::hdr) say[0] = keymap::tr("How far highlights go beyond white.", "At\xC3\xA9 onde os brilhos passam do branco.");
+            else if (cmd != Command::back_page && !values.hdr_now) say[0] = keymap::tr("Only with HDR highlights on, from the next start.", "S\xC3\xB3 com os brilhos HDR ligados, no pr\xC3\xB3ximo arranque.");
+            else if (cmd == Command::hdr_white) say[0] = keymap::tr("How bright the whole picture is: text, menus, daylight.", "O brilho de toda a imagem: texto, menus, luz do dia.");
+            else if (cmd == Command::hdr_limit && values.hdr_testing) say[0] = keymap::tr("Raise it until the circle just disappears, then go to another line.", "Aumenta at\xC3\xA9 o c\xC3\xADrculo desaparecer, depois muda de linha."), say[1] = keymap::tr("If the TV has an HGiG setting, use it.", "Se a TV tiver o modo HGiG, usa-o.");
+            else if (cmd == Command::hdr_limit) say[0] = keymap::tr("How bright this screen can go. Left or right shows a test picture.", "At\xC3\xA9 onde este ecr\xC3\xA3 chega. Esquerda ou direita mostra um teste.");
+            y += u(6);
+            for (const std::string &line : say) {
+                if (c && !line.empty()) t.draw(*c, x0 + u(18), y, line, u(14), false, kValue);
+                y += t.line_height(u(14)) + u(2);
+            }
+        }
         // the chosen quick save's picture, over the lines under Quick load while that line is highlighted (they are not in use then)
         if (c && load_bottom >= 0 && list[static_cast<std::size_t>(selected_)].cmd == Command::load && !values.load_thumb.empty() && values.load_thumb_w > 0 && values.load_thumb_h > 0 &&
             values.load_thumb.size() >= static_cast<std::size_t>(values.load_thumb_w) * values.load_thumb_h) {
@@ -1167,7 +1201,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     out.x = 0;
     out.y = 0;
     out.height = layout(nullptr);
-    out.x = std::max(0, (window_width - out.width) / 2);
+    out.x = std::max(0, (window_width - out.width) / (page == 4 ? 40 : 2));   // the HDR page at the left: the picture it changes stays in sight
     out.y = std::max(0, (window_height - out.height) / 2);
     out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
     Canvas canvas{out};

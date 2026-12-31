@@ -115,6 +115,16 @@ WGPUInstance g_instance = nullptr;
 WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
+float g_hdr_want = 1.0f, g_hdr_peak = 1.0f;   // set_hdr; what the window took (the surface then has 16-bit floats)
+// set_hdr_look, changed while the game runs: how far highlights go (0: as set_hdr said), how bright the game's white is, the most the screen can show (0: not known) and the test
+// picture that finds it (its shape's light, 0: the game is shown; how bright the area around it is). All in the screen's whites.
+std::atomic<float> g_hdr_now{0.0f}, g_hdr_white{1.0f}, g_hdr_limit{0.0f}, g_hdr_test{0.0f}, g_hdr_test_top{1.0f};
+struct HdrLook { float top, white; };
+HdrLook hdr_look() {   // what the picture may go up to before `white` makes it brighter
+    if (g_hdr_peak <= 1.0f) return {1.0f, 1.0f};
+    const float now = g_hdr_now, limit = g_hdr_limit, white = limit > 0.0f ? std::min(g_hdr_white.load(), limit) : g_hdr_white.load(), top = (now > 1.0f ? now : g_hdr_peak);
+    return {limit > 0.0f ? std::max(1.0f, std::min(top, limit / white)) : top, white};
+}
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
 // V-Sync (set_vsync: keys.ini "vsync", the quick menu and the launcher; on): no picture is cut in two on the screen. Mailbox where the surface offers it: at each refresh the newest whole picture, and
 // nothing waits. A card without it (AMD's Vulkan driver on Windows offers Immediate, Fifo and FifoRelaxed) got Immediate until 1.0.13, and tore (a player, 27/12): it gets Fifo now, one picture at each
@@ -187,6 +197,15 @@ std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
 std::uint32_t g_sharp_2d = 1;
 bool g_scale_edges = true;  // PS2_SCALE_EDGES=0: upscaled 2D pieces drawn as triangles may read past their texels (EDGE_CLAMP in gs.wgsl)
 
+// HDR (gs.wgsl OVER): the light above 255 is kept in a second half of the graphics memory and of the shown pictures. Only with HDR on, or with PS2_HDR_KEEP=1 (tests:
+// kept without an HDR window)
+bool over_on() {
+    static const bool on = g_hdr_want > 1.0f || os::env("PS2_HDR_KEEP") == "1";
+    return on;
+}
+std::uint32_t over_words(std::uint32_t scale) { return over_on() ? (1u << 20) * scale * scale : 0; }
+std::array<bool, 512> g_over_pages{};   // the 8 KB pages some picture with such light was drawn into since the start: the others have none, so copies of the memory leave them out (gpu_copy)
+std::uint64_t vram_held() { return (4ull << 20) * g_scale * g_scale * (over_on() ? 2 : 1); }
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
 
 bool g_timestamps = false;
@@ -8364,12 +8383,14 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     bool small = small_copies_on() && prims <= 4096;   // every shape that reads what the batch writes says which pixels it reads
     const std::uint32_t *small_fmt = nullptr;
     g_copy_rects.clear();
+    std::uint32_t light = 0;   // some shape reads colour: the copy takes the light above 255 too (gs.wgsl OVER; what reads only the upper byte has no use for it)
     Range shared;
     for (std::uint32_t i = 0; i < prims; ++i) {
         const std::uint32_t *rec = b.prims.data() + i * kPrimWords;
         const std::uint32_t *setup = b.setups.data() + rec[0] * kSetupWords;
         const std::uint32_t *mip = b.any_mip && (rec[0] + 1) * kMipWords <= b.mips.size() ? b.mips.data() + rec[0] * kMipWords : nullptr;
         const std::uint32_t top = mip ? mip_top_of(mip) : 0u;
+        if ((setup[0] & 2u) && setup[14] <= PSMCT24) light = 1;
         if (!(setup[0] & 2u) || (!top && reads_own_word(rec, setup))) continue;
         int u0, v0, u1, v1;
         if (top) {  // a shape that reads mip levels: the whole of every level it can reach (mip_range), never a rectangle of pages
@@ -8436,11 +8457,11 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
                 }
                 const std::uint32_t few = pixels * g_scale * g_scale;
                 if (n && static_cast<std::uint64_t>(few) * 4 <= static_cast<std::uint64_t>(words) * 3) {
-                    dispatch_linear(kSnapshot, few, push_params({lo, few, stride, run, n, arena_append(table, sizeof table)}));
+                    dispatch_linear(kSnapshot, few, push_params({lo, few, stride, run, n, arena_append(table, sizeof table), light}));
                     return few;
                 }
             }
-            dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
+            dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run, 0, 0, light}));
             return words;
         }
     }
@@ -8449,7 +8470,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
     if (hi <= lo) return 0;
     stride = run = hi - lo;
     const std::uint32_t words = (hi - lo) * g_scale * g_scale;
-    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run}));
+    dispatch_linear(kSnapshot, words, push_params({lo, words, stride, run, 0, 0, light}));
     return words;
 }
 
@@ -8700,6 +8721,10 @@ void flush_batch() {
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
         job->command = static_cast<std::uint32_t>(g_commands.size() - 1);
+    }
+    if (over_on() && b.fpsm != PSMCT16 && b.fpsm != PSMCT16S) {   // (gs.wgsl plot: these keep none)
+        const Range r = pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy);
+        for (std::uint64_t at = r.lo; at < r.hi; at += 8192) g_over_pages[(at >> 13) & 511u] = true;
     }
     mark_rendered(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy));
     mark_high(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), b.fpsm);
@@ -9634,7 +9659,7 @@ void make_blit_group() {
     be[0].size = WGPU_WHOLE_SIZE;
     be[1].binding = 1;
     be[1].buffer = g_blit_params;
-    be[1].size = 32;
+    be[1].size = 48;
     be[2].binding = 2;
     be[2].buffer = smaa::buffer ? smaa::buffer : smaa::dummy;
     be[2].size = WGPU_WHOLE_SIZE;
@@ -9708,6 +9733,7 @@ void fill_blit(const std::uint32_t raw[8], std::uint32_t out[16]) {
     out[2] = 2 * f + slot * f;
     out[3] = 2 * f + (1 - slot) * f;
     if (!(smaa::last_ran && smaa::last_w == w && smaa::last_h == h)) out[4] &= ~3u;  // the other result is not the last picture's
+    out[4] = (out[4] & 15u) | raw[2] << 4;   // (where the picture itself is: its light above white is still read there, blit.wgsl over_texel)
     smaa::last_blend = out[4];
     out[7] |= 16u;
     const std::uint32_t params[8] = {w, h, raw[2], out[2], f, 0u, 0u, 1u};
@@ -9819,10 +9845,76 @@ void film_ahead() {
     else film::rest();
 }
 
+// The test picture that finds how bright the screen can go (F1 > HDR > Screen limit): on black, an area as bright as can be asked for, with a circle at the level that is tried. Once the level is
+// beyond what the screen can show both look the same, and the circle is gone. It lies at the right, beside the menu, on a tenth of the screen (an OLED dims larger bright areas).
+namespace hdrtest {
+WGPURenderPipeline pipeline = nullptr;
+WGPUBuffer params = nullptr;
+WGPUBindGroup group = nullptr;
+constexpr const char *kShader = R"(
+struct Test { level: f32, top: f32, width: f32, height: f32 };
+@group(0) @binding(0) var<uniform> test: Test;
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let side = sqrt(0.1 * test.width * test.height);
+    let p = (at.xy - vec2<f32>(test.width * 0.78, test.height * 0.5)) / side;
+    var light = 0.0;
+    if (max(abs(p.x), abs(p.y)) < 0.5) { light = select(test.top, test.level, length(p) < 0.25); }
+    return vec4<f32>(vec3<f32>(pow(light, 1.0 / 2.2)), 1.0);
+}
+)";
+bool ready() {
+    if (pipeline) return true;
+    static bool tried = false;
+    if (std::exchange(tried, true)) return false;
+    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = view(kShader);
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &source.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = g_surface_format;
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.module = module, fragment.entryPoint = view("fs"), fragment.targetCount = 1, fragment.targets = &color;
+    WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rd.vertex.module = module, rd.vertex.entryPoint = view("vs"), rd.fragment = &fragment;
+    pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);   // (its layout is the shader's own)
+    wgpuShaderModuleRelease(module);
+    if (!pipeline) return false;
+    params = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
+    be.binding = 0, be.buffer = params, be.size = 16;
+    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
+    bd.layout = layout, bd.entryCount = 1, bd.entries = &be;
+    group = wgpuDeviceCreateBindGroup(g_device, &bd);
+    wgpuBindGroupLayoutRelease(layout);
+    return true;
+}
+void draw(WGPURenderPassEncoder rp, float w, float h) {
+    const float words[4] = {g_hdr_test, g_hdr_test_top, w, h};
+    wgpuQueueWriteBuffer(g_queue, params, 0, words, sizeof words);
+    wgpuRenderPassEncoderSetViewport(rp, 0.0f, 0.0f, w, h, 0.0f, 1.0f);
+    wgpuRenderPassEncoderSetPipeline(rp, pipeline);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+}
+}  // namespace hdrtest
 // The picture onto the window's texture: the blit (blit.wgsl) and the overlay panel, one render pass. With `pipeline` (PS2_BLIT_CHECK)
 // that present pass instead of g_blit, and no overlay.
 void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr) {
     if (!pipeline) film::encode(enc, true), encode_smaa(enc);
+    if (g_hdr_peak > 1.0f) {   // (before the submit, so it counts for this picture)
+        const HdrLook look = hdr_look();
+        const float words[4] = {look.top, look.white, 0.0f, 0.0f};
+        wgpuQueueWriteBuffer(g_queue, g_blit_params, 32, words, sizeof words);
+    }
+    const bool test = !pipeline && g_hdr_peak > 1.0f && g_hdr_test > 0.0f && hdrtest::ready();
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = view;
     color.loadOp = WGPULoadOp_Clear;
@@ -9840,6 +9932,7 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
     wgpuRenderPassEncoderSetPipeline(rp, pipeline ? pipeline : g_blit);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    if (test) hdrtest::draw(rp, w, h);
     if (!pipeline && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -9857,7 +9950,7 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
 // Runs after a profiled submit has finished, so the picture and present()'s parameters are the ones the window just got.
 void blit_check() {
     const std::uint32_t w = g_surface_width, h = g_surface_height;
-    if (!g_blit_ref || !w || !h) return;
+    if (!g_blit_ref || !w || !h || g_hdr_peak > 1.0f) return;
     const std::uint32_t row = (w * 4 + 255) / 256 * 256;
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.size = {w, h, 1};
@@ -10197,7 +10290,8 @@ void present_shot(bool again = false) {
     const std::uint32_t w = g_surface_width, h = g_surface_height;
     if (!w || !h) return;
     post::drain();
-    const std::uint32_t row = (w * 4 + 255) / 256 * 256;
+    const bool half = g_surface_format == WGPUTextureFormat_RGBA16Float;   // (HDR: the picture up to white goes into the .ppm, all of it into a .f16 beside it: 4 half floats a pixel)
+    const std::uint32_t row = (w * (half ? 8 : 4) + 255) / 256 * 256;
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.size = {w, h, 1};
     td.format = g_surface_format;
@@ -10239,6 +10333,20 @@ void present_shot(bool again = false) {
             std::vector<std::uint8_t> line(static_cast<std::size_t>(w) * 3);
             for (std::uint32_t y = 0; y < h; ++y) {
                 const std::uint8_t *p = b + static_cast<std::size_t>(row) * y;
+                if (half) {
+                    static std::FILE *raw = nullptr;
+                    if (!y) raw = os::open(path + ".f16", "wb");
+                    if (raw) std::fwrite(p, 8, w, raw);
+                    if (raw && y + 1 == h) std::fclose(raw), raw = nullptr;
+                    const auto *q = reinterpret_cast<const std::uint16_t *>(p);
+                    for (std::uint32_t x = 0; x < w * 3; ++x) {
+                        const std::uint32_t v = q[x / 3 * 4 + x % 3], e = v >> 10 & 31u;
+                        const float f1 = v & 0x8000u ? 0.0f : e ? std::ldexp(static_cast<float>(1024u + (v & 1023u)), static_cast<int>(e) - 25) : std::ldexp(static_cast<float>(v & 1023u), -24);
+                        line[x] = static_cast<std::uint8_t>(std::lround(std::min(f1, 1.0f) * 255.0f));
+                    }
+                    std::fwrite(line.data(), 1, line.size(), out);
+                    continue;
+                }
                 for (std::uint32_t x = 0; x < w; ++x) {
                     line[x * 3 + 0] = p[x * 4 + (bgra ? 2 : 0)];
                     line[x * 3 + 1] = p[x * 4 + 1];
@@ -11062,6 +11170,17 @@ void bench_run() {
     std::vector<std::uint32_t> vram(static_cast<std::size_t>(kMemorySize / 4) * g_scale * g_scale);
     read_back(g_vram, vram.size() * 4, vram.data());
     std::fprintf(stderr, "[bench] memory after the frame: hash %016llx\n", static_cast<unsigned long long>(fnv_hash(vram, 0, vram.size())));
+    if (over_on()) {   // the light above 255 beside it (gs.wgsl OVER)
+        read_back(g_vram, vram.size() * 4, vram.data(), vram.size() * 4);
+        std::size_t lit = 0, pages = 0, missed = 0;
+        for (std::size_t p = 0, n = vram.size() / 512; p < 512; ++p) {
+            std::size_t here = 0;
+            for (std::size_t i = p * n; i < (p + 1) * n; ++i) here += vram[i] != 0;
+            lit += here, pages += here != 0;
+            missed += here && !g_over_pages[p];
+        }
+        std::fprintf(stderr, "[bench] light above 255: hash %016llx, %zu samples in %zu pages, %zu of them not marked\n", static_cast<unsigned long long>(fnv_hash(vram, 0, vram.size())), lit, pages, missed);
+    }
     if (const std::string path = os::env("PS2_GPU_BENCH_DUMP"); !path.empty()) {
         if (std::FILE *f = os::open(path.c_str(), "wb")) {
             std::fwrite(vram.data(), 4, vram.size(), f);
@@ -11837,7 +11956,7 @@ bool init(Mode m) {
     g_split = g_split_wanted && (g_tile == 4 || g_tile == 8);
     g_split_why = split_intel_default ? "Intel default; PS2_GPU_STRIPS=0 turns it off" : "PS2_GPU_STRIPS=2";
     g_field_words = (1u << 19) * g_scale * g_scale;
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_vram = make_buffer(vram_held(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
     g_swizzle = tables;
@@ -11845,7 +11964,7 @@ bool init(Mode m) {
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
-    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words + 2ull * over_words(g_scale)) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     init_tex_overrides();
     load_mods();
@@ -12147,6 +12266,7 @@ static bool compile_pipelines() {
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_upfast, "UPSCALED_FAST", upscaled_fast ? 1.0 : 0.0);
         set(has_early, "EARLY_READS", early_reads ? 1.0 : 0.0);
+        set(over_on() && (shader_text.empty() || shader_text.find("override OVER:") != std::string::npos), "OVER", static_cast<double>(over_words(static_cast<std::uint32_t>(scale_of))));
         set(has_half, "SCAN_HALF", scan_half ? 1.0 : 0.0);
         if (light) {
             static const char *const kNames[] = {"L_TEX", "L_FOG", "L_MIN", "L_CELL", "L_RECT", "L_SPRITE", "L_COPY", "L_RAW", "L_NEAR"};   // (kLightTex ...)
@@ -12171,10 +12291,10 @@ static bool compile_pipelines() {
         cd.compute.module = module;
         cd.compute.entryPoint = view(light ? "raster_light" : kEntryPoints[entry]);
         const auto list = constants_of(mip, strips, variant, add, layer, light, ahead);
-        WGPUConstantEntry constants[32];
+        WGPUConstantEntry constants[40];
         std::size_t count = 0;
         for (const auto &[key, value] : list) {
-            if (count >= 32) break;
+            if (count >= 40) break;
             constants[count] = WGPU_CONSTANT_ENTRY_INIT;
             constants[count].key = view(key);
             constants[count].value = value;
@@ -16012,7 +16132,14 @@ void gpu_copy(WGPUBuffer from, WGPUBuffer to) {
     const bool later = post::ahead();   // (the thread that hands the work over does this too, in its order)
     if (!later) post::drain();
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
-    wgpuCommandEncoderCopyBufferToBuffer(enc, from, 0, to, 0, static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale);
+    const std::uint64_t all = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, page = all / 512;
+    wgpuCommandEncoderCopyBufferToBuffer(enc, from, 0, to, 0, all);
+    for (std::size_t at = 0; over_on() && at < 512;) {   // (the light above 255 beside it: only where there can be some)
+        std::size_t end = at;
+        while (end < 512 && g_over_pages[end]) ++end;
+        if (end > at) wgpuCommandEncoderCopyBufferToBuffer(enc, from, all + at * page, to, all + at * page, (end - at) * page);
+        at = end + 1;
+    }
     if (later) { post::slot(post::kJobs).enc = enc, post::go(); return; }
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
     wgpuQueueSubmit(g_queue, 1, &cmd);
@@ -16026,7 +16153,7 @@ void make_buffers() {
     if (g_scale_of == g_scale && g_buf[0]) return;
     for (WGPUBuffer &b : g_buf) {
         if (b) wgpuBufferRelease(b);
-        b = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
+        b = make_buffer(vram_held(), WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
     }
     g_scale_of = g_scale;
     forget();
@@ -17900,6 +18027,10 @@ bool attach_surface(const SurfaceTarget &target) {
             g_surface_format = caps.formats[i];
             break;
         }
+    g_hdr_peak = 1.0f;
+    for (std::size_t i = 0; g_hdr_want > 1.0f && over_on() && i < caps.formatCount; ++i)   // (over_on: the light above white was kept from the start, or there is none to show)
+        if (caps.formats[i] == WGPUTextureFormat_RGBA16Float) g_surface_format = caps.formats[i], g_hdr_peak = g_hdr_want;
+    if (g_hdr_want > 1.0f) std::fprintf(stderr, g_hdr_peak > 1.0f ? "[gpu] HDR: highlights up to %.1f times white\n" : "[gpu] HDR: the window does not take it (asked for %.1f)\n", static_cast<double>(g_hdr_want));
     g_offers.assign(caps.presentModes, caps.presentModes + caps.presentModeCount);
     choose_present_mode();
     // PS2_FRAME_LATENCY=1..8 sets how many pictures the swap chain keeps in flight (experiments, docs/speed.md); the log line below says what is used.
@@ -17961,6 +18092,9 @@ bool attach_surface(const SurfaceTarget &target) {
     fragment.entryPoint = view("fs");
     fragment.targetCount = 1;
     fragment.targets = &color;
+    WGPUConstantEntry peak = WGPU_CONSTANT_ENTRY_INIT;
+    peak.key = view("HDR_PEAK"), peak.value = g_hdr_peak;
+    if (g_hdr_peak > 1.0f) fragment.constantCount = 1, fragment.constants = &peak;
     WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     rd.layout = pipeline_layout;
     rd.vertex.module = module;
@@ -17989,7 +18123,7 @@ bool attach_surface(const SurfaceTarget &target) {
         std::fprintf(stderr, "[gpu] blit check against %s (%zu bytes)%s\n", path.c_str(), ref_text.size(), g_blit_ref ? "" : ": not made");
     }
     wgpuPipelineLayoutRelease(pipeline_layout);
-    if (!g_blit_params) g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!g_blit_params) g_blit_params = make_buffer(48, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     make_blit_group();
     return g_blit != nullptr;
 }
@@ -18248,8 +18382,8 @@ void set_scale(std::uint32_t new_scale) {
     if (g_vram) wgpuBufferRelease(g_vram);
     if (g_scratch) wgpuBufferRelease(g_scratch);
     if (g_readback) wgpuBufferRelease(g_readback);
-    g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
-    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_vram = make_buffer(vram_held(), WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
+    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words + 2ull * over_words(g_scale)) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
 
     rebuild_group();
@@ -18883,6 +19017,13 @@ std::string adapter_name() { return g_adapter_name; }
 void set_detail(bool on) { g_detail.store(on, std::memory_order_relaxed); }
 void set_letters(int pick) { g_letters_slim.store(pick == 2, std::memory_order_relaxed), g_letters_shown.store(pick != 0, std::memory_order_relaxed); }   // 0 the game's own, 1 ours, 2 ours in the other design
 bool letters_loaded() { return g_letters_loaded.load(std::memory_order_relaxed); }
+void set_hdr(float peak) { g_hdr_want = peak; }
+bool hdr_on() { return g_hdr_peak > 1.0f; }
+void set_hdr_look(float peak, float white, float limit, float test, float top) {
+    if (g_hdr_now == peak && g_hdr_white == white && g_hdr_limit == limit && g_hdr_test == test && g_hdr_test_top == top) return;
+    g_hdr_now = peak, g_hdr_white = white, g_hdr_limit = limit, g_hdr_test = test, g_hdr_test_top = top;
+    ++g_picture_epoch;   // (shown at once, also while the menu holds the game)
+}
 void set_mods(bool shown) { g_mods_shown.store(shown, std::memory_order_relaxed); }
 std::uint32_t mods_loaded() { return g_mods_loaded.load(std::memory_order_relaxed); }
 }  // namespace ps2::gs::gpu

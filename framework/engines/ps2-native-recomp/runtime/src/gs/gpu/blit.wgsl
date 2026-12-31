@@ -15,6 +15,7 @@ struct Blit {
     out_width: u32,
     out_height: u32,
     options: u32,
+    hdr: vec4<f32>,   // (gpu.cpp hdr_words) how far highlights go and how bright white is, against the screen's white; -, -
 }
 
 @group(0) @binding(0) var<storage, read> pixels: array<u32>;
@@ -328,6 +329,21 @@ fn temporal(uv: vec2<f32>, c: vec3<f32>) -> vec3<f32> {
     return mix(c, clamp(p, lo, hi), TEMPORAL_MIX);
 }
 
+// HDR (keys.ini hdr): how many times brighter than white the brightest part of the picture may be; 1: no HDR, and the picture is as it was. The light above 255 that the
+// renderer kept (gs.wgsl OVER) lies a quarter of `pixels` after the picture (the renderer's scratch buffer, whose size goes with the resolution).
+override HDR_PEAK: f32 = 1.0;
+fn over_texel(x: i32, y: i32) -> vec3<f32> {
+    let picture = select(base_now, blit.blend >> 4u, (blit.options & 16u) != 0u);   // (with SMAA base_now is a place in smaa_view)
+    let v = pixels[picture + arrayLength(&pixels) / 4u + u32(clamp(y, 0, i32(blit.height) - 1)) * blit.width + u32(clamp(x, 0, i32(blit.width) - 1))];
+    return vec3<f32>(f32(v & 1023u), f32((v >> 10u) & 1023u), f32((v >> 20u) & 1023u)) / 255.0;
+}
+fn over_scene(uv: vec2<f32>) -> vec3<f32> {
+    let p = uv * vec2<f32>(f32(blit.width), f32(blit.height)) - 0.5;
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    return mix(mix(over_texel(i.x, i.y), over_texel(i.x + 1, i.y), f.x), mix(over_texel(i.x, i.y + 1), over_texel(i.x + 1, i.y + 1), f.x), f.y);
+}
+
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     base_now = blit.current;
@@ -338,7 +354,18 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     }
     var c = look_at(uv);
     if ((blit.options & 8u) != 0u && (blit.blend & 3u) == 2u) { c = temporal(uv, c); }
-    return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    c = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (HDR_PEAK > 1.0) {   // each colour as bright as the game drew it, coming up to blit.hdr.x gently. Where nothing was cut off it is as it was (a shape cut off at white and then mixed in half transparent is brighter too, though below white)
+        let over = over_scene(uv);
+        if (any(over > vec3<f32>(0.0))) {
+            let light = pow(c + over, vec3<f32>(2.2));
+            let room = max(blit.hdr.x - 1.0, 0.001);
+            let high = 1.0 + room * (1.0 - exp(-max(light - 1.0, vec3<f32>(0.0)) / room));
+            c = pow(select(light, high, light > vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        }
+        if (blit.hdr.y != 1.0) { c = c * pow(blit.hdr.y, 1.0 / 2.2); }   // (paper white: all of it brighter or darker, as light)
+    }
+    return vec4<f32>(c, 1.0);
 }
 
 // ---- SMAA (option bit 4) ---------------------------------------------------------------------------------------------------------------
