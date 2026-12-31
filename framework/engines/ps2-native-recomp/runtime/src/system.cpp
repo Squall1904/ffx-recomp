@@ -2224,6 +2224,14 @@ int run() {
 }
 
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return gs::display(rgba, width, height); }
+#ifdef PS2_GPU
+namespace gs::gpu { void set_hdr(float peak); bool hdr_on(); }
+void set_hdr(float peak) { gs::gpu::set_hdr(peak); }
+bool hdr_on() { return gs::gpu::hdr_on(); }
+#else
+void set_hdr(float) {}
+bool hdr_on() { return false; }
+#endif
 bool attach_window(const WindowTarget &t) { return gs::attach_window(static_cast<int>(t.kind), t.display, t.window, t.surface, t.selector, t.width, t.height); }
 void resize_window(std::uint32_t width, std::uint32_t height) { gs::resize_window(width, height); }
 bool present_frame() { return gs::present(); }

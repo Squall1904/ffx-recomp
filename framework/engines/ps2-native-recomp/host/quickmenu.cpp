@@ -344,7 +344,11 @@ const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 contr
         if (ps2::os::env("PS2_HD_LETTERS_FILE").empty()) list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::hd_letters; }), list.end());
         return list; }();
     static const std::vector<Entry> kDisplay = {
-        {Command::fps60, "", "", ""}, {Command::fullscreen, "F11", "", ""}, {Command::shape, "F3", "", ""}, {Command::vsync, "", "", ""}, {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
+        {Command::fps60, "", "", ""}, {Command::fullscreen, "F11", "", ""}, {Command::shape, "F3", "", ""}, {Command::vsync, "", "", ""},
+#ifdef __APPLE__
+        {Command::hdr, "", "", ""},
+#endif
+        {Command::fps, "\xC2\xAB", "", ""}, {Command::vram, "", "", ""}, {Command::back_page, "", "", ""}};
     static const std::vector<Entry> kControls = [] { std::vector<Entry> list = {
         {Command::icons, "", "", ""}, {Command::nintendo, "", "", ""}, {Command::keys, "", "", ""}, {Command::change_keys, "", "", ""}, {Command::back_page, "", "", ""}};
         if (ps2::os::env("PS2_CONFIRM") == "circle") list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::nintendo; }), list.end());   // (window.cpp circle_confirms)
@@ -381,6 +385,7 @@ std::string label_of(Command c) {
     case Command::fps: return tr("Show FPS", "Mostrar FPS");
     case Command::vram: return tr("Show VRAM", "Mostrar VRAM");
     case Command::vsync: return "V-Sync";
+    case Command::hdr: return "HDR";
     case Command::speed: return tr("Game speed", "Velocidade do jogo");
     case Command::nintendo: return tr("Nintendo layout (A confirms)", "Disposi\xC3\xA7\xC3\xA3o Nintendo (A confirma)");
     case Command::icons: return tr("Button icons", "\xC3\x8D" "cones dos bot\xC3\xB5" "es");
@@ -407,6 +412,11 @@ std::string value_of(Command c, const Values &v) {
     case Command::look: return v.look;
     case Command::aa: return v.aa;
     case Command::shape: return v.shape;
+    case Command::hdr: {
+        const auto name = [](int p) { return p <= 0 ? std::string(keymap::tr("Off", "Desligado")) : std::to_string(p / 100) + (p % 100 ? "." + std::to_string(p % 100 / 10) : std::string()) + "x"; };
+        if (!v.hdr_screen && v.hdr_next > 0) return name(v.hdr_next) + kDot + keymap::tr("no HDR screen", "sem ecr\xC3\xA3 HDR");
+        return name(v.hdr_next) + (v.hdr_next != v.hdr_now ? std::string(kDot) + keymap::tr("next start", "pr\xC3\xB3ximo arranque") : "");
+    }
     case Command::vsync: {
         const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligado") : keymap::tr("Off", "Desligado")); };
         return v.vsync == 1 ? std::string("Auto") + kDot + name(v.vsync_now) : name(v.vsync != 0);
@@ -772,7 +782,7 @@ Command Menu::side() const {
     if (page_ == Page::options) return selected_ < option_rows_ ? Command::option_toggle : Command::none;
     if (page_ == Page::keys) return Command::none;
     const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
-    return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
+    return c == Command::preset || c == Command::hdr || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
                                                                                                                                               : Command::none;
 }
 

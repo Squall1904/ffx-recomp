@@ -258,14 +258,44 @@ fn store(l: Loc, k: u32, value: u32) {
     store_diff(l, k, (atomicLoad(&vram[w]) >> l.shift) & l.mask, value);
 }
 
+// HDR: the light a sample of the picture has above 255, which the console cuts off, is kept beside the picture: word w of the graphics memory
+// has it at w + OVER (red, green, blue, 10 bits each, in steps of the picture's own). The picture itself is the same to the bit. 0: not kept.
+override OVER: u32 = 0u;
+var<private> tap_over: vec3<i32> = vec3<i32>(0);   // that light of the last read of a picture the GS drew
+fn over_open(v: u32) -> vec3<i32> { return vec3<i32>(vec3<u32>(v & 1023u, (v >> 10u) & 1023u, (v >> 20u) & 1023u)); }
+fn over_pack(v: vec3<i32>) -> u32 {
+    let c = vec3<u32>(clamp(v, vec3<i32>(0), vec3<i32>(1023)));
+    return c.x | (c.y << 10u) | (c.z << 20u);
+}
+fn over_store(at: u32, v: u32) {
+    if (atomicLoad(&vram[at + OVER]) != v) {
+        atomicStore(&vram[at + OVER], v);
+    }
+}
+fn over_mix(a: u32, b: u32, c: u32, d: u32, fx: f32, fy: f32) -> vec3<i32> {
+    if ((a | b | c | d) == 0u) {
+        return vec3<i32>(0);
+    }
+    return vec3<i32>(mix(mix(vec3<f32>(over_open(a)), vec3<f32>(over_open(b)), fx), mix(vec3<f32>(over_open(c)), vec3<f32>(over_open(d)), fx), fy));
+}
+// (what the processor uploads has none)
+fn over_clear(psm: u32, at: u32) {
+    if (OVER != 0u && (psm <= PSMCT16 || psm == PSMCT16S)) {
+        over_store(at, 0u);
+    }
+}
+
 fn write_sample(psm: u32, bp: u32, bw: u32, x: u32, y: u32, k: u32, value: u32) {
-    store(locate(psm, bp, bw, x, y), k, value);
+    let l = locate(psm, bp, bw, x, y);
+    store(l, k, value);
+    over_clear(psm, l.word * SCALE * SCALE + k);
 }
 
 fn write_pixel(psm: u32, bp: u32, bw: u32, x: u32, y: u32, value: u32) {
     let l = locate(psm, bp, bw, x, y);
     for (var k = 0u; k < SCALE * SCALE; k = k + 1u) {
         store(l, k, value);
+        over_clear(psm, l.word * SCALE * SCALE + k);
     }
 }
 
@@ -630,6 +660,7 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
         film = ((prm(20u + page / 32u) >> (page % 32u)) & 1u) != 0u && display_one_colour(psm, tx, ty);
     }
     var c = 0u;
+    var over = 0u;
     if (film) {
         c = display_smooth(psm, gid.x, sy);
     } else {
@@ -638,6 +669,9 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
             c = ((c & 0x1Fu) << 3u) | ((c & 0x3E0u) << 6u) | ((c & 0x7C00u) << 9u);
         }
         c = c | 0xFF000000u;
+        if (OVER != 0u && psm <= PSMCT24) {
+            over = atomicLoad(&vram[locate(psm, prm(0u), prm(1u), tx, ty).word * SCALE * SCALE + (sy % SCALE) * SCALE + gid.x % SCALE + OVER]);
+        }
     }
     // The second read circuit (prm 9..18): its rectangle goes over the picture of the main one (PMODE ALP is 0xFF, all of it shows).
     if (prm(9u) != 0u) {
@@ -654,11 +688,20 @@ fn display(@builtin(global_invocation_id) gid: vec3<u32>) {
                 o = ((o & 0x1Fu) << 3u) | ((o & 0x3E0u) << 6u) | ((o & 0x7C00u) << 9u);
             }
             c = o | 0xFF000000u;
+            over = 0u;
+            if (OVER != 0u && opsm <= PSMCT24) {
+                over = atomicLoad(&vram[locate(opsm, prm(10u), prm(11u), prm(13u) + u32(lx) / SCALE, prm(14u) + oy / SCALE).word * SCALE * SCALE + (oy % SCALE) * SCALE + u32(lx) % SCALE + OVER]);
+            }
         }
     }
     // DISPLAY allows pictures up to 2048 x 2048, more than a field's area of `scratch` holds: never write past its end
     let at = prm(8u) + gid.y * w + gid.x;
-    if (at < arrayLength(&scratch)) {
+    if (OVER != 0u) {   // (scratch: OVER words of copies, OVER words of the two fields, the fields' light, the copies' light)
+        if (at < 2u * OVER) {
+            scratch[at] = c;
+            scratch[at + OVER] = over;
+        }
+    } else if (at < arrayLength(&scratch)) {
         scratch[at] = c;
     }
 }
@@ -1087,6 +1130,15 @@ fn spread_y(y: u32) -> u32 {
     return ((y & 1u) << 1u) | ((y & 6u) << 3u) | ((y & 8u) << 4u) | ((y & 16u) << 5u);
 }
 
+// The light above 255 of the sample tap32 reads
+fn tap32_over(page: u32, n: u32, k: u32) -> u32 {
+    let word = ((page + (n << 2u)) & 0x3FFFFFu) >> 2u;
+    if (in_snapshot(word)) {
+        return scratch[(word - snapshot_lo) * SCALE * SCALE + k + 3u * OVER];
+    }
+    return atomicLoad(&vram[word * SCALE * SCALE + k + OVER]);
+}
+
 fn tap32(s: Setup, page: u32, n: u32, k: u32) -> u32 {
     let word = ((page + (n << 2u)) & 0x3FFFFFu) >> 2u;
     var raw = 0u;
@@ -1246,6 +1298,10 @@ fn sample_upscaled(s: Setup, uin: f32, vin: f32) -> u32 {
         let kb = u32(x1 - tx1 * n);
         let ra = u32(y0 - ty0 * n) * SCALE;
         let rb = u32(y1 - ty1 * n) * SCALE;
+        if (OVER != 0u) {
+            tap_over = over_mix(tap32_over(pxa + pya, nxa | nya, ra + ka), tap32_over(pxb + pya, nxb | nya, ra + kb), tap32_over(pxa + pyb, nxa | nyb, rb + ka),
+                                tap32_over(pxb + pyb, nxb | nyb, rb + kb), u - f32(x0), v - f32(y0));
+        }
         return blend4(tap32(s, pxa + pya, nxa | nya, ra + ka), tap32(s, pxb + pya, nxb | nya, ra + kb), tap32(s, pxa + pyb, nxa | nyb, rb + ka),
                       tap32(s, pxb + pyb, nxb | nyb, rb + kb), u - f32(x0), v - f32(y0));
     }
@@ -1301,16 +1357,21 @@ override LAYER_ONLY: bool = false;
 // long list are shared among workgroups that draw the same tile at the same time.
 override ADD_ONLY: bool = false;
 var<private> add_sum: vec3<i32> = vec3<i32>(0);
+var<private> add_over: vec3<i32> = vec3<i32>(0);
 fn add_end(l: Loc, k: u32) {
     let sum = vec3<u32>(min(add_sum, vec3<i32>(255)));
-    if (all(sum == vec3<u32>(0u))) {
+    if (all(sum == vec3<u32>(0u)) && (OVER == 0u || all(add_over == vec3<i32>(0)))) {
         return;
     }
+    var lost = add_over;
     let w = l.word * SCALE * SCALE + k;
     var old = atomicLoad(&vram[w]);
     loop {
         let c = min(vec3<u32>(old & 0xFFu, (old >> 8u) & 0xFFu, (old >> 16u) & 0xFFu) + sum, vec3<u32>(255u));
         let now = (old & 0xFF000000u) | c.x | (c.y << 8u) | (c.z << 16u);
+        if (OVER != 0u) {
+            lost = add_over + add_sum + vec3<i32>(vec3<u32>(old & 0xFFu, (old >> 8u) & 0xFFu, (old >> 16u) & 0xFFu)) - vec3<i32>(c);
+        }
         if (now == old) {
             break;
         }
@@ -1319,6 +1380,20 @@ fn add_end(l: Loc, k: u32) {
             break;
         }
         old = r.old_value;
+    }
+    if (OVER != 0u && any(lost > vec3<i32>(0))) {
+        var was = atomicLoad(&vram[w + OVER]);
+        loop {
+            let to = over_pack(over_open(was) + lost);
+            if (to == was) {
+                break;
+            }
+            let r = atomicCompareExchangeWeak(&vram[w + OVER], was, to);
+            if (r.exchanged) {
+                break;
+            }
+            was = r.old_value;
+        }
     }
 }
 
@@ -1447,6 +1522,11 @@ fn sample(s: Setup, uin_raw: f32, vin_raw: f32, k: u32) -> u32 {
     }
     let contour = sharp_sprite && CONTOUR_2D && !upscaled_source && !photo && (has(s, F_BILINEAR) || contour_point);
     if (!has(s, F_BILINEAR) && !photo && !contour) {
+        if (OVER != 0u && upscaled_source && s.dec == 0xFFFFFFFFu && s.tpsm <= 1u) {
+            let x = texel_x(s, nearest(uin));
+            let y = texel_y(s, nearest(vin));
+            tap_over = over_open(tap32_over((x >> 6u) * 8192u + s.tf.base + (y >> 5u) * s.tf.per_row * 8192u, spread_x(x) | spread_y(y), k));
+        }
         return fetch(s, nearest(uin), nearest(vin), k);
     }
     if (SCALE > 1u && upscaled_source) {
@@ -1895,6 +1975,8 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
     var g = i32(at.g);
     var b = i32(at.b);
     var a = i32(at.a);
+    var over = vec3<i32>(0);   // the light of the shape above 255 (OVER)
+    tap_over = vec3<i32>(0);
     if (V_TEX && has(s, F_TME)) {
         var u: f32;
         var v: f32;
@@ -1981,6 +2063,16 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         let tb = i32((t >> 16u) & 0xFFu);
         let ta = i32(t >> 24u);
         let tcc = has(s, F_TCC);
+        if (OVER != 0u) {
+            let tfx = mode(s, 20u, 2u);
+            if (tfx == 1u) {
+                over = tap_over;
+            } else {
+                let full = (((vec3<i32>(tr, tg, tb) + tap_over) * vec3<i32>(r, g, b)) >> vec3<u32>(7u)) + vec3<i32>(select(0, a, tfx >= 2u));
+                let shown = min((((vec3<i32>(tr, tg, tb)) * vec3<i32>(r, g, b)) >> vec3<u32>(7u)) + vec3<i32>(select(0, a, tfx >= 2u)), vec3<i32>(255));
+                over = max(full - shown, vec3<i32>(0));
+            }
+        }
         switch mode(s, 20u, 2u) {
             case 0u {
                 r = clamp255((tr * r) >> 7u);
@@ -2024,6 +2116,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         r = (f * r + (255 - f) * fr) >> 8u;
         g = (f * g + (255 - f) * fg) >> 8u;
         b = (f * b + (255 - f) * fb) >> 8u;
+        over = (over * f) >> vec3<u32>(8u);
     }
 
     var write_fb = true;
@@ -2090,6 +2183,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
                 cc = a;
             }
             add_sum = add_sum + ((vec3<i32>(r, g, b) * cc) >> vec3<u32>(select(7u, 8u, half_strength)));
+            if (OVER != 0u) {
+                add_over = add_over + ((over * cc) >> vec3<u32>(select(7u, 8u, half_strength)));
+            }
         }
         return;
     }
@@ -2146,6 +2242,22 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
                 dv = cd;
             }
             var o = (((av - bv) * cc) >> vec3<u32>(7u)) + dv;
+            if (OVER != 0u) {
+                var under = vec3<i32>(0);
+                if (ba == 1u || bb == 1u || bd == 1u) {
+                    under = over_open(atomicLoad(&vram[fl.word * SCALE * SCALE + k + OVER]));
+                }
+                let oa = select(select(vec3<i32>(0), under, ba == 1u), over, ba == 0u);
+                let ob = select(select(vec3<i32>(0), under, bb == 1u), over, bb == 0u);
+                let od = select(select(vec3<i32>(0), under, bd == 1u), over, bd == 0u);
+                over = max((((av + oa - bv - ob) * cc) >> vec3<u32>(7u)) + dv + od - clamp(o, vec3<i32>(0), vec3<i32>(255)), vec3<i32>(0));
+                if (half_strength) {
+                    over = (over + under) >> vec3<u32>(1u);
+                }
+                if (!colclamp) {
+                    over = vec3<i32>(0);
+                }
+            }
             if (colclamp) {
                 o = clamp(o, vec3<i32>(0), vec3<i32>(255));
             } else {
@@ -2162,6 +2274,7 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
             r = r & 0xFF;
             g = g & 0xFF;
             b = b & 0xFF;
+            over = vec3<i32>(0);
         }
         var out_a = u32(a & 0xFF);
         if (has(s, F_FBA)) {
@@ -2170,6 +2283,9 @@ fn plot(s: Setup, x: i32, y: i32, k: u32, at: Attr) {
         var mask = s.fbmsk;
         if (!write_alpha) {
             mask = mask | 0xFF000000u;
+        }
+        if (OVER != 0u && (mask & 0xFFFFFFu) == 0u) {
+            over_store(fl.word * SCALE * SCALE + k, select(over_pack(over), 0u, s.fpsm == PSMCT16 || s.fpsm == PSMCT16S));
         }
         if (EARLY_READS && fb_read) {
             write_frame_word(s, fl, k, u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (out_a << 24u), mask, fb_word);
@@ -2757,11 +2873,17 @@ fn snapshot(@builtin(global_invocation_id) gid: vec3<u32>) {
         let across = data[table + 7u + r * 3u];
         let word = addr(fmt_at(table), (at & 0xFFFFu) + m % across, (at >> 16u) + m / across).word * SCALE * SCALE + i % (SCALE * SCALE);
         scratch[word - prm(0u) * SCALE * SCALE] = atomicLoad(&vram[word]);
+        if (OVER != 0u && prm(6u) != 0u) {
+            scratch[word - prm(0u) * SCALE * SCALE + 3u * OVER] = atomicLoad(&vram[word + OVER]);
+        }
         return;
     }
     let run = prm(3u) * SCALE * SCALE;
     let at = (i / run) * prm(2u) * SCALE * SCALE + i % run;
     scratch[at] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + at]);
+    if (OVER != 0u && prm(6u) != 0u) {
+        scratch[at + 3u * OVER] = atomicLoad(&vram[prm(0u) * SCALE * SCALE + at + OVER]);
+    }
 }
 
 @compute @workgroup_size(64)
@@ -3141,12 +3263,19 @@ fn light_copy(uin: f32, vin: f32, modes: u32, size: u32, mu: u32, mv: u32, s2: v
     let nya = spread_y(ya);
     let nyb = spread_y(yb);
     if (point) {
+        if (OVER != 0u) {
+            tap_over = over_open(tap32_over(pxa + pya, nxa | nya, k));
+        }
         return light_copy_tap(pxa + pya, nxa | nya, k, s2.w);
     }
     let ka = u32(x0 - tx0 * n);
     let kb = u32(x1 - tx1 * n);
     let ra = u32(y0 - ty0 * n) * SCALE;
     let rb = u32(y1 - ty1 * n) * SCALE;
+    if (OVER != 0u) {
+        tap_over = over_mix(tap32_over(pxa + pya, nxa | nya, ra + ka), tap32_over(pxb + pya, nxb | nya, ra + kb), tap32_over(pxa + pyb, nxa | nyb, rb + ka),
+                            tap32_over(pxb + pyb, nxb | nyb, rb + kb), fx, fy);
+    }
     return blend4(light_copy_tap(pxa + pya, nxa | nya, ra + ka, s2.w), light_copy_tap(pxb + pya, nxb | nya, ra + kb, s2.w),
                   light_copy_tap(pxa + pyb, nxa | nyb, rb + ka, s2.w), light_copy_tap(pxb + pyb, nxb | nyb, rb + kb, s2.w), fx, fy);
 }
@@ -3198,6 +3327,11 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     }
     let depth_was = (atomicLoad(&vram[depth_at]) >> zl.shift) & zl.mask;
     var frame = frame_was;
+    var lit_was = 0u;   // the light above 255 under the sample (OVER)
+    if (OVER != 0u && !L_ADD) {
+        lit_was = atomicLoad(&vram[frame_at + OVER]);
+    }
+    var lit = over_open(lit_was);
     var depth = depth_was;
     for (var h = first; h < last; h = h + 1u) {
         let p = uni(prims + ((data[lists + (h >> 1u)] >> ((h & 1u) * 16u)) & 0xFFFFu) * (PRIM_WORDS / 4u));
@@ -3308,6 +3442,8 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
         var g = i32(c.y);
         var b = i32(c.z);
         var a = i32(c.w);
+        var over = vec3<i32>(0);
+        tap_over = vec3<i32>(0);
         if (L_TEX && (flags & F_TME) != 0u) {
             let r4 = bitcast<vec4<f32>>(data4[p + 4u]);   // t0 q0 s1 t1
             let r5 = bitcast<vec4<f32>>(data4[p + 5u]);   // q1 s2 t2 q2
@@ -3389,6 +3525,13 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
                 texel = m.x | (m.y << 8u) | (m.z << 16u) | (texel & 0xFF000000u);
             }
             let tc = vec4<i32>(i32(texel & 0xFFu), i32((texel >> 8u) & 0xFFu), i32((texel >> 16u) & 0xFFu), i32(texel >> 24u));
+            if (OVER != 0u) {
+                if ((modes & 0x300000u) == 0u) {
+                    over = max((((tc.xyz + tap_over) * vec3<i32>(r, g, b)) >> vec3<u32>(7u)) - min((tc.xyz * vec3<i32>(r, g, b)) >> vec3<u32>(7u), vec3<i32>(255)), vec3<i32>(0));
+                } else {
+                    over = tap_over;
+                }
+            }
             if ((modes & 0x300000u) == 0u) {
                 r = clamp255((tc.x * r) >> 7u);
                 g = clamp255((tc.y * g) >> 7u);
@@ -3415,6 +3558,7 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
             r = (fog * r + (255 - fog) * i32(colour & 0xFFu)) >> 8u;
             g = (fog * g + (255 - fog) * i32((colour >> 8u) & 0xFFu)) >> 8u;
             b = (fog * b + (255 - fog) * i32((colour >> 16u) & 0xFFu)) >> 8u;
+            over = (over * fog) >> vec3<u32>(8u);
         }
         // the tests and the mixing, as plot does them
         var write_fb = true;
@@ -3468,6 +3612,9 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
         if (L_ADD) {
             if (write_fb) {
                 add_sum = add_sum + ((vec3<i32>(r, g, b) * select(i32(s1.x >> 24u), a, ((modes >> 16u) & 3u) == 0u)) >> vec3<u32>(7u));
+                if (OVER != 0u) {
+                    add_over = add_over + ((over * select(i32(s1.x >> 24u), a, ((modes >> 16u) & 3u) == 0u)) >> vec3<u32>(7u));
+                }
             }
             continue;
         }
@@ -3489,9 +3636,18 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
                 let vb = select(select(vec3<i32>(0), cd, mb == 1u), cs, mb == 0u);
                 let vd = select(select(vec3<i32>(0), cd, md == 1u), cs, md == 0u);
                 let o = clamp((((va - vb) * f) >> vec3<u32>(7u)) + vd, vec3<i32>(0), vec3<i32>(255));
+                if (OVER != 0u) {
+                    let oa = select(select(vec3<i32>(0), lit, ma == 1u), over, ma == 0u);
+                    let ob = select(select(vec3<i32>(0), lit, mb == 1u), over, mb == 0u);
+                    let od = select(select(vec3<i32>(0), lit, md == 1u), over, md == 0u);
+                    over = clamp((((va + oa - vb - ob) * f) >> vec3<u32>(7u)) + vd + od - o, vec3<i32>(0), vec3<i32>(1023));
+                }
                 r = o.x;
                 g = o.y;
                 b = o.z;
+            }
+            if (OVER != 0u && (keep & 0xFFFFFFu) == 0u) {
+                lit = over;
             }
             frame = ((u32(r) | (u32(g) << 8u) | (u32(b) << 16u) | (u32(a & 0xFF) << 24u)) & ~keep) | (frame & keep);
         }
@@ -3505,6 +3661,12 @@ fn raster_light(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation
     }
     if (frame != frame_was) {
         atomicStore(&vram[frame_at], frame);
+    }
+    if (OVER != 0u) {
+        let now = over_pack(lit);
+        if (now != lit_was) {
+            atomicStore(&vram[frame_at + OVER], now);
+        }
     }
     let flip = depth ^ depth_was;
     if (flip != 0u) {

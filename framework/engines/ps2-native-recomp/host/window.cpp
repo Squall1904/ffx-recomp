@@ -18,6 +18,9 @@
 #include <SDL_syswm.h>
 #ifdef __APPLE__
 #include <SDL_metal.h>
+#include <CoreGraphics/CoreGraphics.h>
+#include <objc/message.h>
+#include <objc/runtime.h>
 #include <mach/mach.h>
 #endif
 #ifndef _WIN32
@@ -209,6 +212,8 @@ std::string notice_text(const std::string &en) {
 }
 // The game's sound volume, percent (the quick menu's Volume, keys.ini 'volume'): the sound device's thread scales what it plays.
 std::atomic<int> g_volume{100};
+int g_hdr_run = 0, g_hdr_pick = 0;   // percent of white (keys.ini hdr): this run's, the next start's
+bool g_hdr_screen = false;            // the screen can go brighter than white
 // Fast forward (the quick menu's Game speed, F6): the game runs 1, 2 or 4 times its speed, for this run only (above 1x the speed stays in yellow in the bottom left corner). Above 1x the clock paces the
 // game at that many frames a second (pace), the presents leave as they come (gpu set_fast) and the sound is muted (it would be dropped
 // in pieces). F6 (and L3 alone on a controller) goes round 1x, 2x, 4x (2026-12-19, the user).
@@ -444,6 +449,41 @@ void destroy_metal_view() {
 }
 #endif
 
+#ifdef __APPLE__
+// HDR on a Mac: how much brighter than white the window's screen can go (1: not at all), and the layer's colours: those of the screen, as without HDR, going on above white
+template <class R, class... A> R objc(void *to, const char *what, A... a) { return reinterpret_cast<R (*)(void *, SEL, A...)>(objc_msgSend)(to, sel_registerName(what), a...); }
+void *window_screen(const SDL_SysWMinfo &info) {   // (a window that is not shown yet is on none: the one with the keyboard's focus)
+    void *const own = info.subsystem == SDL_SYSWM_COCOA ? objc<void *>(info.info.cocoa.window, "screen") : nullptr;
+    return own ? own : objc<void *>(reinterpret_cast<void *>(objc_getClass("NSScreen")), "mainScreen");
+}
+float hdr_room(const SDL_SysWMinfo &info) {
+    void *const screen = window_screen(info);
+    return screen ? static_cast<float>(objc<double>(screen, "maximumPotentialExtendedDynamicRangeColorComponentValue")) : 1.0f;
+}
+void hdr_layer(const SDL_SysWMinfo &info, void *layer) {
+    void *const screen = window_screen(info), *const profile = screen ? objc<void *>(screen, "colorSpace") : nullptr;
+    CGColorSpaceRef own = profile ? static_cast<CGColorSpaceRef>(objc<void *>(profile, "CGColorSpace")) : nullptr;
+    CGColorSpaceRef space = own && !CGColorSpaceUsesITUR_2100TF(own) ? CGColorSpaceCreateExtended(own) : nullptr;
+    const bool screens = space != nullptr;
+    if (!space) space = CGColorSpaceCreateWithName(kCGColorSpaceExtendedSRGB);
+    objc<void>(layer, "setColorspace:", space);
+    objc<void>(layer, "setWantsExtendedDynamicRangeContent:", static_cast<BOOL>(YES));
+    std::fprintf(stderr, "[gpu] HDR: colours of %s; the screen can go to %.1f times white\n", screens ? "the screen" : "sRGB", static_cast<double>(hdr_room(info)));
+    CGColorSpaceRelease(space);
+}
+int g_hdr_wanted = 0;
+void choose_hdr() {   // before init_graphics, which makes the graphics memory: with HDR it has room for the light above white too
+    SDL_SysWMinfo info;
+    SDL_VERSION(&info.version);
+    if (!g_window || !SDL_GetWindowWMInfo(g_window, &info)) return;
+    const float room = hdr_room(info);
+    g_hdr_screen = room > 1.05f;
+    const std::string forced = ps2::os::env("PS2_HDR");   // (percent of white, or 0; before keys.ini)
+    g_hdr_wanted = forced.empty() ? g_hdr_pick : std::atoi(forced.c_str());
+    ps2::set_hdr(g_hdr_wanted > 100 && g_hdr_screen ? std::min(g_hdr_wanted / 100.0f, room) : 1.0f);
+}
+#endif
+
 bool attach_gpu() {
     if (std::getenv("PS2_SDL_RENDERER")) return false;
     SDL_SysWMinfo info;
@@ -488,6 +528,8 @@ bool attach_gpu() {
     }
     const bool attached = ps2::attach_window(target);
 #ifdef __APPLE__
+    g_hdr_run = attached && ps2::hdr_on() ? g_hdr_wanted : 0;
+    if (g_hdr_run) hdr_layer(info, target.surface);
     if (!attached) destroy_metal_view();
 #endif
     return attached;
@@ -912,6 +954,7 @@ void load_keys() {
     if (config.smaa >= 0) g_smaa = config.smaa != 0;
     g_keys.smaa = g_smaa ? 1 : 0;
     if (config.volume >= 0) g_volume = config.volume;
+    g_hdr_pick = std::max(0, config.hdr);
     g_keys.volume = g_volume;
     g_keys.speed = config.speed;   // the speed at the start: applied in run_window, when the graphics are up
     if (config.shape >= 0) apply_shape(config.shape);
@@ -1572,6 +1615,7 @@ void menu_paint(bool show_again) {
         v.show_fps = g_fps_on;
         v.show_vram = g_vram_on;
         v.vsync = g_vsync_pick;
+        v.hdr_now = g_hdr_run, v.hdr_next = g_hdr_pick, v.hdr_screen = g_hdr_screen;
         v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
         v.speed = g_speed;
@@ -2051,6 +2095,16 @@ void menu_command(quickmenu::Command c, int step) {
         g_load_pick = 0;
         ps2::quick_request(ps2::QuickKey::load);
         return;
+    case Command::hdr: {
+        static constexpr int kPeaks[] = {0, 150, 200, 300, 400};
+        const int count = static_cast<int>(std::size(kPeaks));
+        int at = 0;
+        while (at + 1 < count && kPeaks[at] < g_hdr_pick) ++at;
+        g_hdr_pick = g_keys.hdr = kPeaks[(at + (step < 0 ? count - 1 : 1)) % count];
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hdr(t, g_hdr_pick); }, "HDR");
+        std::fprintf(stderr, "[menu] HDR %d%% of white for the next start\n", g_hdr_pick);
+        break;
+    }
     case Command::volume: {
         g_volume = std::clamp(g_volume.load() + step * 10, 0, 100);
         g_keys.volume = g_volume;
@@ -2311,6 +2365,10 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.vram = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_vram(t, false); }, "Show VRAM");
         if (g_vsync_pick != 1) pick_vsync(1);
+        if (g_hdr_pick) {
+            g_hdr_pick = g_keys.hdr = 0;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_hdr(t, 0); }, "HDR");
+        }
         g_icons_choice = -1;
         g_keys.icons = -1;
         g_nintendo_layout = !circle_confirms();
@@ -4469,6 +4527,9 @@ void watchdog() {
 #endif
 
 int run_window(const std::function<int()> &emulate) {
+#ifdef __APPLE__
+    choose_hdr();
+#endif
     ps2::init_graphics();
     g_gpu_present = attach_gpu();
     if (g_world_run && g_hd_run == 0 && ps2::os::env("PS2_GPU_INTEGRATED") != "1") g_hd_run = g_hd_pick = 1;   // (the 3D world brings the scenery along: gpu.cpp init_made)

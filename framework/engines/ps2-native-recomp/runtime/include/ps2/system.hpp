@@ -143,6 +143,9 @@ struct WindowTarget {
     std::uint32_t width = 0, height = 0;
 };
 
+// Before init_graphics: how bright the brightest part of the picture may be against white (1: no HDR). The window's layer then holds 16-bit floats, and white is still 1.
+void set_hdr(float peak);
+bool hdr_on();   // the window took it
 // Lets the WebGPU renderer present straight to a window or canvas instead of handing frames back.
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
