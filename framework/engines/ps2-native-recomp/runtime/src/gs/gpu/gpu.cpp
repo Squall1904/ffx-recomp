@@ -70,7 +70,7 @@ namespace ps2::iop::kernel { std::uint32_t film_serial(); std::uint64_t film_nam
 
 namespace ps2::gs::gpu {
 
-namespace mid { void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; void judge(bool game, const DisplaySource &src, double v, double p); }
+namespace mid { void game_reads(); void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; void judge(bool game, const DisplaySource &src, double v, double p); }
 
 void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param);   // (the films, further on)
 std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at);
@@ -128,6 +128,19 @@ std::atomic<bool> g_line_full{false};        // Fifo: a picture had to wait for 
 // The line (28/12, two players' "input lag" with 1.0.14): the library keeps two pictures in it, each a refresh old when it is seen; now one. With one, this thread waits for the screen at many pictures without
 // losing anything (its own pace would hold it anyway), so a picture is left out only when the screen really holds the game back: the time lost while it waited, less a little for every picture (60 a second on
 // a 59.94 Hz screen loses 0.02 ms each: the game follows the screen). PS2_LINE=old (tests): two, and one left out for each wait of more than 4 ms, as in 1.0.14
+// A picture shown again fills that line too, and nobody sees whether it is sent: the screen goes on showing it. A game of 30 new pictures a second sends each twice, and with every place taken the new ones too
+// stood behind the ones before, with this thread (and the buttons it reads) held until the next refresh. So with V-Sync a picture that is only the last one again is left out (present), and its turn passes. And
+// macOS keeps a picture a refresh longer than the screen shows it, so with one in the line there was hardly ever a free one: there it is two (frame_latency). From the buttons to the glass on a Mac (M4, 60 Hz):
+// 114 ms before, 70 now, 44 without V-Sync; the new pictures two refreshes apart 99.9% of the time (left out only after a wait: 72%). Only on a Mac, where it was measured. PS2_LEAVE_REPEATS=0: as before
+unsigned g_repeats_left = 0;   // those left out since the last picture that went to the screen: their turns pass all the same (pace_present_inner)
+bool leave_repeats() {
+#ifdef __APPLE__
+    static const bool on = os::env("PS2_LEAVE_REPEATS") != "0";
+#else
+    static const bool on = os::env("PS2_LEAVE_REPEATS") == "1";
+#endif
+    return on;
+}
 bool old_line() {
     static const bool old = os::env("PS2_LINE") == "old";
     return old;
@@ -152,7 +165,7 @@ void keep_line_short(double nominal_ms) {   // at each picture that leaves for t
     if (lost > 10) lost = 0, g_line_full.store(true, std::memory_order_relaxed);
 }
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
-std::uint32_t frame_latency() { return g_frame_latency ? g_frame_latency : g_present_mode == WGPUPresentMode_Fifo && !old_line() ? 1 : 0; }
+std::uint32_t frame_latency() { return g_frame_latency ? g_frame_latency : g_present_mode != WGPUPresentMode_Fifo || old_line() ? 0 : leave_repeats() ? 2 : 1; }
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
 // PS2_BLIT_CHECK=<file>: a second present pass from that WGSL file (the blit to compare with, e.g. blit.wgsl before a change), drawn
@@ -207,7 +220,8 @@ WGPUBuffer g_query_read[kTsBatches] = {};        // a batch's slots, 32 bytes ea
 std::atomic<int> g_ts_state[kTsBatches];         // 0 free, 1 filling, 2 mapping, 3 ready to read
 std::uint32_t g_ts_fill[kTsBatches] = {};        // slots written in the batch
 std::uint32_t g_ts_batch = 0;                    // the batch being filled
-std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0, g_busy_est_ns = 0;
+std::uint64_t g_measured = 0, g_total_passes = 0, g_counted_passes = 0;
+std::uint64_t g_busy_est_ns = 0;                 // only ever grows: who asks takes the difference between two moments
 double g_ts_ns_per_tick = 1.0;                   // the timestamps' unit (wgpuQueueGetTimestampPeriod)
 WGPUDevice g_device = nullptr;
 WGPUQueue g_queue = nullptr;
@@ -9057,6 +9071,7 @@ void map_batch(std::uint32_t b) {   // after the submit that wrote its last slot
 }
 // The batches that came back: their times added up
 void read_batches() {
+    std::uint64_t ns = 0, timed = 0;
     for (std::uint32_t b = 0; b < kTsBatches; ++b) {
         if (g_ts_state[b].load(std::memory_order_acquire) != 3) continue;
         const auto *t = static_cast<const std::uint64_t *>(wgpuBufferGetConstMappedRange(g_query_read[b], 0, kTsBatch * 32));
@@ -9076,14 +9091,16 @@ void read_batches() {
             if (told++ < 40) std::fprintf(stderr, "[gpu-ts] frame %llu: batch %u, %llu of %u submits timed, %.3f ms\n", static_cast<unsigned long long>(frame_count()), b,
                                           static_cast<unsigned long long>(n), g_ts_fill[b], sum / 1e6);
         }
-        g_measured_ns += sum;
-        g_measured += n;
+        ns += sum, timed += n;
         wgpuBufferUnmap(g_query_read[b]);
         g_ts_fill[b] = 0;
         g_ts_state[b].store(0, std::memory_order_release);
     }
-    // the submits not timed at the average of those that were
-    if (g_measured) g_busy_est_ns = static_cast<std::uint64_t>(static_cast<double>(g_measured_ns) * static_cast<double>(g_total_passes) / static_cast<double>(g_measured));
+    if (!timed) return;
+    // The submits since the last time, at the average of those timed since then, so the ones not timed count too. (Not all submits at the average of all: that total went down when lighter pictures followed heavy
+    // ones, and the difference, below zero, came out as 1.8 million million % of the graphics chip: the pictures in between stopped for 5 s, see Governor.)
+    g_busy_est_ns += static_cast<std::uint64_t>(static_cast<double>(ns) / static_cast<double>(timed) * static_cast<double>(g_total_passes - g_counted_passes));
+    g_counted_passes = g_total_passes, g_measured += timed;
 }
 
 // Even presents (framework.md 4.3): each picture leaves at the game's own refresh, one every 1/50 or 1/59.94 s, on a steady grid. The
@@ -9149,7 +9166,7 @@ void lag_shown() {
 }
 
 // PS2_PRESENT_GAPS=<file> (tests): one line per present: ms since start when the picture came, when it left the pacing, how long
-// wgpuSurfacePresent took, and the game's frame
+// wgpuSurfacePresent took, the game's frame, a game speed above 1x or not, and the last picture again or not
 std::FILE *gaps_file() {
     static std::FILE *f = [] { const std::string p = os::env("PS2_PRESENT_GAPS"); return p.empty() ? nullptr : std::fopen(p.c_str(), "w"); }();
     return f;
@@ -9175,7 +9192,7 @@ void surface_present() {
     lag_shown();
     note_screen_wait(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
     keep_line_short(1000.0 / (mid::g_hz > 0 ? mid::g_hz : ps2::refresh_rate() > 55 ? 59.94 : 50.0));
-    if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0);
+    if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0, g_pace_again ? 1 : 0);
 }
 void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
     using C = std::chrono::steady_clock;
@@ -9337,6 +9354,8 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
             step_ms = std::clamp(step_ms, nominal_ms * 0.95, nominal_ms * 1.05);
         }
         came = now;
+        if (g_repeats_left && next != C::time_point{}) next += std::chrono::duration_cast<C::duration>(std::chrono::duration<double, std::milli>(step_ms * g_repeats_left));   // the turns of the pictures left out
+        g_repeats_left = 0;
         C::time_point leave{};
         if (next == C::time_point{} || now > next + period || next > want + 2 * period) {
             next = want;
@@ -10612,6 +10631,7 @@ bool log_slow_readback(double ms) {
 std::uint64_t g_readbacks = 0;
 double g_readback_ms = 0, g_readback_worst = 0;
 void read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t offset = 0) {
+    mid::game_reads();
     post::drain();
     const bool diagnose = readback_log_enabled();
     const auto started = std::chrono::steady_clock::now();
@@ -16648,6 +16668,21 @@ bool g_again = false;   // a shape that starts over after a refresh (draw)
 std::uint64_t g_made = 0;   // refreshes made
 bool g_cut = false;   // called where the batch has just ended (draw)
 std::uint64_t left_out() { return g_ticks.held; }
+// The game reads its picture back, and waits for each piece (read_back). FFX does so 52 times in one frame when its menu opens. A refresh in between makes the chip do the whole present (at 4K with a filter: 12 ms, at
+// the low clock the chip has while everything waits for it), and the next read waits for that too: a stop of 75 ms became one of 470, and the game ran at half its speed for three seconds after it (M4, 4K, 28/12).
+// So from the third read in one frame of the game on, no refresh is made until that frame is over. (Counted by frames, not by time: the refreshes themselves make the reads slow.)
+// One read a picture, as other places do, changes nothing. PS2_MID_READS=0 (tests): as before.
+std::uint64_t g_read_frame = ~0ull;
+unsigned g_reads_in_frame = 0;
+void game_reads() {
+    const std::uint64_t f = static_cast<std::uint64_t>(frame_count());
+    if (f != g_read_frame) g_read_frame = f, g_reads_in_frame = 0;
+    ++g_reads_in_frame;
+}
+bool reading() {
+    static const bool on = os::env("PS2_MID_READS") != "0";
+    return on && g_reads_in_frame >= 3 && g_read_frame == static_cast<std::uint64_t>(frame_count());
+}
 void tick(double seen) {
     if (g_hz <= 0 || g_in_tick || g_replay || g_spans.empty() || g_fast.load(std::memory_order_relaxed)) return;
     if (g_by_frames) {
@@ -16670,6 +16705,7 @@ void tick(double seen) {
     const auto lead = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(0.005, 0.3 / g_hz)));
     if (now < g_next_time - lead) return;
     const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / g_hz));
+    if (reading()) { g_waits = false; while (g_next_time <= now) g_next_time += step, ++g_ticks.held; return; }
     if (!g_cut && !between_batches() && now - g_next_time < std::chrono::milliseconds(reads_itself() ? 30 : 5)) { g_waits = true; return; }
     g_waits = false;
     if (now - g_next_time > std::chrono::milliseconds(4)) ++g_ticks.late;
@@ -18459,7 +18495,8 @@ bool present(const DisplaySource &given) {
         } else if (same) {
             ++g_same.skipped_in_row;
             ++g_same.skipped;
-            if (!show_again || !g_have_previous) {
+            if (g_present_mode == WGPUPresentMode_Fifo && leave_repeats()) ++g_repeats_left;
+            if (!show_again || !g_have_previous || g_repeats_left) {
                 log.skipped(true);
                 return true;
             }
