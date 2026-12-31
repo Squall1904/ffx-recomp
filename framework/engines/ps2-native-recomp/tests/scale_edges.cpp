@@ -143,6 +143,51 @@ std::string run(const Case &c) {
     return line;
 }
 
+// A picture that is a mesh: 4 by 3 rectangles of 11.4375 x 10 pixels, see-through, their texture in perspective, their corners between the pixels and shared (Final Fantasy X's logo). The texture has to run on across
+// the edges between them: "sheet" counts the samples that show another place of it than the one they are over, "other piece" those that nothing was drawn on.
+std::string mesh() {
+    const auto texel = [](int x) { x = std::abs(x % 16 - 8); return x * 24 + 32; };   // (up and down, 24 from one texel to the next)
+    std::vector<std::uint32_t> words(kMemorySize / 4, 0), clut(512, 0);
+    for (std::uint32_t y = 0; y < 64; ++y)
+        for (std::uint32_t x = 0; x < 64; ++x) write_pixel(PSMCT32, kTexBp, 1, x, y, 0x80000000u | static_cast<std::uint32_t>(texel(static_cast<int>(x))) | static_cast<std::uint32_t>(texel(static_cast<int>(y))) << 8);
+    std::memcpy(words.data(), memory(), kMemorySize);
+    for (std::uint32_t y = 0; y < kH; ++y)
+        for (std::uint32_t x = 0; x < kW; ++x) words[address32(0, kW / 64, x, y) / 4] = 0;
+    gpu::write_state(words, 1, clut);
+    State s = make_state({"", false, true, false, 0, 0, false});
+    s.prim = 3u | 0x10u | 0x40u;    // textured, blended, STQ
+    s.ctx[0].alpha = 0x44;          // source * its alpha + what is there * the rest (the texture's alpha is 1)
+    ++g_setup_generation;
+    const double ox = 40.875, oy = 40.4375, w = 11.4375, h = 10, u0 = 8, v0 = 8, du = 12, dv = 11;
+    const auto corner = [&](int i, int j) {
+        Vertex p = vtx(ox + i * w, oy + j * h, 0, 0);
+        p.s = static_cast<float>((u0 + i * du) / 64), p.t = static_cast<float>((v0 + j * dv) / 64);
+        return p;
+    };
+    for (int j = 0; j < 3; ++j)
+        for (int i = 0; i < 4; ++i) {
+            const Vertex a[3] = {corner(i, j), corner(i + 1, j), corner(i, j + 1)}, b[3] = {corner(i + 1, j), corner(i, j + 1), corner(i + 1, j + 1)};
+            gpu::draw(s, a, 3), gpu::draw(s, b, 3);
+        }
+    std::vector<std::uint32_t> vram;
+    std::uint32_t scale = 1;
+    gpu::read_state(vram, scale, clut);
+    const std::uint32_t n = scale * scale;
+    std::uint64_t off = 0, none = 0;
+    const auto shows = [&](double u) { const double q = u - 0.5, f = std::floor(q); return texel(static_cast<int>(f)) + (texel(static_cast<int>(f) + 1) - texel(static_cast<int>(f))) * (q - f); };
+    for (int y = static_cast<int>(oy) + 1; y < static_cast<int>(oy + 3 * h); ++y)
+        for (int x = static_cast<int>(ox) + 1; x < static_cast<int>(ox + 4 * w); ++x)
+            for (std::uint32_t k = 0; k < n; ++k) {
+                const std::uint32_t p = vram[static_cast<std::size_t>(address32(0, kW / 64, static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y)) / 4) * n + k];
+                const double px = x + static_cast<double>(k % scale) / scale, py = y + static_cast<double>(k / scale) / scale;
+                const double r = shows(u0 + (px - ox) / w * du), g = shows(v0 + (py - oy) / h * dv);
+                off += std::fabs(r - static_cast<double>(p & 0xFFu)) > 7 || std::fabs(g - static_cast<double>((p >> 8) & 0xFFu)) > 7, none += (p & 0xFFFFu) == 0;
+            }
+    char line[256];
+    std::snprintf(line, sizeof line, "%-48s scale %u: sheet %llu, other piece %llu, empty %llu", "mesh, see-through, perspective, fractional place", scale, static_cast<unsigned long long>(off), static_cast<unsigned long long>(none), static_cast<unsigned long long>(none));
+    return line;
+}
+
 void set_env(const char *name, const char *value) {
 #ifdef _WIN32
     _putenv_s(name, value);
@@ -176,5 +221,6 @@ int main() {
         {"triangles, unfiltered, fractional place", false, false, true, 40.25, 40.5, true},
     };
     for (const Case &c : cases) std::printf("%s\n", run(c).c_str());
+    std::printf("%s\n", mesh().c_str());
     return 0;
 }

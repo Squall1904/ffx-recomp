@@ -7887,7 +7887,9 @@ std::uint32_t light_shape(std::uint32_t *rec, const std::uint32_t *w, std::uint3
     if (!tex) return bits;
     const bool level = std::bit_cast<float>(rec[25]) == 0.0f && std::bit_cast<float>(rec[26]) == 0.0f;
     const bool rect = level && (xy[1] == xy[3] || xy[3] == xy[5] || xy[5] == xy[1]) && (xy[0] == xy[2] || xy[2] == xy[4] || xy[4] == xy[0]);
-    if (rect) {
+    // (a tile of a picture that is a mesh, see shade_at: it ends at its own edge)
+    const bool tile_of_mesh = !fst && (w[0] & 8u) && std::any_of(xy, xy + 6, [](float v) { return v != std::floor(v); });
+    if (rect && !tile_of_mesh) {
         if (fst && !copy) return kHeavy;   // (2D art drawn as triangles)
         rec[1] |= kLightRect;
         bits |= kLightRects;
