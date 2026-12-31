@@ -1457,7 +1457,18 @@ void pick_vsync(int how) {
 int g_letters_pick = -1;
 bool g_letters_locked = false;
 bool g_mods_on = !ps2::os::env("PS2_MODS").empty();   // the mods the game was started with (the launcher's Mods tab), shown or not at once (keys.ini 'mods')
-bool g_fps60 = false;
+int g_fps60 = 0;   // keymap::Config::fps60 (never -1)
+int g_screen_hz = 0;
+// the pictures in between that are wanted, in a second (0: none). Not 60 of a game that goes at 60 Hz: it has 30 of its own, each shown twice
+int fps_wanted() {
+    if (g_window) if (SDL_DisplayMode mode{}; SDL_GetCurrentDisplayMode(std::max(0, SDL_GetWindowDisplayIndex(g_window)), &mode) == 0) g_screen_hz = mode.refresh_rate;
+    const int fps = g_fps60 == keymap::kFpsScreen ? (g_screen_hz >= 30 ? g_screen_hz : 60) : g_fps60 == keymap::kFpsUnlimited ? 1000 : g_fps60;
+    return fps == 60 && sped_up() ? 0 : fps;
+}
+int g_fps_now = 0;     // what fps_wanted said last
+void apply_fps() {   // at once; also once the window is there, and when it goes to another screen
+    if (const int fps = fps_wanted(); fps != g_fps_now) ps2::gs::gpu::mid_rate(g_fps_now = fps);
+}
 bool on_deck() { return ps2::os::env("PS2_GPU_DECK") == "1"; }   // the game draws on a Steam Deck's graphics (gpu.cpp says so when it has picked the card)
 bool hd_state(int pick) { return pick < 0 ? ps2::os::env("PS2_GPU_INTEGRATED") != "1" || on_deck() : pick == 1; }
 int letters_state() { return g_letters_pick < 0 ? ps2::gs::gpu::letters_loaded() || hd_state(g_hd_pick) || g_world_pick || g_film_pick : g_letters_pick; }
@@ -1565,7 +1576,7 @@ void menu_paint(bool show_again) {
         v.film_now = g_film_run, v.film_next = g_film_pick, v.film_locked = g_film_locked;
         v.letters_now = letters_shown(), v.letters_next = letters_state(), v.letters_locked = g_letters_locked;
         v.mods = g_mods_on;
-        v.fps60 = g_fps60;
+        v.fps60 = g_fps60, v.screen_hz = g_screen_hz;
         v.distant_next = g_distant_next;
         v.distant_locked = g_distant_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
@@ -1942,7 +1953,7 @@ int current_preset() {
         const Preset &k = kPresets[p];
         const bool fast = sped_up();   // (the game at 60 Hz: no pictures in between, whatever the preset)
         if (p == kPresetDeck && (!deck_chosen() || fast)) continue;
-        if (g_fps60 != (k.fps60 && !fast) && !(k.fps60 && no_60())) continue;
+        if ((g_fps60 != 0) != (k.fps60 && !fast) && !(k.fps60 && no_60())) continue;
         if (const int now = static_cast<int>(ps2::video_scale()); p == own ? !g_scale_auto && now != auto_now() : now != k.scale) continue;   // (this PC's own one: with what Auto gives)
         if (aa_index() == k.aa && (g_look >> 1) == k.look && g_sharp_next == k.text && g_detail_now && g_distant_next == k.distant && hd_state(g_hd_pick) == k.hd && (g_world_pick == (k.world && !on_deck()) || (k.world && !g_world_pick && no_world())) &&
             g_film_pick == (k.film && !on_deck()))   // (a Deck has no HD 3D world and no HD films)
@@ -1980,9 +1991,9 @@ void take_preset(int p) {
         g_distant_next = k.distant, g_keys.distant = k.distant ? 1 : 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_distant(t, g_distant_next); }, "distant textures");
     }
-    if (const bool fps60 = k.fps60 && !sped_up(); g_fps60 != fps60) {   // (at once)
-        g_fps60 = fps60, g_keys.fps60 = fps60 ? 1 : 0;
-        ps2::gs::gpu::mid_rate(fps60 ? 60 : 0);
+    if (const bool fps60 = k.fps60 && !sped_up(); (g_fps60 != 0) != fps60) {   // (at once; another number that was chosen by hand stays)
+        g_fps60 = g_keys.fps60 = fps60 ? 60 : 0;
+        apply_fps();
         rewrite_keys_file([](const std::string &t) { return keymap::with_fps60(t, g_fps60); }, "60 FPS");
     }
     if (p == kPresetDeck && on_deck() && current_shape() != 3) {   // (its screen's)
@@ -2205,17 +2216,18 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[menu] mods %s (%u with pictures)\n", g_mods_on ? "on" : "off", ps2::gs::gpu::mods_loaded());
         break;
     case Command::fps60:
-        if (!g_fps60 && sped_up()) {   // (the pictures in between are made for the game's own 50)
-            set_notice(keymap::tr("The game is at 60 Hz: choose 60 FPS in the launcher instead (Display)", "O jogo est\xC3\xA1 a 60 Hz: escolhe antes 60 FPS no launcher (Ecr\xC3\xA3)"));
-            break;
+        {   // off, 60, the screen's, unlimited (a number of the player's own in keys.ini counts as 60 here); 60 is nothing new for a game that goes at 60 Hz
+            static const int kinds[4] = {0, 60, keymap::kFpsScreen, keymap::kFpsUnlimited};
+            int k = g_fps60 == 0 ? 0 : g_fps60 == keymap::kFpsScreen ? 2 : g_fps60 == keymap::kFpsUnlimited ? 3 : 1;
+            do k = (k + (step < 0 ? 3 : 1)) % 4; while (kinds[k] == 60 && sped_up());
+            g_fps60 = kinds[k];
         }
-        g_fps60 = !g_fps60;
         if (g_fps60) no_60_set(false);
-        ps2::gs::gpu::mid_rate(g_fps60 ? 60 : 0);
-        g_keys.fps60 = g_fps60 ? 1 : 0;
+        apply_fps();
+        g_keys.fps60 = g_fps60;
         rewrite_keys_file([](const std::string &t) { return keymap::with_fps60(t, g_fps60); }, "60 FPS");
-        set_notice(std::string("60 FPS: ") + (g_fps60 ? keymap::tr("on (almost complete: small glitches may still appear)", "ligados (quase completo: ainda podem aparecer pequenas falhas)") : keymap::tr("off", "desligado")));
-        std::fprintf(stderr, "[menu] 60 FPS %s\n", g_fps60 ? "on" : "off");
+        set_notice("FPS: " + quickmenu::fps_name(g_fps60, g_screen_hz));
+        std::fprintf(stderr, "[menu] FPS %s\n", keymap::fps_text(g_fps60).c_str());
         break;
     case Command::distant:
         if (g_distant_locked) {
@@ -2909,6 +2921,7 @@ void poll() {
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) ps2::quick_request(ps2::QuickKey::load);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F9) ps2::quick_request(ps2::QuickKey::report);
         }
+        if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED || e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)) apply_fps();   // (another screen, another rate)
         if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(g_window, &w, &h);
@@ -3547,7 +3560,7 @@ void room_second(double seconds, std::uint64_t vblanks, double gpu_ms) {
     left = out;
     if (done || g_scale_locked || seconds > 3 || ps2::gs::gpu::programs_building()) return;
     const int now = static_cast<int>(ps2::video_scale()), to = now - 1;
-    const bool late = static_cast<double>(vblanks) < 0.97 * static_cast<double>(ps2::refresh_rate()) * seconds || (test > 1 && gpu_ms > 1000.0 * seconds), uneven = g_fps60 && static_cast<double>(more) > 7.5 * seconds;
+    const bool late = static_cast<double>(vblanks) < 0.97 * static_cast<double>(ps2::refresh_rate()) * seconds || (test > 1 && gpu_ms > 1000.0 * seconds), uneven = g_fps_now > 0 && g_fps_now <= 60 && static_cast<double>(more) > 7.5 * seconds;   // (of more than 60 some are always left out)
     if (test != 1 && gpu_ms < 750.0 * seconds) {
         if (++good >= 60) good = 0, tight = std::max(0, tight - 1);
         return;
@@ -4232,9 +4245,11 @@ bool open_window(bool fullscreen) {
     g_letters_locked = !ps2::os::env("PS2_HD_LETTERS").empty();   // the letters drawn again: PS2_HD_LETTERS, else the 'hd_letters' line, else with any of the HD options
     g_letters_pick = g_keys.hd_letters;
     if (!g_letters_locked && g_letters_pick >= 0) ps2::os::set_env("PS2_HD_LETTERS", g_letters_pick == 2 ? "slim" : g_letters_pick ? "1" : "hide"), ps2::gs::gpu::set_letters(g_letters_pick);
-    // 60 FPS: PS2_MID, else the 'fps60' line, else off. Not with the game at 60 Hz (the pictures in between are made for its own 50)
-    if (ps2::os::env("PS2_MID").empty() && g_keys.fps60 == 1 && !sped_up()) ps2::os::set_env("PS2_MID", "60");
-    g_fps60 = std::atof(ps2::os::env("PS2_MID").c_str()) >= 2;
+    // FPS: PS2_MID (a number), else the 'fps60' line, else off
+    g_fps60 = std::max(0, g_keys.fps60);
+    if (const int n = std::atoi(ps2::os::env("PS2_MID").c_str()); n >= 2) g_fps60 = n;
+    if (g_fps60 == 60 && sped_up()) g_fps60 = 0;   // (nothing new for it: off, as the menu and the presets have it)
+    if (g_fps_now = fps_wanted(); g_fps_now && ps2::os::env("PS2_MID").empty()) ps2::os::set_env("PS2_MID", std::to_string(g_fps_now));   // (the screen's own: 60, until there is a window)
     g_distant_locked = !ps2::os::env("PS2_MIN_FILTER").empty();
     if (!g_distant_locked && g_keys.distant >= 0) ps2::os::set_env("PS2_MIN_FILTER", g_keys.distant ? "1" : "0");
     g_distant_now = ps2::os::env("PS2_MIN_FILTER") == "1";
@@ -4295,6 +4310,7 @@ bool open_window(bool fullscreen) {
         return false;
     }
     if (!hidden) SDL_ShowWindow(g_window);
+    apply_fps();
     if (!test_window && !hidden) SDL_RaiseWindow(g_window);
 #ifdef _WIN32
     SDL_SysWMinfo wm_info;

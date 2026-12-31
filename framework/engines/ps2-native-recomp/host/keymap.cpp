@@ -261,7 +261,17 @@ std::string with_vsync(const std::string &file_text, int how) { return with_line
 std::string with_nintendo(const std::string &file_text, bool on) { return with_line(file_text, "nintendolayout", std::string("nintendo_layout = ") + (on ? "on" : "off")); }
 std::string with_detail(const std::string &file_text, bool on) { return with_line(file_text, "detail", std::string("detail = ") + (on ? "on" : "off")); }
 std::string with_hd_scenery(const std::string &file_text, int pick) { return with_line(file_text, "hdscenery", std::string("hd_scenery = ") + (pick < 0 ? "auto" : pick ? "on" : "off")); }
-std::string with_fps60(const std::string &file_text, bool on) { return with_line(file_text, "fps60", std::string("fps60 = ") + (on ? "on" : "off")); }
+std::string with_fps60(const std::string &file_text, int fps) { return with_line(file_text, "fps60", "fps60 = " + fps_text(fps)); }
+std::string fps_text(int fps) { return fps == kFpsScreen ? "screen" : fps == kFpsUnlimited ? "unlimited" : fps == 60 ? "on" : fps >= 30 ? std::to_string(fps) : "off"; }
+int fps_of(const std::string &value) {
+    if (value == "on" || value == "1" || value == "yes") return 60;
+    if (value == "off" || value == "0" || value == "no") return 0;
+    if (value == "screen") return kFpsScreen;
+    if (value == "unlimited") return kFpsUnlimited;
+    if (value.empty() || value.size() > 4 || value.find_first_not_of("0123456789") != std::string::npos) return -2;
+    const int n = std::atoi(value.c_str());
+    return n >= 30 && n <= 1000 ? n : -2;
+}
 std::string with_hd_world(const std::string &file_text, bool on) { return with_line(file_text, "hdworld", std::string("hd_world = ") + (on ? "on" : "off")); }
 std::string with_film_hd(const std::string &file_text, bool on) { return with_line(file_text, "filmhd", std::string("film_hd = ") + (on ? "on" : "off")); }
 std::string with_mods(const std::string &file_text, bool on) { return with_line(file_text, "mods", std::string("mods = ") + (on ? "on" : "off")); }
@@ -561,12 +571,17 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("hd_letters is auto, on, slim or off, ignored");
             continue;
         }
-        if (name == "fps60" || name == "filmhd" || name == "hdworld") {
+        if (name == "fps60") {
+            if (const int fps = fps_of(squash(value)); fps >= 0) config.fps60 = fps;
+            else bad("fps60 is off, on (60), screen, unlimited or a number from 30 to 1000, ignored");
+            continue;
+        }
+        if (name == "filmhd" || name == "hdworld") {
             const std::string v = squash(value);
-            int &to = name == "fps60" ? config.fps60 : name == "filmhd" ? config.film_hd : config.hd_world;
+            int &to = name == "filmhd" ? config.film_hd : config.hd_world;
             if (v == "on" || v == "1" || v == "yes") to = 1;
             else if (v == "off" || v == "0" || v == "no") to = 0;
-            else bad(name == "fps60" ? "fps60 is on or off, ignored" : name == "filmhd" ? "film_hd is on or off, ignored" : "hd_world is on or off, ignored");
+            else bad(name == "filmhd" ? "film_hd is on or off, ignored" : "hd_world is on or off, ignored");
             continue;
         }
         if (name == "preset") {
@@ -788,8 +803,9 @@ std::string default_file_text() {
         "\n# Mods: the pictures of the mods switched on in the launcher's Mods tab, in the place of the game's own. on or off (the default). The quick\n"
         "# menu (F1, only when the game was started with mods) and the launcher write it here; used at once.\n"
         "# mods = off\n"
-        "\n# 60 FPS: pictures in between the game's own, one for each refresh of a 60 Hz screen; the game itself keeps its speed (50 Hz). on or\n"
-        "# off (the default). For a dedicated graphics card. The quick menu (F1) and the launcher write it here; used at once.\n"
+        "\n# FPS: new pictures in between the game's own; the game itself keeps its speed. on: 60 a second; screen: as many as the screen shows;\n"
+        "# unlimited: as many as this PC can make; a number (30 to 1000): that many; off (the default): the game's own 25. For a dedicated\n"
+        "# graphics card. The quick menu (F1) and the launcher write it here; used at once.\n"
         "# fps60 = off\n"
         "\n# The graphics card that draws the game, by its name (the launcher's Advanced > Graphics card writes it), or auto (the\n"
         "# default: the fastest one, the dedicated card of a laptop). Used when the game starts. PS2_GPU_NAME, when it is set, wins.\n"

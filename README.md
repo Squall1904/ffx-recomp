@@ -49,8 +49,8 @@ Everything the game writes (memory card, settings, save states, logs, the build)
   and save over each other's memory card saves. Start in one language and go on in another.
 - **Real 16:9 and 16:10:** the 3D scenes show more at both sides, and nothing is stretched. 16:10 is the shape of the Steam Deck's screen.
   The original 4:3, or 4:3 stretched to fill the screen, are still there (F3).
-- **60 FPS (optional):** new pictures in between the game's own; the speed of the game, the sound and the voices stay as they are. For a
-  dedicated graphics card. Almost complete: small glitches may still appear.
+- **60 FPS, your screen's own or unlimited (optional):** new pictures in between the game's own; the speed of the game, the sound and the voices stay as they are. For a
+  dedicated graphics card. Small glitches may still appear in effects.
 - **HD (optional):** the painted scenery, the textures of the 3D world, the menus and the films are made sharper on your PC, from your
   own game, by small neural networks on your graphics card. The letters, numbers and subtitles are drawn again and stay sharp at any
   size. The 3D world needs a fast graphics card (on a middle one its textures come in little by little), and the films a dedicated one.

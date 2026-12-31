@@ -35,7 +35,7 @@ enum class Command {
     film_hd,       // Picture page: the films made HD on this PC, on or off, from the next start
     hd_letters,    // Picture page: the game's letters drawn again, on, slim or off, at once (only in a game that comes with them: PS2_HD_LETTERS_FILE)
     mods,          // Picture page: the pictures of the mods the game was started with (PS2_MODS), shown or not, at once (without mods there is no such line)
-    fps60,         // Display page: pictures in between the game's own, up to 60 a second, on or off, at once
+    fps60,         // Display page: pictures in between the game's own: off, 60 a second, the screen's rate or unlimited, at once
     display_page,  // the main menu's entry that opens the Display page (shape, full screen, 60 FPS, FPS box, video memory), as the launcher's tab
     distant,       // Picture page: distant textures smooth or normal (four reads of a texture seen small), from the next start
     restart,       // the game starts again as at power-on (asked once, like Quit; the memory card stays as it is)
@@ -44,6 +44,7 @@ enum class Command {
 };
 
 // What the entries show; the window fills it in before each drawing.
+std::string fps_name(int fps, int screen_hz);   // the FPS setting (keymap::Config::fps60) in words
 struct Values {
     std::string look;       // "Sharp + smooth edges"
     std::string aa;         // "Edges + temporal"
@@ -66,7 +67,8 @@ struct Values {
     bool mods = false;                     // the pictures of the mods, on the screen now
     int letters_now = 0, letters_next = 0;  // the letters drawn again (0 the game's own, 1 ours, 2 slim): on the screen now, and what was chosen (not the same when they were not loaded: from the next start)
     bool letters_locked = false;  // PS2_HD_LETTERS is set
-    bool fps60 = false;        // pictures in between, on
+    int fps60 = 0;             // pictures in between: keymap::Config::fps60 (never -1)
+    int screen_hz = 0;         // the refreshes of the screen in a second (0: not known)
     bool distant_now = false, distant_next = false;  // distant textures smooth: this run's, and keys.ini's for the next start
     bool distant_locked = false;  // PS2_MIN_FILTER is set
     bool fullscreen = false;

@@ -3,6 +3,7 @@
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "gs/gs.hpp"
+#include "gs/mesh.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
 #include "vu_micro.hpp"
@@ -186,6 +187,7 @@ void flush_vu(int unit) {
     u.vu_pending = false;
     if (shadow(1)) return;
     vu::set_tops(u.top, u.itop);
+    if (gs::mesh::on()) gs::mesh::begin(u.vu_addr);
     vu::run(1, u.vu_addr);
 }
 
@@ -206,6 +208,7 @@ void run_vu(int unit, std::uint32_t address, const Ctx &c) {
         }
         if (c.dry) return;
         vu::set_tops(u.top, u.itop);
+        if (gs::mesh::on()) gs::mesh::begin(address);
     } else {
         u.itop = u.itops;  // VU0 reads it from here (vif::itop); VU1's TOP and ITOP are not VU0's to change
     }
@@ -528,7 +531,10 @@ void execute(int unit, std::uint32_t cmd, const std::uint32_t *data, const Ctx &
         else gif::transfer(2, reinterpret_cast<const std::uint8_t *>(data), imm ? imm : 0x10000u);
         break;
     default:
-        if ((op & 0x60u) == 0x60u) unpack(unit, cmd, data, c);
+        if ((op & 0x60u) == 0x60u) {
+            if (unit == 1 && !c.dry && gs::mesh::on()) gs::mesh::unpacked(cmd, data, data_words(cmd, u));
+            unpack(unit, cmd, data, c);
+        }
         else note_unknown(unit, cmd);
         break;
     }

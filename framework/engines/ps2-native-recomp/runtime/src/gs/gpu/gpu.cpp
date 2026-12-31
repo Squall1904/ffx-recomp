@@ -1,4 +1,7 @@
 #include "gpu.hpp"
+#include "../mesh.hpp"
+#include "bodies.hpp"
+#include "camera.hpp"
 #include "hwdraw.hpp"
 #include "overlay.hpp"
 #include "setup.hpp"
@@ -11856,6 +11859,7 @@ bool init(Mode m) {
     film::init();
     mid::g_hz = std::atof(os::env("PS2_MID").c_str()), mid::g_on = mid::g_hz > 0, mid::g_by_frames = os::env("PS2_MID_CLOCK") == "frames", mid::g_often = os::env("PS2_MID_CLOCK") == "often", mid::g_stress = mid::g_often ? std::atoi(os::env("PS2_MID_STRESS").c_str()) : 0, mid::g_ticked = mid_tick;
     if (mid::g_hz < 2) mid::g_hz = 0;
+    mesh::want(mid::g_on);
     // a texture pack (or a texture dump) needs the big override space; the button icons alone fit in the least one
     const bool texture_pack = !g_pcsx_index.empty() || !g_tex_index.empty() || g_tex_dump_enabled;
     if (g_tex_overrides_enabled && texture_pack) {
@@ -12446,7 +12450,12 @@ struct Op {
     std::uint16_t marks = 0;   // g_marks
     std::uint32_t state = 0, at = 0, n = 0;
     std::uint64_t a = 0, b = 0;
+    std::uint32_t run = 0, corner = 0;   // of a model (gs/mesh.hpp): which of the picture's runs, + 1, and the last of its corners in there
 };
+// What one program of VU1 made of a part of a model: its corners one after another, those that no shape was drawn with too. The same part in another picture has the same corners in the same
+// order: what is called the same (key) is the same, wherever it is and whatever it looks like.
+struct Run { std::uint64_t key = 0; std::uint32_t first = 0, count = 0, place = 0; };   // place: which of the picture's
+using camera::Place;
 // Of a state, what the shapes need: its registers. (The software renderer's palette behind them is four times as long.)
 struct Regs {
     std::uint64_t prim, prmode, prmodecont, rgbaq, st, uv, fog, texclut, scanmsk, texa, fogcol, dimx, dthe, colclamp, pabe;
@@ -12466,10 +12475,14 @@ struct Picture {
     std::vector<Regs> states;
     std::vector<Vertex> verts;
     std::vector<std::uint8_t> bytes;
+    std::vector<Run> runs;
+    std::vector<Place> places;
+    std::vector<Vertex> corners;           // of all runs
+    std::vector<std::uint8_t> shown;       // for each of them: 1 a shape was drawn with it, 2 one that it is the last corner of
     std::uint32_t generation = ~0u;
     std::size_t draws = 0;
     std::uint64_t no = 0;   // another one for each picture that is whole (pair_up knows it by that); 0: none
-    void clear() { ops.clear(), states.clear(), verts.clear(), bytes.clear(), generation = ~0u, draws = 0, no = 0; }
+    void clear() { ops.clear(), states.clear(), verts.clear(), bytes.clear(), runs.clear(), places.clear(), corners.clear(), shown.clear(), generation = ~0u, draws = 0, no = 0; }
 };
 std::uint64_t g_picture_no = 0;
 // Pictures and pairs come and go 25 times a second, each some megabytes: their memory is used again, for getting it from the system costs more than what goes into it.
@@ -12542,11 +12555,12 @@ int g_start = 0, g_play = 1, g_keep = 2, g_from = 0;
 std::uint64_t g_salt = 0;   // another one for every refresh: what it draws gets numbers of its own (fresh_id)
 std::vector<Vertex> g_verts;   // where the last whole picture's corners were one picture before
 std::uint32_t g_scale_of = 0, g_fbp = ~0u, g_target = 0;
-struct Count { std::uint64_t pictures = 0, between = 0, few = 0, jump = 0, late = 0, groups = 0, shapes = 0, paired = 0; double ms = 0, match_ms = 0, pair_ms = 0, part[8] = {}; } g_count;
+struct Count { std::uint64_t pictures = 0, between = 0, few = 0, jump = 0, late = 0, groups = 0, shapes = 0, paired = 0, known = 0; double ms = 0, match_ms = 0, pair_ms = 0, part[8] = {}; } g_count;
 
 const bool g_events = !os::env("PS2_MID_EVENTS").empty();   // (tests: what is sent and drawn, line by line)
 bool g_resting = false;   // the PC cannot make them: the game alone for a while (Governor)
-inline bool noting() { return g_on && !g_replay && !g_resting; }
+bool g_full = false;      // more came for one picture than any picture has: it goes without, until the next one
+inline bool noting() { return g_on && !g_replay && !g_resting && !g_full; }
 std::uint32_t note_state(const State &s) {
     if (g_now.generation != g_setup_generation || g_now.states.empty()) g_now.states.push_back(s), g_now.generation = g_setup_generation;
     return static_cast<std::uint32_t>(g_now.states.size() - 1);
@@ -12581,8 +12595,40 @@ template <int kind> std::uint32_t sent_at(std::uint32_t block) {   // (0: not kn
         if (g_sent[i].from <= block && block < g_sent[i].to) { id = (g_sent[i].id + (block - g_sent[i].from) * 0x9E3779B1u) | 1u; break; }
     return id;
 }
+// A game that draws on and on and never shows a picture (it hangs) would fill the PC's memory with what is noted of it. The fullest pictures have some 100,000 corners and a few MB sent.
+void forget_spans();
+void look_at_size() {
+    if (g_now.verts.size() + g_now.corners.size() < (2u << 20) && g_now.ops.size() < (2u << 20) && g_now.bytes.size() < (256u << 20)) return;
+    static bool said = false;
+    if (!said) said = true, std::fprintf(stderr, "[mid] far more than a picture was drawn and none is shown: nothing is noted until the next one\n");
+    const std::uint32_t shown = g_fbp;
+    forget_spans(), g_now = {}, g_full = true, g_fbp = shown;
+}
+std::uint32_t g_run_seen = 0;   // the run (mesh::g_run) that the last corner belonged to
+void note_corner(const Vertex &v) {
+    if (mesh::g_run != g_run_seen || g_now.runs.empty()) {
+        Run r;
+        // (one that goes on from the picture before has lost its first corners: it has no name)
+        r.key = mesh::g_run != g_run_seen ? mesh::g_name.key : 0, r.first = static_cast<std::uint32_t>(g_now.corners.size());
+        std::size_t k = g_now.places.size();
+        while (k > 0 && g_now.places[k - 1].id != mesh::g_name.place) --k;
+        if (!k) { Place q; q.id = mesh::g_name.place, std::memcpy(q.m, mesh::g_name.matrix, sizeof q.m), g_now.places.push_back(q), k = g_now.places.size(); }
+        r.place = static_cast<std::uint32_t>(k - 1);
+        g_now.runs.push_back(r), g_run_seen = mesh::g_run;
+    }
+    g_now.corners.push_back(v), g_now.shown.push_back(0), ++g_now.runs.back().count, ++g_now.places[g_now.runs.back().place].corners;
+    look_at_size();
+}
 void note_draw(const State &s, const Vertex *v, int count) {
     Op o;
+    if (mesh::g_name.key && g_draw_path == 1 && g_run_seen == mesh::g_run && !g_now.runs.empty() && (s.prim & 7u) != 5u) {
+        const Run &r = g_now.runs.back();
+        if (r.key && r.count >= static_cast<std::uint32_t>(count)) {
+            o.run = static_cast<std::uint32_t>(g_now.runs.size()), o.corner = r.count - 1;
+            for (int i = 0; i < count; ++i) g_now.shown[g_now.shown.size() - 1 - static_cast<std::size_t>(i)] |= 1;
+            g_now.shown.back() |= 2;
+        }
+    }
     o.kind = kDraw, o.count = static_cast<std::uint8_t>(count), o.state = note_state(s), o.at = static_cast<std::uint32_t>(g_now.verts.size());
     o.a = s.prim, o.b = (s.prmode << 1) | (s.prmodecont & 1u), o.marks = static_cast<std::uint16_t>(g_marks);
     if (const std::uint64_t attr = (o.b & 1u) ? o.a : (o.a & 7u) | ((o.b >> 1) & ~7ull); attr & 16u) {
@@ -12594,6 +12640,7 @@ void note_draw(const State &s, const Vertex *v, int count) {
     g_now.verts.insert(g_now.verts.end(), v, v + count);
     g_now.ops.push_back(o);
     ++g_now.draws;
+    look_at_size();
 }
 void note_other(Kind k, const State *s, std::uint64_t a = 0, std::uint64_t b = 0, std::uint32_t n = 0) {
     Op o;
@@ -12608,6 +12655,7 @@ void note_data(const std::uint8_t *data, std::size_t bytes) {
     g_now.bytes.insert(g_now.bytes.end(), data, data + bytes);
     note_sent_data(data, bytes);
     g_now.ops.push_back(o);
+    look_at_size();
 }
 std::uint64_t attr_of(const Op &o) { return (o.b & 1u) ? o.a : (o.a & 7u) | ((o.b >> 1) & ~7ull); }
 
@@ -12656,6 +12704,11 @@ struct Table {   // from a hash to a number (-1: not there yet); emptied and fil
         std::size_t size = 1024;
         while (size < n * 2) size *= 2;
         mask = size - 1, key.resize(size), value.assign(size, -1);
+    }
+    std::int32_t *find(std::uint64_t k) {   // (nullptr: not there; nothing is added)
+        std::size_t i = static_cast<std::size_t>(k ^ (k >> 29)) & mask;
+        while (value[i] != -1 && key[i] != k) i = (i + 1) & mask;
+        return value[i] == -1 ? nullptr : &value[i];
     }
     std::int32_t &at(std::uint64_t k) {
         std::size_t i = static_cast<std::size_t>(k ^ (k >> 29)) & mask;
@@ -12835,6 +12888,7 @@ std::uint32_t g_screens[2] = {~0u, ~0u};   // the two places that the game draws
 bool g_page = false;   // the two pictures are one page of a menu, whose rows go each its own way (pair_up): no list that goes on by a row
 // Where each corner of g_now's shapes was in g_last. Shapes that share corners are one thing (a model, a blade, the floor): it moves whole or not at all. When too much of it went too
 // far or turned too much to be drawn halfway, it stays as the game drew it, at the game's own rate.
+bool g_goes_on = false;   // the game's camera says that this is the same shot (pair_up): nothing here takes it for another one
 bool where_were(const Picture &g_last, const Picture &g_now, const std::vector<Shape> &A, const std::vector<Shape> &B, std::vector<std::int32_t> &pair, const std::vector<char> &sure, const std::vector<char> &stay, const std::vector<Piece> &pieces, std::vector<Vertex> &out, bool first, bool calm, int gx, int gy, const Camera &camera) {   // gx, gy: how the camera moved the picture; calm: it is still, so this is no cut, whatever changed (a model that is drawn with more detail from here on)
     const std::size_t side = first ? 0 : 1;   // (the two ways round are worked out at the same time: each has its own room)
     out = g_now.verts;
@@ -13420,8 +13474,8 @@ bool where_were(const Picture &g_last, const Picture &g_now, const std::vector<S
     }
     if (first) {
         g_count.shapes += B.size(), g_count.paired += moved;
-        if (!calm && paired * 2 < B.size()) return ++g_count.few, false;
-        if (!calm && far * 4 > paired) return ++g_count.jump, false;
+        if (!calm && !g_goes_on && paired * 2 < B.size()) return ++g_count.few, false;
+        if (!calm && !g_goes_on && far * 4 > paired) return ++g_count.jump, false;
         // The camera goes to another place at once: the same things, somewhere else on the screen, all of a sudden. (A camera that whips round was already on its way in the picture before.)
         static std::vector<int> went_far;
         static float pace_before = -1;   // how far things went between the two pictures before these (pixels; -1: not known, or it was a cut)
@@ -13438,7 +13492,7 @@ bool where_were(const Picture &g_last, const Picture &g_now, const std::vector<S
         if (went_far.size() > 100) std::nth_element(went_far.begin(), went_far.begin() + static_cast<std::ptrdiff_t>(went_far.size() / 2), went_far.end()), pace = static_cast<float>(went_far[went_far.size() / 2]) / 16.0f;
         const float before = std::exchange(pace_before, pace);
         if (std::getenv("PACE")) std::fprintf(stderr, "PACE %.1f antes %.1f\n", pace, before);
-        if (before >= 0 && pace > 40 && pace > 4 * before + 16) { pace_before = -1; return ++g_count.jump, false; }
+        if (!g_goes_on && before >= 0 && pace > 40 && pace > 4 * before + 16) { pace_before = -1; return ++g_count.jump, false; }
     }
     struct Slid { std::int32_t corner; std::uint32_t x, y, z; };   // corners that a cut surface tells of: they take their places when all the others have theirs (what the camera did is not asked of them: next to it, it is a guess)
     static std::vector<Slid> slid_[2];
@@ -14049,7 +14103,15 @@ int other_colour(const Piece &u, const Piece &v) {   // the most a channel diffe
 // The game does not send what lies outside the screen. A sleeve beside the camera that is gone in the next picture was still half on it between the two, and there was a hole in its place as soon as the
 // shapes of the next picture were the ones that are drawn. So what has left the screen by then is drawn with them on its way out, right after a shape of the same kind (which knows the texture and the
 // rest), and in the same way what will only come on with the next picture on its way in.
-struct Ghost { std::uint32_t after = 0; Vertex from[3], to[3]; };   // the op of the picture that it is drawn with; where it is at 0 and at 1 of what draw_at is told
+// And VU1 leaves out what is turned away. As somebody turns, a side of the sleeve that the one picture has and the other has not was missing for half of the way, a line of sky through the shirt: it is drawn
+// too, as long as it faces the camera (turns). What the picture has itself but was turned away in the other is left out for just as long (Turned).
+struct Ghost { std::uint32_t after = 0; Vertex from[3], to[3]; bool turns = false; };   // the op of the picture that it is drawn with; where it is at 0 and at 1 of what draw_at is told
+using Turned = std::vector<std::uint8_t>;   // for each op: 1 where the other picture left it out, being turned away
+bool faces(const Vertex *v, const Vertex *own) {   // whether it is turned the same way as its own picture has it
+    const auto side = [](const Vertex *t) { return (static_cast<std::int64_t>(t[1].x) - t[0].x) * (static_cast<std::int64_t>(t[2].y) - t[0].y) - (static_cast<std::int64_t>(t[2].x) - t[0].x) * (static_cast<std::int64_t>(t[1].y) - t[0].y); };
+    const std::int64_t a = side(v), b = side(own);
+    return (a > 0 && b > 0) || (a < 0 && b < 0);
+}
 // g_now's shapes moved half the way back to g_last's; false: no picture between is worth showing
 // The window (the scissor) that a thing is drawn through goes along with it: the pictures on a reel that slides were cut off where the reel had been. Its four edges in the other picture and in its own;
 // an edge that the game cut at the side of the screen, or that of a window it shut because all of it was beyond, is where it would be without that.
@@ -14062,7 +14124,270 @@ std::uint64_t window_at(const Window &w, std::uint64_t own, float way) {   // wa
     return static_cast<std::uint64_t>(std::clamp(at[0], 0, 2047)) | static_cast<std::uint64_t>(std::clamp(at[1], 0, 2047)) << 16 | static_cast<std::uint64_t>(std::clamp(at[2], 0, 2047)) << 32 | static_cast<std::uint64_t>(std::clamp(at[3], 0, 2047)) << 48;
 }
 // leaving, coming: see Ghost. through, through_ahead: for each state of g_now and of g_last and each of its two contexts (none at all: every window stays)
-bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &out, std::vector<Vertex> *ahead = nullptr, std::vector<Ghost> *leaving = nullptr, std::vector<Ghost> *coming = nullptr, std::vector<Window> *through = nullptr, std::vector<Window> *through_ahead = nullptr) {
+// The game's camera in a picture: the matrices that most of what VU1 drew went by, for a scene is mostly what stands still (-1: there is no scene). Of what goes by matrices that can be a camera's: the
+// people's are others, and in a fight there are more of them than of the scene.
+std::int32_t camera_of(const Picture &p) {
+    std::int32_t best = -1;
+    std::uint32_t most = 0, all = 0;
+    for (std::size_t i = 0; i < p.places.size(); ++i) {
+        std::uint32_t n = 0;
+        if (!camera::sound(p.places[i])) continue;
+        all += p.places[i].corners;
+        for (const Place &q : p.places) n += q.id == p.places[i].id ? q.corners : 0;   // (the end of a picture that came late has them again)
+        if (n > most) most = n, best = static_cast<std::int32_t>(i);
+    }
+    return most >= 200 && most * 3 >= all ? best : -1;
+}
+// ---- The same model in two pictures (gs/mesh.hpp) ----
+// For each run of `now` the run of `last` that is the same part of the same model (-1: none). A model that is there more than once (two of a kind, or drawn in two layers) has the same name each
+// time: each goes to the one that is nearest to where it would be if only the camera had moved. Those in the same place, the layers of one thing, go by their order.
+bool g_by_mesh = os::env("PS2_MID_MESH") != "0";   // (tests: 0 pairs by looks alone, as it was)
+void same_runs(const Picture &last, const Picture &now, std::vector<std::int32_t> &with, bodies::Pairs *follows = nullptr) {   // follows: it remembers the pictures before (pair_up)
+    with.assign(now.runs.size(), -1);
+    if (!g_by_mesh || last.runs.empty() || now.runs.empty()) return;
+    const std::int32_t w = camera_of(last), n = camera_of(now);
+    const Place *const from = w >= 0 && n >= 0 ? &last.places[static_cast<std::size_t>(w)] : nullptr, *const to = from ? &now.places[static_cast<std::size_t>(n)] : nullptr;
+    Camera view;   // (from now's screen to that of the picture before)
+    if (from) camera::between(*to, 0, 0, *from, 0, 0, 1 << 24, view);
+    static thread_local std::vector<char> taken;
+    taken.assign(last.runs.size(), 0);
+    const auto take = [&](std::int32_t i, std::int32_t j) { with[static_cast<std::size_t>(j)] = i, taken[static_cast<std::size_t>(i)] = 1; };
+    const auto apart = [&](std::int32_t i, std::int32_t j) {   // how far from one another two runs are on the screen
+        const Run &r = last.runs[static_cast<std::size_t>(i)], &s = now.runs[static_cast<std::size_t>(j)];
+        if (r.count != s.count) return 1e30;
+        double sum = 0;
+        int n = 0;
+        for (std::uint32_t k = 0; k < r.count; k += std::max<std::uint32_t>(1, r.count / 8)) {
+            const Vertex &p = last.corners[r.first + k], &q = now.corners[s.first + k];
+            float x = static_cast<float>(q.x), y = static_cast<float>(q.y);
+            if (float px = 0, py = 0; view.fits && view.at(x, y, static_cast<float>(q.z), px, py)) x = px, y = py;
+            sum += std::fabs(static_cast<float>(p.x) - x) + std::fabs(static_cast<float>(p.y) - y), ++n;
+        }
+        return n ? sum / n : 1e30;
+    };
+    static thread_local std::vector<std::tuple<long long, std::size_t, std::int32_t, std::int32_t>> all;
+    const auto nearest = [&](const std::vector<std::int32_t> &l, const std::vector<std::int32_t> &m) {
+        if (l.size() == 1 && m.size() == 1) {
+            if (last.runs[static_cast<std::size_t>(l[0])].count == now.runs[static_cast<std::size_t>(m[0])].count) take(l[0], m[0]);
+            return;
+        }
+        if (l.size() * m.size() > 4096) return;
+        all.clear();
+        for (std::size_t i = 0; i < l.size(); ++i) for (std::size_t j = 0; j < m.size(); ++j) if (const double d = apart(l[i], m[j]); d < 1e29) all.emplace_back(std::llround(d / 8), i > j ? i - j : j - i, l[i], m[j]);   // (half a pixel is the same place)
+        std::sort(all.begin(), all.end());
+        for (const auto &[d, order, i, j] : all) if (with[static_cast<std::size_t>(j)] < 0 && !taken[static_cast<std::size_t>(i)]) take(i, j);
+    };
+
+    // First whole bodies: a person, a monster, a thing with matrices of its own, and within them their parts by their order (bodies.hpp)
+    static thread_local bodies::Pairs none;
+    bodies::Pairs &who = follows ? *follows : none;
+    const bodies::Scene<Run> was{last.runs, last.places, w}, is{now.runs, now.places, n};
+    who.find(was, is, with, nearest);
+    for (const std::int32_t i : with) if (i >= 0) taken[static_cast<std::size_t>(i)] = 1;
+    static thread_local Lists<std::int32_t> a, b;
+    static thread_local std::vector<std::uint64_t> keys;
+    // The scene, which stands still, and what is left: each to the nearest
+    a.clear(), b.clear(), keys.clear();
+    for (std::size_t i = 0; i < last.runs.size(); ++i) if (last.runs[i].key && !taken[i]) a[last.runs[i].key].push_back(static_cast<std::int32_t>(i));
+    for (std::size_t j = 0; j < now.runs.size(); ++j)
+        if (now.runs[j].key && with[j] < 0 && a.count(now.runs[j].key)) { auto &l = b[now.runs[j].key]; if (l.empty()) keys.push_back(now.runs[j].key); l.push_back(static_cast<std::int32_t>(j)); }
+    for (const std::uint64_t key : keys) nearest(a[key], b[key]);
+
+    const auto size = [&](std::uint32_t place) {   // (of what is drawn of it)
+        float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
+        for (const Run &r : now.runs) {
+            if (now.places[r.place].id != now.places[place].id) continue;
+            for (std::uint32_t c = r.first; c < r.first + r.count; ++c)
+                if (now.shown[c]) { const float x = static_cast<float>(now.corners[c].x) / 16, y = static_cast<float>(now.corners[c].y) / 16; x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y); }
+        }
+        return static_cast<double>(std::max({x1 - x0, y1 - y0, 0.0f}));
+    };
+    who.placed(was, is, with, size);
+    if (!follows) return;
+    struct Bend { double x = 0, y = 0, all = 0; int n = 0; };
+    static thread_local std::vector<Bend> bend;
+    static thread_local std::vector<double> bends;
+    bend.assign(now.places.size(), {}), bends.assign(now.places.size(), -1);
+    for (std::size_t j = 0; j < now.runs.size(); ++j) {
+        const Run &m = now.runs[j];
+        if (with[j] < 0 || (n >= 0 && now.places[m.place].id == now.places[static_cast<std::size_t>(n)].id)) continue;
+        const Run &r = last.runs[static_cast<std::size_t>(with[j])];
+        Bend &b = bend[m.place];
+        for (std::uint32_t c = 0; c < m.count; c += 3) {   // (some of them will do)
+            const Vertex &p = last.corners[r.first + c], &v = now.corners[m.first + c];
+            if (!now.shown[m.first + c] || !(p.q > 0)) continue;
+            float x = static_cast<float>(v.x), y = static_cast<float>(v.y);
+            if (float px = 0, py = 0; view.fits && view.at(x, y, static_cast<float>(v.z), px, py)) x = px, y = py;
+            const double dx = (static_cast<double>(p.x) - x) / 16, dy = (static_cast<double>(p.y) - y) / 16;
+            if (std::fabs(dx) > 1024 || std::fabs(dy) > 1024) continue;   // (gone round)
+            b.x += dx, b.y += dy, b.all += dx * dx + dy * dy, ++b.n;
+        }
+    }
+    for (std::size_t k = 0; k < bend.size(); ++k) if (const Bend &b = bend[k]; b.n >= 30) bends[k] = std::sqrt(std::max(0.0, b.all / b.n - (b.x * b.x + b.y * b.y) / b.n / b.n));
+    who.posed(is, with, bends, last.no, now.no, size);
+}
+// Where the corners of now's models were in the picture before (or, the other way round, where they go): as VU1 made them, whether a shape was drawn with them there or not
+void by_mesh(const Picture &last, const Picture &now, const std::vector<std::int32_t> &with, std::vector<Vertex> &out) {
+    // The middle of each body there, of what was drawn of it. A corner that VU1 left out there (turned away, beyond the edges) has its place too, but one that was far beyond may have gone round: a place on the
+    // screen has 16 bits, 4096 pixels. No body is that large; one that is near the rest of it did not.
+    struct Middle { double x = 0, y = 0; int n = 0; };
+    static thread_local std::vector<Middle> middles;
+    middles.assign(last.places.size(), {});
+    for (const Run &r : last.runs) {
+        Middle &m = middles[r.place];
+        for (std::uint32_t c = r.first; c < r.first + r.count; ++c) if (last.shown[c]) m.x += last.corners[c].x, m.y += last.corners[c].y, ++m.n;
+    }
+    for (Middle &m : middles) m.x = m.n ? m.x / m.n : 2048 * 16, m.y = m.n ? m.y / m.n : 2048 * 16;   // (nothing of it: the middle of the screen)
+    for (const Op &o : now.ops) {
+        if (o.kind != kDraw || !o.run) continue;
+        const std::int32_t i = with[o.run - 1];
+        if (i < 0) continue;
+        const Run &r = last.runs[static_cast<std::size_t>(i)];
+        const Middle &middle = middles[r.place];
+        // A texture that runs over its surface (a waterfall) begins again after a whole turn: from one picture to the next it is a turn back at once, and in between it would race the other way
+        float turn_s = 0, turn_t = 0;
+        if (const Vertex &p = last.corners[r.first + o.corner], &v = now.verts[o.at + static_cast<std::uint32_t>(o.count - 1)]; (attr_of(o) & 0x110u) == 0x10u && p.q > 0 && v.q > 0)
+            turn_s = std::round(p.s / p.q - v.s / v.q), turn_t = std::round(p.t / p.q - v.t / v.q);
+        for (int k = 0; k < o.count; ++k) {
+            const std::uint32_t c = r.first + o.corner - static_cast<std::uint32_t>(o.count - 1 - k);
+            const Vertex &p = last.corners[c];
+            Vertex &to = out[o.at + static_cast<std::uint32_t>(k)];
+            if (!last.shown[c] && (!(p.q > 0) || !p.z || std::fabs(p.x - middle.x) > 1024 * 16 || std::fabs(p.y - middle.y) > 1024 * 16)) continue;   // (behind the camera, or gone round)
+            to = p;
+            if (turn_s != 0) to.s -= turn_s * p.q;
+            if (turn_t != 0) to.t -= turn_t * p.q;
+        }
+    }
+}
+bool scenery(const Picture &p, const Op &o, std::int32_t scene) { return o.run && p.places[p.runs[o.run - 1].place].id == p.places[static_cast<std::size_t>(scene)].id; }
+// A body is made of parts, and some of them the game makes anew for each picture: they have no name, and their pairs are found by their looks. Where such a part and one with a name share a corner, the corner
+// goes where the name says, or the body comes apart there for a refresh.
+void hold_together(const Picture &now, const std::vector<std::int32_t> &with, std::int32_t scene, std::vector<Vertex> &out) {
+    static thread_local Table at;   // the corners of the parts without a name, and a corner in the same place that is known (-2: none yet)
+    const auto place = [&](const Vertex &v) { return mix64(static_cast<std::uint64_t>(v.x) << 32 | v.y, v.z); };
+    const auto named = [&](const Op &o) { return o.run && with[o.run - 1] != -1; };
+    const auto known = [&](const Op &o) { return named(o) || (o.run && scene >= 0 && scenery(now, o, scene)); };
+    std::size_t loose = 0;
+    for (const Op &o : now.ops) loose += o.kind == kDraw && triangle(o) && !known(o) ? static_cast<std::size_t>(o.count) : 0;
+    if (!loose || loose == now.verts.size()) return;
+    at.reset(loose);
+    for (const Op &o : now.ops) if (o.kind == kDraw && triangle(o) && !known(o)) for (int k = 0; k < o.count; ++k) at.at(place(now.verts[o.at + static_cast<std::size_t>(k)])) = -2;
+    for (const Op &o : now.ops)
+        if (o.kind == kDraw && triangle(o) && known(o))
+            for (int k = 0; k < o.count; ++k) if (std::int32_t *const to = at.find(place(now.verts[o.at + static_cast<std::size_t>(k)])); to && *to == -2) *to = static_cast<std::int32_t>(o.at) + k;
+    for (const Op &o : now.ops) {
+        if (o.kind != kDraw || !triangle(o) || known(o)) continue;
+        for (int k = 0; k < o.count; ++k) {
+            const std::size_t c = o.at + static_cast<std::size_t>(k);
+            if (const std::int32_t i = at.at(place(now.verts[c])); i >= 0) out[c].x = out[static_cast<std::size_t>(i)].x, out[c].y = out[static_cast<std::size_t>(i)].y, out[c].z = out[static_cast<std::size_t>(i)].z;
+        }
+    }
+}
+// What stands still in the scene and is in the one picture only, or was left out by VU1 in the other (it comes in at the edge of the screen): where it was, by the game's camera, as if it had been there all
+// the time. And who was put there at once (bodies::put)
+void by_camera(const Picture &last, const Picture &now, std::int32_t scene_last, std::int32_t scene_now, const std::vector<std::int32_t> &with, std::vector<Vertex> &out) {
+    if (scene_last < 0 || scene_now < 0) {   // (a painted room: the camera stands still)
+        for (const Op &o : now.ops) if (o.kind == kDraw && o.run && bodies::is_put(with[o.run - 1])) std::copy_n(now.verts.begin() + o.at, o.count, out.begin() + o.at);
+        return;
+    }
+    const Place &a = now.places[static_cast<std::size_t>(scene_now)], &b = last.places[static_cast<std::size_t>(scene_last)];
+    const double bias = a.m[10];   // (a depth is something over the distance, and this)
+    Camera c;
+    int at_x = -1, at_y = -1;
+    bool good = false;
+    for (const Op &o : now.ops) {
+        if (o.kind != kDraw || !o.run || (now.places[now.runs[o.run - 1].place].id != a.id && !bodies::is_put(with[o.run - 1]))) continue;
+        const std::int32_t i = with[o.run - 1];
+        const std::uint32_t first = o.corner - static_cast<std::uint32_t>(o.count - 1);
+        bool all = i >= 0;
+        for (int k = 0; k < o.count && all; ++k) all = last.shown[last.runs[static_cast<std::size_t>(i)].first + first + static_cast<std::uint32_t>(k)] != 0;
+        if (all) continue;
+        int x = 0, y = 0;
+        offset(now, o, x, y);
+        if (x != at_x || y != at_y) at_x = x, at_y = y, good = camera::between(a, x, y, b, x, y, 1 << 24, c);
+        if (!good) continue;
+        for (int k = 0; k < o.count; ++k) {
+            const Vertex &q = now.verts[o.at + static_cast<std::uint32_t>(k)];
+            Vertex &to = out[o.at + static_cast<std::uint32_t>(k)];
+            const std::uint32_t e = i >= 0 ? last.runs[static_cast<std::size_t>(i)].first + first + static_cast<std::uint32_t>(k) : 0;
+            float px = 0, py = 0, pz = 0;
+            if (!c.at(static_cast<float>(static_cast<int>(q.x) - x), static_cast<float>(static_cast<int>(q.y) - y), static_cast<float>(q.z), px, py, &pz)) continue;
+            if (i >= 0 && last.shown[e]) continue;
+            const double nearer = (static_cast<double>(pz) - bias) / (static_cast<double>(q.z) - bias);
+            if (!(nearer > 0) || !(pz > 0)) continue;
+            to = q;
+            to.x = on_plane(static_cast<int>(std::lround(px)) + x), to.y = on_plane(static_cast<int>(std::lround(py)) + y), to.z = static_cast<std::uint32_t>(pz);
+            to.q = static_cast<float>(q.q * nearer), to.s = static_cast<float>(q.s * nearer), to.t = static_cast<float>(q.t * nearer);
+        }
+    }
+}
+
+// The scene's shapes that only the one picture (p) has, for they are beyond the edge of the screen in the other (q): on the way they are still, or already, in sight. `where`: their places in the other
+// one. Each is drawn after a shape of the other picture that has the same texture and state (Ghost::after): one of the parts near it that both have.
+// And of the scene and of the bodies, what is turned away in the other one. turned: p's shapes for which that is so.
+void known_ghosts(const Picture &p, const Picture &q, std::int32_t scene, std::int32_t other, const std::vector<std::int32_t> &with, const std::vector<Vertex> &where, std::vector<Ghost> &to, Turned &turned) {
+    turned.assign(p.ops.size(), 0);
+    const bool both = scene >= 0 && other >= 0;
+    static thread_local std::vector<std::uint32_t> last_of;   // (for each run of q the last shape that was drawn of it, + 1)
+    last_of.assign(q.runs.size(), 0);
+    for (std::uint32_t i = 0; i < q.ops.size(); ++i) if (q.ops[i].kind == kDraw && q.ops[i].run) last_of[q.ops[i].run - 1] = i + 1;
+    // The parts that both have, in p's order: what such a part of p looks like, and the shape of q that is drawn the same way (its own fog and light: they may be others in each picture)
+    struct Both { std::uint32_t run; std::uint64_t cls; std::uint32_t at; };
+    static thread_local std::vector<Both> both_have;
+    both_have.clear();
+    for (std::uint32_t i = 0, run = 0; i < p.ops.size(); ++i) {
+        const Op &o = p.ops[i];
+        if (o.kind != kDraw || !o.run || o.run == run) continue;
+        run = o.run;
+        if (const std::int32_t w = with[run - 1]; w >= 0 && last_of[static_cast<std::size_t>(w)]) both_have.push_back({run, cls_of(p, o, ~0ull), last_of[static_cast<std::size_t>(w)] - 1});
+    }
+    std::size_t near = 0;   // (the first of them that does not come before this shape's part)
+    const std::size_t before = to.size();
+    for (const Op &o : p.ops) {
+        if (o.kind != kDraw || !o.run) continue;
+        const std::int32_t i = with[o.run - 1];
+        if (i < 0 && !(both && i == -1 && scenery(p, o, scene))) continue;
+        while (near < both_have.size() && both_have[near].run < o.run) ++near;
+        if (o.count != 3 || !triangle(o)) continue;
+        bool there = false;   // (all of its places in the other one are known)
+        if (i >= 0) {   // (it is there: only what VU1 left out in the other)
+            const std::uint32_t c = q.runs[static_cast<std::size_t>(i)].first + o.corner;
+            if (q.shown[c] & 2u) continue;
+            there = true;
+            for (std::uint32_t k = 0; k < 3 && there; ++k) there = where[o.at + k].x == q.corners[c - 2 + k].x && where[o.at + k].y == q.corners[c - 2 + k].y && q.corners[c - 2 + k].q > 0;
+        }
+        const Context &c = p.states[o.state].ctx[(attr_of(o) >> 9) & 1u];
+        if (((c.test >> 16) & 7u) < 5u || ((c.zbuf >> 32) & 1u)) continue;   // (it hides what is behind it: no light, no layer)
+        int ox = 0, oy = 0;
+        offset(p, o, ox, oy);
+        const Vertex *a = p.verts.data() + o.at, *b = where.data() + o.at;
+        const auto side = [&](const Vertex *v) {   // the sides of the screen that all three corners are beyond
+            int all = 15;
+            for (int k = 0; k < 3; ++k) { const int x = static_cast<int>(v[k].x) - ox, y = static_cast<int>(v[k].y) - oy; all &= (x <= 0 ? 1 : 0) | (x >= 512 * 16 ? 2 : 0) | (y <= 0 ? 4 : 0) | (y >= 416 * 16 ? 8 : 0); }
+            return all;
+        };
+        if (side(a)) continue;
+        const bool turns = there && !side(b) && !faces(b, a);
+        if (turns) turned[static_cast<std::size_t>(&o - p.ops.data())] = 1;
+        else if (!side(b) || !both || !scenery(p, o, scene)) continue;
+        if (to.size() - before >= 4096) continue;
+        const std::uint64_t cls = cls_of(p, o, ~0ull);
+        for (std::size_t k = 0; k < 2 * both_have.size() + 2; ++k) {   // (the part itself, or the nearest one like it)
+            const std::size_t e = k & 1 ? near - (k + 1) / 2 : near + k / 2;   // (below 0: beyond the end)
+            if (e >= both_have.size() || both_have[e].cls != cls) continue;
+            const std::uint32_t at = both_have[e].at;
+            Ghost g;
+            g.after = at;
+            for (int v = 0; v < 3; ++v) g.from[v] = a[v], g.to[v] = b[v];
+            g.turns = turns;
+            to.push_back(g);
+            break;
+        }
+    }
+    std::stable_sort(to.begin(), to.end(), [](const Ghost &u, const Ghost &v) { return u.after < v.after; });
+}
+
+bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &out, std::vector<Vertex> *ahead = nullptr, std::vector<Ghost> *leaving = nullptr, std::vector<Ghost> *coming = nullptr, std::vector<Window> *through = nullptr, std::vector<Window> *through_ahead = nullptr, Turned *turned = nullptr, Turned *turned_ahead = nullptr) {
     static std::vector<Shape> A, B;
     static std::vector<Piece> pa, pb;
     static std::vector<std::int32_t> pair, ga, gb;
@@ -14071,12 +14396,25 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
     static Lists<std::int32_t> byA, byB;
     static std::vector<std::uint64_t> order;   // (the keys of byB in the order they come: the same result each time)
     Part part;
+    static std::vector<std::int32_t> run_of, run_to;
+    static bodies::Pairs who;
+    same_runs(g_last, g_now, run_of, &who), bodies::turn_round(run_of, g_last.runs.size(), run_to);
+    const std::int32_t scene_now = g_by_mesh ? camera_of(g_now) : -1, scene_last = g_by_mesh ? camera_of(g_last) : -1;
+    // Another shot: the game's own camera says so (camera.hpp). Where a picture has none, a menu or a painted room, what follows here has to find out by the looks of things.
+    static camera::Shots shots;
+    g_goes_on = false;
+    if (scene_now < 0 || scene_last < 0) shots.lost(g_last.no, g_now.no);
+    else if (shots.cut(g_last.no, g_now.no, camera::step_of(g_last.places[static_cast<std::size_t>(scene_last)], g_now.places[static_cast<std::size_t>(scene_now)]))) return ++g_count.jump, false;
+    else g_goes_on = true;
+    // What stands still in the scene has its places by its name and by the camera (by_mesh, by_camera): nothing is left to find out about it, and it is most of a picture. The rest, the people, the
+    // effects and what lies over the picture, is paired as ever.
     static std::vector<Texture> ta, tb;
     const auto list = [](const Picture &p, std::vector<Shape> &l, std::vector<Texture> &t) {
         l.clear(), t.clear();
+        const std::int32_t scene = g_by_mesh ? camera_of(p) : -1;
         for (std::uint32_t i = 0; i < p.ops.size(); ++i) {
             const Op &o = p.ops[i];
-            if (o.kind != kDraw) continue;
+            if (o.kind != kDraw || (scene >= 0 && scenery(p, o, scene))) continue;
             l.push_back({i, -1, 0, 0, 0, 0, 0, 0, 0});
             Shape &u = l.back();
             const std::uint64_t attr = attr_of(o);
@@ -14152,7 +14490,17 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
         for (Texture &t : tb) t.name &= ~0x1FFFFFC000ull;
     }
     part(0);
-    if (A.size() < 4 || B.size() < 4) return ++g_count.few, false;
+    if (A.size() < 4 || B.size() < 4) {
+        if (!g_goes_on) return ++g_count.few, false;
+        second().wait();   // (nothing but the scene)
+        out = g_now.verts, by_mesh(g_last, g_now, run_of, out), by_camera(g_last, g_now, scene_last, scene_now, run_of, out), hold_together(g_now, run_of, scene_now, out);
+        if (!ahead) return true;
+        *ahead = g_last.verts, by_mesh(g_now, g_last, run_to, *ahead), by_camera(g_now, g_last, scene_now, scene_last, run_to, *ahead), hold_together(g_last, run_to, scene_last, *ahead);
+        if (leaving && coming) leaving->clear(), coming->clear(), known_ghosts(g_last, g_now, scene_last, scene_now, run_to, *ahead, *leaving, *turned_ahead), known_ghosts(g_now, g_last, scene_now, scene_last, run_of, out, *coming, *turned);
+        if (through) through->clear();
+        if (through_ahead) through_ahead->clear();
+        return true;
+    }
     const auto touching = [&](const Picture &p, const Shape &l, const Shape &r) {   // two triangles with an edge in common
         const Op &a = p.ops[l.op], &b = p.ops[r.op];
         if (!triangle(a) || !triangle(b)) return false;
@@ -14213,6 +14561,21 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
     for (Piece &u : pb) if (puff(g_now, B, u)) u.flow = u.key;
     part(1);
     used.assign(A.size(), 0), pair.assign(B.size(), -1);
+    // before all else what is known: the same shape of the same part of the same model
+    std::size_t by_name = 0;
+    if (g_by_mesh && !g_last.runs.empty()) {
+        static Table at;
+        at.reset(A.size());
+        const auto name = [](std::uint32_t run, std::uint32_t corner) { return mix64(0x3E5, static_cast<std::uint64_t>(run) << 32 | corner); };
+        for (std::size_t i = 0; i < A.size(); ++i) if (const Op &o = g_last.ops[A[i].op]; o.run) at.at(name(o.run, o.corner)) = static_cast<std::int32_t>(i);
+        for (std::size_t j = 0; j < B.size(); ++j) {
+            const Op &o = g_now.ops[B[j].op];
+            if (!o.run || run_of[o.run - 1] < 0) continue;
+            const std::int32_t i = at.at(name(static_cast<std::uint32_t>(run_of[o.run - 1]) + 1, o.corner));
+            if (i >= 0 && !used[static_cast<std::size_t>(i)] && g_last.ops[A[static_cast<std::size_t>(i)].op].count == o.count) pair[j] = i, used[static_cast<std::size_t>(i)] = 1, ++by_name;
+        }
+    }
+    g_count.known += by_name;
     // first what did not move: the same shape with every corner in the same place (letters, the map, panels, whatever stands still under a still camera)
     const auto place = [&](const Picture &p, const Shape &l) {
         const Op &o = p.ops[l.op];
@@ -14241,7 +14604,7 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
     placeA.resize(A.size()), placeB.resize(B.size());
     shared(A.size() + B.size(), 2000, [&](std::size_t k) { if (k < A.size()) placeA[k] = place(g_last, A[k]); else placeB[k - A.size()] = place(g_now, B[k - A.size()]); });
     places.reset(A.size() + B.size()), next.assign(A.size(), -2);
-    for (std::size_t i = A.size(); i-- > 0;) { std::int32_t &head = places.at(placeA[i]); next[i] = head < 0 ? -2 : head, head = static_cast<std::int32_t>(i); }
+    for (std::size_t i = A.size(); i-- > 0;) { if (used[i]) continue; std::int32_t &head = places.at(placeA[i]); next[i] = head < 0 ? -2 : head, head = static_cast<std::int32_t>(i); }
     std::size_t still = 0;
     const auto take_from = [&](std::int32_t &head, std::size_t j) {   // the first of them that it can be
         std::int32_t before = -1;
@@ -14254,7 +14617,7 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
         }
     };
     for (std::size_t j = 0; j < B.size(); ++j)
-        if (std::int32_t &head = places.at(placeB[j]); head >= 0) take_from(head, j);
+        if (pair[j] < 0) if (std::int32_t &head = places.at(placeB[j]); head >= 0) take_from(head, j);
     part(2);
     // Sprites as large as the screen, and those that read what was drawn (the screen taken over whole, in strips or in blocks), are not things that move: they are
     // where they were or they have no pair.
@@ -14870,6 +15233,15 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
                 const Known &k = known.back();
                 l.x.push_back(k.x), l.y.push_back(k.y), l.z.push_back(k.z), l.dx.push_back(k.dx), l.dy.push_back(k.dy);
             }
+        }
+        if (scene_now >= 0 && scene_last >= 0 && known.size() >= 4) {   // the game's own camera: nothing to work out
+            const auto middle = [](const Picture &p, int &x, int &y) { x = y = 0; for (const Op &o : p.ops) if (o.kind == kDraw && o.run) return offset(p, o, x, y); };
+            int nx = 0, ny = 0, wx = 0, wy = 0;
+            middle(g_now, nx, ny), middle(g_last, wx, wy);
+            const Place &a = g_now.places[static_cast<std::size_t>(scene_now)], &b = g_last.places[static_cast<std::size_t>(scene_last)];
+            const double deep = camera_back.deep;
+            if (camera::between(a, nx, ny, b, wx, wy, deep, camera_back) && camera::between(b, wx, wy, a, nx, ny, deep, camera_ahead)) return;
+            camera_back = Camera{}, camera_back.deep = deep, camera_ahead.fits = false;
         }
         if (known.size() < 24 || !layers.empty()) return;
         static std::vector<float> off, sorted;
@@ -15587,7 +15959,7 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
             if (std::max(now, before) < 6.0f * 16.0f) continue;
             ++seen, other += now > before * 1.4f + 16.0f || before > now * 1.4f + 16.0f;
         }
-        if (seen >= 30 && other * 10 > seen * 3) return ++g_count.jump, false;
+        if (!g_goes_on && seen >= 30 && other * 10 > seen * 3) return ++g_count.jump, false;
     }
     // A model's shapes are drawn in the same order in every picture. A pair that is not sure, since the other arm has the same texture, is so all the same when it lies in both pictures between
     // two sure ones drawn close by with the same texture, and is the only one of its name there: however far it went, as an arm that swings by a right angle does. (Not a puff of smoke, a flame
@@ -15881,6 +16253,8 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
             }
         }
     };
+    by_mesh(g_last, g_now, run_of, out), by_camera(g_last, g_now, scene_last, scene_now, run_of, out), hold_together(g_now, run_of, scene_now, out);
+    if (ahead) by_mesh(g_now, g_last, run_to, *ahead), by_camera(g_now, g_last, scene_now, scene_last, run_to, *ahead), hold_together(g_last, run_to, scene_last, *ahead);
     in_step(g_now, out);
     if (ahead) in_step(g_last, *ahead);
     if (g_dump_to) {   // (tests: PS2_MID_DUMP_BOX=x0,y0,x1,y1: where the corners of the shapes there go)
@@ -16003,6 +16377,7 @@ bool pair_up(const Picture &g_last, const Picture &g_now, std::vector<Vertex> &o
             std::stable_sort(to.begin(), to.end(), [](const Ghost &u, const Ghost &v) { return u.after < v.after; });
         };
         ghosts(g_last, A, back, *ahead, B, true, *leaving), ghosts(g_now, B, pair, out, A, false, *coming);
+        if (g_by_mesh) known_ghosts(g_last, g_now, scene_last, scene_now, run_to, *ahead, *leaving, *turned_ahead), known_ghosts(g_now, g_last, scene_now, scene_last, run_of, out, *coming, *turned);
     }
     part(6);
     return true;
@@ -16033,7 +16408,7 @@ void make_buffers() {
 }
 // The graphics memory as it was before a picture's shapes, and those shapes drawn at `w` of the way (0: where they were a picture before, 1: where the game
 // put them); put_back() must follow. shapes = false: the memory alone (the picture before is whole in it)
-void draw_at(const Picture &pic, const std::vector<Vertex> &from, int buf, float w, bool shapes = true, const std::vector<Ghost> *ghosts = nullptr, const std::vector<Window> *through = nullptr) {
+void draw_at(const Picture &pic, const std::vector<Vertex> &from, int buf, float w, bool shapes = true, const std::vector<Ghost> *ghosts = nullptr, const std::vector<Window> *through = nullptr, const Turned *turned = nullptr) {
     static std::vector<Vertex> at;
     paste_if_due();   // (a picture of the game's that came back by an upload goes into the game's memory, not into the one made here)
     flush_all();   // (a refresh comes in the middle of the game's drawing: the shapes it has sent so far belong to its own memory, not to the picture made here)
@@ -16119,11 +16494,12 @@ void draw_at(const Picture &pic, const std::vector<Vertex> &from, int buf, float
             }
             st.prim = o.a, st.prmode = o.b >> 1, st.prmodecont = o.b & 1u;
             g_marks = o.marks;
-            draw(st, at.data() + o.at, o.count);
+            if (const std::size_t i = static_cast<std::size_t>(&o - pic.ops.data()); !turned || i >= turned->size() || !(*turned)[i] || faces(at.data() + o.at, pic.verts.data() + o.at)) draw(st, at.data() + o.at, o.count);
             g_marks = 0;
             for (; ghosts && ghost < ghosts->size() && (*ghosts)[ghost].after <= static_cast<std::uint32_t>(&o - pic.ops.data()); ++ghost) {
                 Vertex v[3];
                 for (int i = 0; i < 3; ++i) between((*ghosts)[ghost].from[i], (*ghosts)[ghost].to[i], v[i]);
+                if ((*ghosts)[ghost].turns && !faces(v, (*ghosts)[ghost].from)) continue;
                 draw(st, v, 3);
             }
             break;
@@ -16203,13 +16579,14 @@ struct Pairing {
     std::shared_ptr<const Picture> x, y;
     std::vector<Vertex> from;     // where Y's corners were in X
     std::vector<Vertex> ahead;    // where X's corners are in Y
+    Turned turned, turned_ahead;          // of Y's shapes and of X's: what is turned away in the other
     std::vector<Ghost> leaving, coming;   // what is in X alone and leaves the screen, drawn with Y's shapes; what is in Y alone and comes on, drawn with X's
     std::vector<Window> through, through_ahead;   // the windows of Y's shapes and of X's: see Window
     unsigned long long vblank = 0;
     std::chrono::steady_clock::time_point came{};
     float late = 0;               // (late_by)
     std::atomic<int> state{0};    // 0 under way, 1 done, 2 no pairs
-    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), leaving.clear(), coming.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, late = 0, state.store(0, std::memory_order_relaxed); }
+    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), leaving.clear(), coming.clear(), turned.clear(), turned_ahead.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, late = 0, state.store(0, std::memory_order_relaxed); }
 };
 Again<Pairing> &g_pairings = *new Again<Pairing>;
 std::atomic<unsigned long long> g_skipped{0};   // pairs that were never worked out: newer ones were waiting
@@ -16256,7 +16633,7 @@ struct Pairer {
             }
             g_dump_v = t->vblank;
             const auto at = std::chrono::steady_clock::now();
-            const bool ok = pair_up(*t->x, *t->y, t->from, &t->ahead, &t->leaving, &t->coming, &t->through, &t->through_ahead);
+            const bool ok = pair_up(*t->x, *t->y, t->from, &t->ahead, &t->leaving, &t->coming, &t->through, &t->through_ahead, &t->turned, &t->turned_ahead);
             g_count.pair_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
             if (const float took = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now() - t->came).count() * game_hz()) + t->late; took > g_need.load(std::memory_order_relaxed)) g_need.store(took, std::memory_order_relaxed);
             {
@@ -16356,8 +16733,13 @@ std::uint64_t g_tails = 0, g_rests = 0;
 void add_to(Picture &p, const Picture &more) {
     const std::uint32_t s = static_cast<std::uint32_t>(p.states.size()), v = static_cast<std::uint32_t>(p.verts.size()), b = static_cast<std::uint32_t>(p.bytes.size());
     p.states.insert(p.states.end(), more.states.begin(), more.states.end()), p.verts.insert(p.verts.end(), more.verts.begin(), more.verts.end()), p.bytes.insert(p.bytes.end(), more.bytes.begin(), more.bytes.end());
+    const std::uint32_t r = static_cast<std::uint32_t>(p.runs.size()), c = static_cast<std::uint32_t>(p.corners.size());
+    const std::uint32_t w = static_cast<std::uint32_t>(p.places.size());
+    for (Run q : more.runs) q.first += c, q.place += w, p.runs.push_back(q);
+    for (const Place &q : more.places) p.places.push_back(q);
+    p.corners.insert(p.corners.end(), more.corners.begin(), more.corners.end()), p.shown.insert(p.shown.end(), more.shown.begin(), more.shown.end());
     p.ops.reserve(p.ops.size() + more.ops.size()), p.draws += more.draws;
-    for (Op o : more.ops) o.state += s, o.at += o.kind == kDraw ? v : o.kind == kData ? b : 0, p.ops.push_back(o);
+    for (Op o : more.ops) o.run += o.run ? r : 0, o.state += s, o.at += o.kind == kDraw ? v : o.kind == kData ? b : 0, p.ops.push_back(o);
 }
 void take_memory(int buf) { gpu_copy(g_vram, g_buf[buf]), g_cpu[buf].take(), g_cpu[buf].memo.clear(); }
 void more_of(Span &s, const Span *before) {   // all that came since goes to the picture that this span leads to; before: the span before it, whose picture is this one's X
@@ -16409,11 +16791,12 @@ bool programs_building();
 namespace mid {
 std::atomic<bool> g_gave_up{false};   // three times in one run the game did not keep its speed: no pictures in between until the next start (the window says so, once)
 std::atomic<bool> g_more_room{false};  // ... or until the resolution goes down (set_scale): the times it was too much are forgotten, and it is tried again
+double g_most_part = 0.95;   // the most of the drawing thread's time that the pictures in between may take (tick)
 struct Governor {
     std::chrono::steady_clock::time_point since{}, until{}, last{};
     double from = 0, rest = 5;
     int times = 0, slow = 0, starved = 0;
-    std::uint64_t out_then = 0;
+    std::uint64_t out_then = 0, made_then = 0;
     // Before they begin, and begin again, a look at the game alone: how fast it goes, and how much of the card it takes. Where it does not reach its speed because of the card, or fills it, there is no
     // room for more than twice as many pictures: trying it all the same slowed it down to a tenth for three seconds, each time (a chip inside the processor at 4x; there the card was even lost,
     // with the drawing programs not compiled yet, and the game closed).
@@ -16421,6 +16804,8 @@ struct Governor {
     std::uint64_t busy = 0;
     double at = 0;
     bool looking = true;
+    double alone = 1e9;   // how fast the game went by itself at the last look. Where something else holds the PC up it is slow with the pictures in between and without them, and they are not to blame
+    std::chrono::steady_clock::time_point known{};
     bool full(double vblank, std::chrono::steady_clock::time_point now) {   // (looking: not known yet)
         const auto seconds = [](auto d) { return std::chrono::duration<double>(d).count(); };
         const std::chrono::steady_clock::time_point none{};
@@ -16434,7 +16819,7 @@ struct Governor {
         const double took = seconds(now - looked), share = static_cast<double>(all - busy) / 1e9 / std::max(0.001, took), rate = (vblank - at) / std::max(0.001, took);
         if (took > 8) { began = looked = none; return false; }   // (held: a menu, a window dragged)
         if (all == busy || took < (share < 0.35 && rate > 0.96 * game_hz() ? 0.4 : 1.0)) return false;
-        looking = false, began = looked = none;
+        looking = false, began = looked = none, alone = rate, known = now;
         if (share < 0.9 && (share < 0.6 || rate > 0.92 * game_hz())) return false;
         std::fprintf(stderr, "[mid] the game alone runs at %.1f of its %.0f vblanks a second and takes %.0f%% of the graphics card: no pictures in between for %.0f s\n", rate, game_hz(), share * 100, rest);
         return true;
@@ -16466,7 +16851,10 @@ struct Governor {
         // row (host window.cpp room_second lowers an automatic resolution after six)
         const std::uint64_t out = left_out(), more = out >= out_then ? out - out_then : 0;
         out_then = out;
-        starved = static_cast<double>(more) > 0.5 * g_hz * took && took < 3 && !programs_building() ? starved + 1 : 0;
+        // (of the screen's 165 or of as many as there can be some are always left out: what counts is that there are fewer than half of 60)
+        const std::uint64_t made = g_ticks.shown >= made_then ? g_ticks.shown - made_then : 0;
+        made_then = g_ticks.shown;
+        starved = static_cast<double>(more) > 0.5 * g_hz * took && static_cast<double>(made) < 30 * took && took < 3 && !programs_building() ? starved + 1 : 0;
         if (starved >= 8 && os::env("PS2_MID_GOV") != "0") {
             starved = slow = 0;
             std::fprintf(stderr, "[mid] more than half of the pictures in between were left out for 8 s, the graphics card is full: none for %.0f s\n", rest);
@@ -16475,7 +16863,14 @@ struct Governor {
         static const bool off = os::env("PS2_MID_GOV") == "0";   // (tests: never)
         static const bool tire = !os::env("PS2_MID_TIRE").empty();   // (tests: as if this PC did not keep up)
         if (tire) times = 2;
-        if ((rate >= 0.97 * game_hz() && !tire) || off) { slow = 0; if (seconds(now - last) > 60) rest = 5; return false; }
+        const bool ours = rate < 0.95 * alone;
+        if (!ours && rate < 0.97 * game_hz() && !tire && !off) {
+            if (slow = 0; seconds(now - known) > 60) looking = true, alone = 1e9;   // (another look: it may be the pictures in between by now)
+            return false;
+        }
+        if ((rate >= 0.97 * game_hz() && !tire) || off) { slow = 0, g_most_part = std::min(0.95, g_most_part + 0.02); if (seconds(now - last) > 60) rest = 5; return false; }
+        // More than 60 a second: first there are fewer of them, a third less each second, and only when 60 are too many too they stop
+        if (g_hz > 60 && g_most_part > 0.25 && !tire) { g_most_part *= 0.67, slow = 0; return false; }
         if (++slow < 3 && !tire) return false;   // (three seconds in a row: a place that is being loaded is slow for one)
         slow = 0;
         std::fprintf(stderr, "[mid] the game ran at %.1f of its %.0f vblanks a second: no pictures in between for %.0f s\n", rate, game_hz(), rest);
@@ -16500,8 +16895,16 @@ void (*g_ticked)() = nullptr;
 void mark(std::uint32_t reg, std::uint64_t value) {
     if (g_events) std::fprintf(stderr, "[ev] v%llu reg %X %llX after %zu ops\n", static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), reg, static_cast<unsigned long long>(value), g_now.ops.size());
 }
+double g_refresh_s = 0, g_drawing_s = 0, g_game_part = 0.3;   // all the time the refreshes took; the time the game's own drawing took since its last picture (mid_drew); the part of its time that this thread needs for the game itself (tick)
+void game_part(std::chrono::steady_clock::time_point now) {
+    static std::chrono::steady_clock::time_point last{};
+    const double all = std::chrono::duration<double>(now - last).count(), busy = std::exchange(g_drawing_s, 0.0);
+    if (all > 0.01 && all < 0.3) { const double part = std::clamp(busy / all, 0.0, 1.0); g_game_part += (part - g_game_part) * (part > g_game_part ? 0.3 : 0.05); }   // (more at once, less little by little)
+    last = now;
+}
 bool on_picture(const DisplaySource &src, double vblank) {
     const auto now = std::chrono::steady_clock::now();
+    if (src.fbp != g_fbp) game_part(now);
     if (!g_by_frames && !g_often && g_governor.stop(vblank, now)) return false;
     make_buffers();
     const bool fresh = g_v_time == std::chrono::steady_clock::time_point{} || std::fabs(vblank_at(now) - (vblank - g_room)) > 4;
@@ -16521,7 +16924,7 @@ bool on_picture(const DisplaySource &src, double vblank) {
         if (unfinished) end_tail();
         g_tail = g_rest = false;
         if (g_fbp != ~0u) g_other = g_fbp;
-        g_fbp = src.fbp;
+        g_fbp = src.fbp, g_full = false;
         if (g_events) std::fprintf(stderr, "[ev] v%.0f picture from %X, %zu ops so far\n", vblank, src.fbp, g_now.ops.size());
         paste_if_due();
         film::capture(src, vblank);
@@ -16560,14 +16963,34 @@ bool on_picture(const DisplaySource &src, double vblank) {
         if (const unsigned long long none = g_count.pictures % 250 == 0 ? g_skipped.exchange(0) : 0) std::fprintf(stderr, "[mid] %llu pictures went without pairs: newer ones were waiting\n", none);
         if (g_count.pictures % 250 == 0)
             std::fprintf(stderr, "[mid] %llu pictures, %llu paired (%llu too few pairs, %llu jumps), %.1f%% of the shapes, %.2f ms each; %llu refreshes, %llu of a still picture, %llu more than 4 ms late, %.2f ms each, %.1f at most; "
-                                 "steps of %.2f to %.2f vblanks, %llu left out, %llu before the pairs were known, %.2f vblanks behind, %llu with an end that came late, %llu shown before they were whole; pairing %.1f ms: keys %.1f, pieces %.1f, still %.1f, in place %.1f, order %.1f, near %.1f, corners %.1f ms\n",
+                                 "%.0f%% of this thread for the game; steps of %.2f to %.2f vblanks, %llu left out, %llu before the pairs were known, %.2f vblanks behind, %llu with an end that came late, %llu shown before they were whole; pairing %.1f ms: keys %.1f, pieces %.1f, still %.1f, in place %.1f, order %.1f, near %.1f, corners %.1f ms\n",
                          static_cast<unsigned long long>(g_count.pictures), static_cast<unsigned long long>(g_count.between), static_cast<unsigned long long>(g_count.few), static_cast<unsigned long long>(g_count.jump),
                          100.0 * static_cast<double>(g_count.paired) / static_cast<double>(std::max<std::uint64_t>(1, g_count.shapes)), g_count.match_ms / static_cast<double>(g_count.pictures),
-                         static_cast<unsigned long long>(g_ticks.shown), static_cast<unsigned long long>(g_ticks.still), static_cast<unsigned long long>(g_ticks.late), g_ticks.ms / static_cast<double>(std::max<std::uint64_t>(1, g_ticks.shown)), g_ticks.most,
+                         static_cast<unsigned long long>(g_ticks.shown), static_cast<unsigned long long>(g_ticks.still), static_cast<unsigned long long>(g_ticks.late), g_ticks.ms / static_cast<double>(std::max<std::uint64_t>(1, g_ticks.shown)), g_ticks.most, g_game_part * 100,
                          g_ticks.step_min, g_ticks.step_max, static_cast<unsigned long long>(g_ticks.held), static_cast<unsigned long long>(g_ticks.early), g_room, static_cast<unsigned long long>(g_tails), static_cast<unsigned long long>(g_rests), g_count.pair_ms / static_cast<double>(g_count.pictures), g_count.part[0] / static_cast<double>(g_count.pictures), g_count.part[1] / static_cast<double>(g_count.pictures), g_count.part[2] / static_cast<double>(g_count.pictures), g_count.part[3] / static_cast<double>(g_count.pictures),
                          g_count.part[4] / static_cast<double>(g_count.pictures), g_count.part[5] / static_cast<double>(g_count.pictures), g_count.part[6] / static_cast<double>(g_count.pictures)), g_ticks.step_min = 9, g_ticks.step_max = 0, g_ticks.most = 0;
     }
     return !g_spans.empty() && vblank - g_spans.back().at < 12;
+}
+// (tests, without a window: PS2_MID_DIR=<folder>, PS2_MID_SHOW=<first vblank>-<last>: the refreshes as files, mid_<vblank x 100>.ppm)
+void keep_refresh(const DisplaySource &src, double v) {
+    static const std::string dir = os::env("PS2_MID_DIR");
+    static const std::pair<double, double> range = [] { std::pair<double, double> r{0, 1e12}; std::sscanf(os::env("PS2_MID_SHOW").c_str(), "%lf-%lf", &r.first, &r.second); return r; }();
+    if (dir.empty() || v < range.first || v > range.second) return;
+    std::vector<std::uint32_t> px;
+    std::uint32_t w = 0, h = 0;
+    if (!display(src, px, w, h)) return;
+    char name[40];
+    std::snprintf(name, sizeof name, "/mid_%08.0f.ppm", v * 100);
+    if (std::FILE *f = os::open(dir + name, "wb")) {
+        std::fprintf(f, "P6\n%u %u\n255\n", w, h);
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(w) * 3);
+        for (std::uint32_t y = 0; y < h; ++y) {
+            for (std::uint32_t x = 0; x < w; ++x) { const std::uint32_t p = px[static_cast<std::size_t>(y) * w + x]; row[x * 3] = static_cast<std::uint8_t>(p), row[x * 3 + 1] = static_cast<std::uint8_t>(p >> 8), row[x * 3 + 2] = static_cast<std::uint8_t>(p >> 16); }
+            std::fwrite(row.data(), 1, row.size(), f);
+        }
+        std::fclose(f);
+    }
 }
 extern std::uint64_t g_made;
 void refresh(double v) {   // the screen at vblank v
@@ -16604,12 +17027,13 @@ void refresh(double v) {   // the screen at vblank v
     // itself would go back to the old texture, every other one or so until the game's own pictures have the new one. So X is drawn again.
     const bool newer = !moved && g_has_before && g_before.target == s.src.fbp && g_before.hd != g_hd_ready && !g_before.ops->ops.empty();
     if (newer) draw_at(*g_before.ops, g_before.ops->verts, g_before.buf, 1.0f);
-    else if (first && test != 2) draw_at(*g_before.ops, test == 1 ? g_before.ops->verts : pairs->ahead, g_before.buf, static_cast<float>(1.0 - p), true, test == 1 ? nullptr : &pairs->coming, test == 1 ? nullptr : &pairs->through_ahead);
-    else draw_at(*s.ops, moved ? pairs->from : s.ops->verts, s.buf, static_cast<float>(p), moved, moved ? &pairs->leaving : nullptr, moved ? &pairs->through : nullptr);
+    else if (first && test != 2) draw_at(*g_before.ops, test == 1 ? g_before.ops->verts : pairs->ahead, g_before.buf, static_cast<float>(1.0 - p), true, test == 1 ? nullptr : &pairs->coming, test == 1 ? nullptr : &pairs->through_ahead, test == 1 ? nullptr : &pairs->turned_ahead);
+    else draw_at(*s.ops, moved ? pairs->from : s.ops->verts, s.buf, static_cast<float>(p), moved, moved ? &pairs->leaving : nullptr, moved ? &pairs->through : nullptr, moved ? &pairs->turned : nullptr);
     DisplaySource src = s.src;
     if (moved && (!first || test == 2)) src.fbp = s.target;
     g_in_tick = true, g_shown_p = p, mid_show(s.at, v);
-    ps2::gs::gpu::present(src);
+    if (g_surface) ps2::gs::gpu::present(src);
+    else keep_refresh(src, v);
     g_in_tick = false;
     if (lag_log()) {   // (how far behind the game's own vblank this refresh was: room and all)
         static double sum = 0, most = 0;
@@ -16679,9 +17103,19 @@ void tick(double seen) {
     g_due = g_next_time;
     refresh(vblank_at(g_next_time));
     g_next_time += step;
-    // the game's own drawing always gets at least half the time the refresh took: a PC that cannot make them all shows fewer, and the game keeps its speed
-    // (at most the time of four refreshes: a wait of half a second for the screen is not the drawing's)
-    if (const auto after = std::chrono::steady_clock::now(), due = after + std::min<std::chrono::steady_clock::duration>((after - now) / 2, 4 * step); g_next_time < due) {   // (the wait until it was due counts too: it is as much of this thread's time)
+    // the game's own drawing always gets the time it needs: a PC that cannot make them all shows fewer, and the game keeps its speed
+    // (at most 60 ms: a wait of half a second for the screen is not the drawing's)
+    // (how much of this thread's time the game's own drawing takes is known: what it does not need goes to the refreshes)
+    const auto took = std::chrono::steady_clock::now() - now;
+    g_refresh_s += std::chrono::duration<double>(took).count();
+    static double each = 0;   // (the time of one, about)
+    each += (std::chrono::duration<double>(took).count() - each) * 0.1;
+    double part = std::clamp(0.92 - g_game_part * 1.15, 0.34, 0.95);
+    // Where all that are wanted have room beside the game, and up to 60 a second in any case, half the time a refresh took is rest enough: with more of it one in ten of the 60 was left out, on a PC with time to spare
+    if (g_hz <= 60.5 || each * g_hz + g_game_part < 0.9) part = std::max(part, 2.0 / 3);
+    part = std::min(g_most_part, part);
+    const auto rest = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::chrono::duration<double>(took).count() * (1 - part) / part));
+    if (const auto after = std::chrono::steady_clock::now(), due = after + std::min<std::chrono::steady_clock::duration>(rest, std::chrono::milliseconds(60)); g_next_time < due) {   // (the wait until it was due counts too: it is as much of this thread's time)
         while (g_next_time < due) g_next_time += step, ++g_ticks.held;
     }
 }
@@ -18169,10 +18603,14 @@ bool mid_switch() {
     if (hz < 0 || hz == static_cast<int>(mid::g_hz)) return false;
     submit(), post::drain();
     mid::forget(), mid::g_governor = {}, mid::g_resting = false, mid::g_gave_up = false;
-    mid::g_hz = hz, mid::g_on = hz > 0;
+    mid::g_hz = hz, mid::g_on = hz > 0, mesh::want(mid::g_on), mid::g_most_part = 0.95;
+    if (!mid::g_on) mesh::ended();
     std::fprintf(stderr, "[mid] %s at frame %llu\n", hz ? "pictures in between on" : "pictures in between off", static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)));
     return true;
 }
+void mid_corner(const Vertex &v) { if (mid::noting() && !mid::g_again) mid::note_corner(v); }
+double mid_refreshing() { return mid::g_refresh_s; }
+void mid_drew(double seconds) { mid::g_drawing_s += seconds; }
 void mid_tick() { if (mid::g_hz > 0) mid::tick(static_cast<double>(g_seen_frame.load(std::memory_order_relaxed))); }
 int mid_wait(int timeout_ms) { return mid::g_hz > 0 ? mid::wait_ms(timeout_ms) : timeout_ms; }
 // (tests) PS2_MID_AT=<frame>:<pictures a second>,...

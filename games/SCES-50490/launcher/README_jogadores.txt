@@ -176,13 +176,16 @@ one to try (your choice is not changed).
 Show FPS (launcher, quick menu, or the « key): a small box in the top left corner with the frames per second, the frame time
 and a line of the last frames. Green while the game keeps its own speed (50 FPS in the original 50 Hz), amber or red when it slows.
 
-Frame rate (launcher › Display): 50 Hz (the original), 60 FPS or 60 Hz. The last two are not the same thing.
-60 FPS (also in F1 › Display; in the Quality preset): the game draws 25 pictures a second and shows each one twice. This
-makes new pictures in between, one for each refresh of a 60 Hz screen, and everything moves more smoothly. The speed of the
-game, the sound and the voices stay as they are. It takes about twice the work of the graphics card, and more of the
-processor: for a dedicated card. The launcher warns when your card may not keep up, and if the game slows down while you play,
-the new pictures stop by themselves. In the game it goes on and off at once. It is almost complete: small glitches may still appear
-now and then.
+Frame rate (launcher › Display): 50 Hz (the original), 60 FPS, the screen's own FPS, unlimited FPS, or 60 Hz. More FPS and 60 Hz are not the
+same thing.
+60 FPS and more (also in F1 › Display; 60 in the Quality preset): the game draws 25 pictures a second and shows each one twice. This
+makes new pictures in between, and everything moves more smoothly: 60 a second, as many as your screen shows (120, 144, 165...), or as
+many as your PC can make. The speed of the game, the sound and the voices stay as they are. Each part of a figure and of the scenery is
+known by the game's own data, and the camera is the game's own, so what you see in between lies on the way from one picture to the next. It
+takes about twice the work of the graphics card at 60 and more above, and more of the processor: for a dedicated card. For a number of
+your own (30 to 1000), write it in keys.ini: fps60 = 90. The launcher warns when your card may not keep up, and if the game slows down while you play,
+the new pictures stop by themselves. In the game it changes at once. Small glitches may
+still appear in effects now and then.
 60 Hz: the whole game runs 20% faster, at the speed of the USA version. It costs the graphics card very little, so it suits integrated
 graphics on a 60 Hz screen, but the dialogues can get out of sync.
 

@@ -374,7 +374,7 @@ std::string label_of(Command c) {
     case Command::film_hd: return tr("HD films", "Filmes em HD");
     case Command::hd_letters: return tr("HD letters", "Letras em HD");
     case Command::mods: return keymap::language() == 6 ? "MOD" : keymap::language() == 5 ? "Mod" : "Mods";   // (as in the launcher)
-    case Command::fps60: return "60 FPS";
+    case Command::fps60: return "FPS";
     case Command::display_page: return tr("Display", "Ecr\xC3\xA3");
     case Command::distant: return tr("Distant textures", "Texturas ao longe");
     case Command::fullscreen: return tr("Full screen", "Ecr\xC3\xA3 inteiro");
@@ -407,6 +407,7 @@ std::string value_of(Command c, const Values &v) {
     case Command::look: return v.look;
     case Command::aa: return v.aa;
     case Command::shape: return v.shape;
+    case Command::fps60: return fps_name(v.fps60, v.screen_hz);
     case Command::vsync: {
         const auto name = [](bool on) { return std::string(on ? keymap::tr("On", "Ligado") : keymap::tr("Off", "Desligado")); };
         return v.vsync == 1 ? std::string("Auto") + kDot + name(v.vsync_now) : name(v.vsync != 0);
@@ -792,6 +793,11 @@ bool Menu::select_at(int x, int y) {
     return false;
 }
 
+std::string fps_name(int fps, int screen_hz) {
+    if (fps == keymap::kFpsScreen) return std::string(keymap::tr("Screen", "Ecr\xC3\xA3")) + (screen_hz ? kDot + std::to_string(screen_hz) : std::string());
+    return fps == keymap::kFpsUnlimited ? std::string(keymap::tr("Unlimited", "Ilimitados")) : fps ? std::to_string(fps) : std::string(keymap::tr("Off", "Desligado"));
+}
+
 namespace {
 
 // the title line: a big title at the left, a pill (or a dim note) at the right; returns the height it took
@@ -1112,8 +1118,8 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
                 }
                 if (!key.empty()) chip(*c, u, x0 + row_w - u(14), mid, key);
                 int right = x0 + row_w - u(14) - u(46) - u(14);
-                if (cmd == Command::fullscreen || cmd == Command::fps60 || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
-                    toggle(*c, u, right, mid, cmd == Command::fps60 ? values.fps60 : cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
+                if (cmd == Command::fullscreen || cmd == Command::fps || cmd == Command::vram || cmd == Command::detail || cmd == Command::nintendo) {
+                    toggle(*c, u, right, mid, cmd == Command::fps ? values.show_fps : cmd == Command::vram ? values.show_vram : cmd == Command::detail ? values.detail : cmd == Command::nintendo ? values.nintendo : values.fullscreen);
                 } else if (cmd == Command::game_options || cmd == Command::picture_page || cmd == Command::controls_page || cmd == Command::display_page) {
                     const int rw = t.width(kRight, value_px, true);   // opens a page
                     t.draw(*c, right - rw, mid - t.line_height(value_px) / 2, kRight, value_px, true, lit ? kAccent : kDim);
