@@ -220,7 +220,8 @@ WGPUBuffer g_query_read[kTsBatches] = {};        // a batch's slots, 32 bytes ea
 std::atomic<int> g_ts_state[kTsBatches];         // 0 free, 1 filling, 2 mapping, 3 ready to read
 std::uint32_t g_ts_fill[kTsBatches] = {};        // slots written in the batch
 std::uint32_t g_ts_batch = 0;                    // the batch being filled
-std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0, g_busy_est_ns = 0;
+std::uint64_t g_measured = 0, g_total_passes = 0, g_counted_passes = 0;
+std::uint64_t g_busy_est_ns = 0;                 // only ever grows: who asks takes the difference between two moments
 double g_ts_ns_per_tick = 1.0;                   // the timestamps' unit (wgpuQueueGetTimestampPeriod)
 WGPUDevice g_device = nullptr;
 WGPUQueue g_queue = nullptr;
@@ -9070,6 +9071,7 @@ void map_batch(std::uint32_t b) {   // after the submit that wrote its last slot
 }
 // The batches that came back: their times added up
 void read_batches() {
+    std::uint64_t ns = 0, timed = 0;
     for (std::uint32_t b = 0; b < kTsBatches; ++b) {
         if (g_ts_state[b].load(std::memory_order_acquire) != 3) continue;
         const auto *t = static_cast<const std::uint64_t *>(wgpuBufferGetConstMappedRange(g_query_read[b], 0, kTsBatch * 32));
@@ -9077,12 +9079,9 @@ void read_batches() {
         for (std::uint32_t i = 0; t && i < g_ts_fill[b]; ++i) {
             const std::uint64_t *q = t + i * 4;
             std::uint64_t ticks = 0;
-            // (a stamp the chip did not write is 0, and the time from it to the other one is that since the Mac started: the pictures in between stopped for 5 s, the chip "busy" 1828171655341%. Nothing takes 2 s)
-            const auto real = [](std::uint64_t from, std::uint64_t to) { return from && to > from && static_cast<double>(to - from) * g_ts_ns_per_tick < 2e9; };
-            const bool passes = real(q[0], q[1]);
-            if (passes) ticks += q[1] - q[0];
-            if (real(q[2], q[3])) ticks += q[3] - q[2];
-            if (passes) {
+            if (q[1] > q[0]) ticks += q[1] - q[0];
+            if (q[3] > q[2]) ticks += q[3] - q[2];
+            if (q[1] > q[0]) {
                 sum += static_cast<std::uint64_t>(static_cast<double>(ticks) * g_ts_ns_per_tick);
                 ++n;
             }
@@ -9092,14 +9091,16 @@ void read_batches() {
             if (told++ < 40) std::fprintf(stderr, "[gpu-ts] frame %llu: batch %u, %llu of %u submits timed, %.3f ms\n", static_cast<unsigned long long>(frame_count()), b,
                                           static_cast<unsigned long long>(n), g_ts_fill[b], sum / 1e6);
         }
-        g_measured_ns += sum;
-        g_measured += n;
+        ns += sum, timed += n;
         wgpuBufferUnmap(g_query_read[b]);
         g_ts_fill[b] = 0;
         g_ts_state[b].store(0, std::memory_order_release);
     }
-    // the submits not timed at the average of those that were
-    if (g_measured) g_busy_est_ns = static_cast<std::uint64_t>(static_cast<double>(g_measured_ns) * static_cast<double>(g_total_passes) / static_cast<double>(g_measured));
+    if (!timed) return;
+    // The submits since the last time, at the average of those timed since then, so the ones not timed count too. (Not all submits at the average of all: that total went down when lighter pictures followed heavy
+    // ones, and the difference, below zero, came out as 1.8 million million % of the graphics chip: the pictures in between stopped for 5 s, see Governor.)
+    g_busy_est_ns += static_cast<std::uint64_t>(static_cast<double>(ns) / static_cast<double>(timed) * static_cast<double>(g_total_passes - g_counted_passes));
+    g_counted_passes = g_total_passes, g_measured += timed;
 }
 
 // Even presents (framework.md 4.3): each picture leaves at the game's own refresh, one every 1/50 or 1/59.94 s, on a steady grid. The
