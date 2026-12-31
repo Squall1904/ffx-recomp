@@ -9624,11 +9624,39 @@ const std::vector<std::uint32_t> &tables() {
 }  // namespace smaa
 
 // The blit's bind group: the scratch buffer, its parameters and SMAA's results (or a stand-in before SMAA is first used).
+// The picture as a texture for the present pass (blit.wgsl flat_picture)
+namespace flat {
+WGPUTexture texture = nullptr;
+WGPUTextureView view = nullptr;
+WGPUSampler sampler = nullptr;
+WGPUBindGroupLayout layout = nullptr;
+WGPUBindGroup group = nullptr;
+WGPURenderPipeline pipeline = nullptr;
+std::uint32_t w = 1, h = 1, made_w = 0, made_h = 0;   // the picture's (fill_blit), the texture's
+bool fit() {   // true: a new texture
+    if (view && w == made_w && h == made_h) return false;
+    if (view) wgpuTextureViewRelease(view);
+    if (texture) wgpuTextureRelease(texture);
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.size = {made_w = w, made_h = h, 1}, td.format = WGPUTextureFormat_RGBA16Float, td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
+    texture = wgpuDeviceCreateTexture(g_device, &td), view = wgpuTextureCreateView(texture, nullptr);
+    if (!sampler) {
+        WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
+        sd.addressModeU = sd.addressModeV = sd.addressModeW = WGPUAddressMode_ClampToEdge, sd.magFilter = sd.minFilter = WGPUFilterMode_Linear;
+        sampler = wgpuDeviceCreateSampler(g_device, &sd);
+    }
+    return true;
+}
+}  // namespace flat
 void make_blit_group() {
     if (!g_blit_layout || !g_blit_params || !g_scratch) return;
+    flat::fit();
     if (!smaa::dummy) smaa::dummy = make_buffer(16, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     if (g_blit_group) wgpuBindGroupRelease(g_blit_group);
-    WGPUBindGroupEntry be[3] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    WGPUBindGroupEntry be[5];
+    for (auto &e : be) e = WGPU_BIND_GROUP_ENTRY_INIT;
+    be[3].binding = 5, be[3].textureView = flat::view;
+    be[4].binding = 6, be[4].sampler = flat::sampler;
     be[0].binding = 0;
     be[0].buffer = g_scratch;
     be[0].size = WGPU_WHOLE_SIZE;
@@ -9640,9 +9668,12 @@ void make_blit_group() {
     be[2].size = WGPU_WHOLE_SIZE;
     WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     bd.layout = g_blit_layout;
-    bd.entryCount = 3;
+    bd.entryCount = 5;
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
+    if (flat::group) wgpuBindGroupRelease(flat::group);
+    bd.layout = flat::layout, bd.entryCount = 3;
+    flat::group = wgpuDeviceCreateBindGroup(g_device, &bd);
 }
 
 // The present pass's words from present()'s (`raw`, 8 words): with option bit 4 the picture and the last one become SMAA's results, and
@@ -9651,6 +9682,7 @@ std::atomic<bool> g_detail{os::env("PS2_DETAIL") == "1"};   // set_detail (tests
 bool crop_film();   // (below, with picture_aspect)
 void fill_blit(const std::uint32_t raw[8], std::uint32_t out[16]) {
     std::memcpy(out, raw, 32);
+    flat::w = std::max(raw[0], 1u), flat::h = std::max(raw[1], 1u);
     if (crop_film()) out[7] |= 1u << 24 | (g_options.wide_10 ? 1u << 26 : 0u);   // kCropFilm, kCropTen
     if (g_detail.load(std::memory_order_relaxed)) out[7] |= 1u << 25;   // the detail look (blit.wgsl detail_look; tests: F7)
     std::memset(out + 8, 0, 32);
@@ -9823,6 +9855,26 @@ void film_ahead() {
 // that present pass instead of g_blit, and no overlay.
 void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr) {
     if (!pipeline) film::encode(enc, true), encode_smaa(enc);
+    WGPUPassTimestampWrites first = WGPU_PASS_TIMESTAMP_WRITES_INIT, last = WGPU_PASS_TIMESTAMP_WRITES_INIT;   // (the present is measured from the first of its two passes to the end of the second)
+    if (flat::pipeline) {
+        if (timestamps) {
+            first.querySet = last.querySet = timestamps->querySet;
+            first.beginningOfPassWriteIndex = timestamps->beginningOfPassWriteIndex, first.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+            last.beginningOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED, last.endOfPassWriteIndex = timestamps->endOfPassWriteIndex;
+        }
+        if (flat::w != flat::made_w || flat::h != flat::made_h) make_blit_group();
+        WGPURenderPassColorAttachment to = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+        to.view = flat::view, to.loadOp = WGPULoadOp_Clear, to.storeOp = WGPUStoreOp_Store;
+        WGPURenderPassDescriptor fd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+        fd.colorAttachmentCount = 1, fd.colorAttachments = &to, fd.timestampWrites = timestamps ? &first : nullptr;
+        WGPURenderPassEncoder fp = wgpuCommandEncoderBeginRenderPass(enc, &fd);
+        wgpuRenderPassEncoderSetPipeline(fp, flat::pipeline);
+        wgpuRenderPassEncoderSetBindGroup(fp, 0, flat::group, 0, nullptr);
+        wgpuRenderPassEncoderDraw(fp, 3, 1, 0, 0);
+        wgpuRenderPassEncoderEnd(fp);
+        wgpuRenderPassEncoderRelease(fp);
+        if (timestamps) timestamps = &last;
+    }
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = view;
     color.loadOp = WGPULoadOp_Clear;
@@ -17934,7 +17986,10 @@ bool attach_surface(const SurfaceTarget &target) {
         return wgpuDeviceCreateShaderModule(g_device, &md);
     };
     WGPUShaderModule module = make_module(blit_text.empty() ? view(kBlitShader) : WGPUStringView{blit_text.data(), blit_text.size()});
-    WGPUBindGroupLayoutEntry le[3] = {WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT, WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    WGPUBindGroupLayoutEntry le[5];
+    for (auto &e : le) e = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    le[3].binding = 5, le[3].visibility = WGPUShaderStage_Fragment, le[3].texture.sampleType = WGPUTextureSampleType_Float, le[3].texture.viewDimension = WGPUTextureViewDimension_2D;   // (blit.wgsl flat_picture)
+    le[4].binding = 6, le[4].visibility = WGPUShaderStage_Fragment, le[4].sampler.type = WGPUSamplerBindingType_Filtering;
     le[0].binding = 0;
     le[0].visibility = WGPUShaderStage_Fragment;
     le[0].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
@@ -17945,9 +18000,12 @@ bool attach_surface(const SurfaceTarget &target) {
     le[2].visibility = WGPUShaderStage_Fragment;
     le[2].buffer.type = WGPUBufferBindingType_ReadOnlyStorage;
     WGPUBindGroupLayoutDescriptor ld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
-    ld.entryCount = 3;
+    ld.entryCount = 5;
     ld.entries = le;
     WGPUBindGroupLayout layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
+    ld.entryCount = 3;
+    if (flat::layout) wgpuBindGroupLayoutRelease(flat::layout);
+    flat::layout = wgpuDeviceCreateBindGroupLayout(g_device, &ld);
     if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
     g_blit_layout = layout;
     WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
@@ -17966,7 +18024,27 @@ bool attach_surface(const SurfaceTarget &target) {
     rd.vertex.module = module;
     rd.vertex.entryPoint = view("vs");
     rd.fragment = &fragment;
+    // (a PS2_BLIT_SHADER from before it has none of this)
+    const bool flat_known = blit_text.empty() || blit_text.find("override FLAT_PICTURE") != std::string::npos, flat_on = flat_known && os::env("PS2_PRESENT_FLAT") != "0";
+    WGPUConstantEntry flat_off = WGPU_CONSTANT_ENTRY_INIT;
+    flat_off.key = view("FLAT_PICTURE"), flat_off.value = 0.0;
+    if (flat_known && !flat_on) fragment.constantCount = 1, fragment.constants = &flat_off;
     g_blit = wgpuDeviceCreateRenderPipeline(g_device, &rd);
+    fragment.constantCount = 0, fragment.constants = nullptr;
+    if (flat::pipeline) wgpuRenderPipelineRelease(flat::pipeline), flat::pipeline = nullptr;
+    if (flat_on) {
+        WGPUPipelineLayoutDescriptor fl = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+        fl.bindGroupLayoutCount = 1, fl.bindGroupLayouts = &flat::layout;
+        WGPUPipelineLayout own = wgpuDeviceCreatePipelineLayout(g_device, &fl);
+        WGPUColorTargetState to = WGPU_COLOR_TARGET_STATE_INIT;
+        to.format = WGPUTextureFormat_RGBA16Float;
+        WGPUFragmentState ff = WGPU_FRAGMENT_STATE_INIT;
+        ff.module = module, ff.entryPoint = view("fs_flat"), ff.targetCount = 1, ff.targets = &to;
+        WGPURenderPipelineDescriptor fd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+        fd.layout = own, fd.vertex.module = module, fd.vertex.entryPoint = view("vs"), fd.fragment = &ff;
+        flat::pipeline = wgpuDeviceCreateRenderPipeline(g_device, &fd);
+        wgpuPipelineLayoutRelease(own);
+    }
     {
         const std::string_view text = blit_text.empty() ? std::string_view(kBlitShader) : std::string_view(blit_text);
         smaa::make_pipelines(module, text.find("fn smaa_blend") != std::string_view::npos);

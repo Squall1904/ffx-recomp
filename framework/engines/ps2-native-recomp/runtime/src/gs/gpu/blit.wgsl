@@ -21,6 +21,11 @@ struct Blit {
 @group(0) @binding(1) var<uniform> blit: Blit;
 // the picture the looks read: this one, or the previous one for the temporal anti-aliasing (blit.blend bit 1: there is one, the same size)
 var<private> base_now: u32;
+// The picture shown (the two fields mixed when it asks for that) as a texture, drawn just before from the same words (fs_flat, gpu.cpp flat): the looks read each point of it many times, which
+// a texture gives faster than the memory it came from, and mixes four of them by itself.
+@group(0) @binding(5) var flat_picture: texture_2d<f32>;
+@group(0) @binding(6) var flat_sampler: sampler;
+override FLAT_PICTURE: bool = true;   // PS2_PRESENT_FLAT=0: read from the memory each time, as before
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -69,6 +74,7 @@ fn sample(base: u32, uv: vec2<f32>) -> vec4<f32> {
 }
 
 fn scene(uv: vec2<f32>) -> vec3<f32> {
+    if (FLAT_PICTURE && base_now == blit.current && (blit.options & 6u) != 0u) { return textureSampleLevel(flat_picture, flat_sampler, uv, 0.0).rgb; }
     var c = sample(base_now, uv).rgb;
     if ((blit.blend & 1u) != 0u) { c = (c + sample(blit.previous, uv).rgb) * 0.5; }
     return c;
@@ -131,17 +137,16 @@ fn sharp_scene(uv: vec2<f32>, edges: bool) -> vec3<f32> {
     let d = clamp(size / vec2<f32>(f32(blit.out_width), f32(blit.out_height)), vec2<f32>(0.0), vec2<f32>(0.99));
     let cx = catmull_rom(f.x);
     let cy = catmull_rom(f.y);
-    let lx = linear_weights(f.x);
-    let ly = linear_weights(f.y);
     let wxm = linear_weights(f.x - d.x);
     let wxp = linear_weights(f.x + d.x);
     let wyn = linear_weights(f.y - d.y);
     let wys = linear_weights(f.y + d.y);
     let c = row4(t00, t01, t02, t03, cx) * cy.x + row4(t10, t11, t12, t13, cx) * cy.y + row4(t20, t21, t22, t23, cx) * cy.z + row4(t30, t31, t32, t33, cx) * cy.w;
-    let n = row4(t00, t01, t02, t03, lx) * wyn.x + row4(t10, t11, t12, t13, lx) * wyn.y + row4(t20, t21, t22, t23, lx) * wyn.z + row4(t30, t31, t32, t33, lx) * wyn.w;
-    let s = row4(t00, t01, t02, t03, lx) * wys.x + row4(t10, t11, t12, t13, lx) * wys.y + row4(t20, t21, t22, t23, lx) * wys.z + row4(t30, t31, t32, t33, lx) * wys.w;
-    let w = row4(t00, t01, t02, t03, wxm) * ly.x + row4(t10, t11, t12, t13, wxm) * ly.y + row4(t20, t21, t22, t23, wxm) * ly.z + row4(t30, t31, t32, t33, wxm) * ly.w;
-    let e = row4(t00, t01, t02, t03, wxp) * ly.x + row4(t10, t11, t12, t13, wxp) * ly.y + row4(t20, t21, t22, t23, wxp) * ly.z + row4(t30, t31, t32, t33, wxp) * ly.w;
+    // (between two of the middle rows and columns, so the outer ones have no part in these: each is mixed once, and the neighbours are taken from them)
+    let n = row4(mix(t01, t02, f.x), mix(t11, t12, f.x), mix(t21, t22, f.x), mix(t31, t32, f.x), wyn);
+    let s = row4(mix(t01, t02, f.x), mix(t11, t12, f.x), mix(t21, t22, f.x), mix(t31, t32, f.x), wys);
+    let w = row4(mix(t10, t20, f.y), mix(t11, t21, f.y), mix(t12, t22, f.y), mix(t13, t23, f.y), wxm);
+    let e = row4(mix(t10, t20, f.y), mix(t11, t21, f.y), mix(t12, t22, f.y), mix(t13, t23, f.y), wxp);
     let mn = min(min(min(n, s), min(w, e)), c);
     let mx = max(max(max(n, s), max(w, e)), c);
     let amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, vec3<f32>(0.0001)), vec3<f32>(0.0), vec3<f32>(1.0)));
@@ -168,8 +173,18 @@ fn sharp_scene(uv: vec2<f32>, edges: bool) -> vec3<f32> {
 
 fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.299, 0.587, 0.114)); }
 
+// The pass that draws flat_picture, one source pixel to a pixel
+@fragment
+fn fs_flat(in: VertexOut) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(in.position.xy);
+    var c = texel(blit.current, at.x, at.y).rgb;
+    if ((blit.blend & 1u) != 0u) { c = (c + texel(blit.previous, at.x, at.y).rgb) * 0.5; }
+    return vec4<f32>(c, 1.0);
+}
+
 // The colour of one source pixel (no blending between pixels): the cheap read the edge test uses.
 fn scene_texel(x: i32, y: i32) -> vec3<f32> {
+    if (FLAT_PICTURE && base_now == blit.current) { return textureLoad(flat_picture, clamp(vec2<i32>(x, y), vec2<i32>(0), vec2<i32>(i32(blit.width), i32(blit.height)) - 1), 0).rgb; }
     var c = texel(base_now, x, y).rgb;
     if ((blit.blend & 1u) != 0u) { c = (c + texel(blit.previous, x, y).rgb) * 0.5; }
     return c;
