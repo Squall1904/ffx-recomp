@@ -16648,6 +16648,22 @@ bool g_again = false;   // a shape that starts over after a refresh (draw)
 std::uint64_t g_made = 0;   // refreshes made
 bool g_cut = false;   // called where the batch has just ended (draw)
 std::uint64_t left_out() { return g_ticks.held; }
+// As many refreshes as the game has vblanks (60 FPS at 60 Hz): wherever they fell between two vblanks they stayed, by the wait for the pairs 0.9 vblanks behind, so each picture of the game was
+// shown once 5 hundredths of the way to the next and once 55: both drawn anew, and never the game's own. They are brought onto the vblanks, a little with each one: the picture itself, which is
+// there already, and the one half way. A third of all the drawing less at 30 pictures a second, and nothing is shown later. PS2_MID_BEAT=0: as before.
+double on_beat(double v) {
+    static const bool on = os::env("PS2_MID_BEAT") != "0";
+    if (!on || std::fabs(g_hz / game_hz() - 1.0) > 0.02) return v;
+    // The clock is moved a little all the time (on_picture), so a refresh is seldom right on a vblank: it shows the one after the last refresh's as long as that is no more than 1.05 behind the
+    // clock, or 0.35 before it. So every step is a whole vblank, however the clock goes.
+    static double shown = -1, at = -1;
+    double next = shown + std::round(v - at);
+    if (shown < 0 || v < at || next < v - 1.05 || next > v + 0.35) next = std::floor(v + 0.2);
+    const double off = v - next;   // (shown later than it might be: the refreshes come a little sooner, until they fall on the vblanks)
+    g_next_time -= std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::clamp(off * 0.4, -0.08, 0.08) / game_hz()));
+    shown = next, at = v;
+    return next;
+}
 void tick(double seen) {
     if (g_hz <= 0 || g_in_tick || g_replay || g_spans.empty() || g_fast.load(std::memory_order_relaxed)) return;
     if (g_by_frames) {
@@ -16677,7 +16693,7 @@ void tick(double seen) {
     if (g_unfinished >= 2) { while (g_next_time <= now) g_next_time += step, ++g_ticks.held; return; }   // (the chip is behind: more would only make it later)
     if (now - g_next_time > 3 * step) g_next_time = now;
     g_due = g_next_time;
-    refresh(vblank_at(g_next_time));
+    refresh(on_beat(vblank_at(g_next_time)));
     g_next_time += step;
     // the game's own drawing always gets at least half the time the refresh took: a PC that cannot make them all shows fewer, and the game keeps its speed
     // (at most the time of four refreshes: a wait of half a second for the screen is not the drawing's)
