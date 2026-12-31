@@ -739,6 +739,44 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
+// How loud the player wants the music (set_music_level), percent; the second sound side reads the same one
+extern "C" int music_level_wanted();
+int g_music_now = -1;   // how loud it is made: goes over to that 1 a batch, so nothing clicks
+
+// The sound program's table of voices (see Parts), found by what its 48 entries say of themselves: the voice's number and its bit. 0: another sound program
+std::uint32_t voice_table() {
+    static std::uint32_t table = 0;
+    static std::uint64_t next = 0;
+    const auto is = [](std::uint32_t t) {
+        for (std::uint32_t v = 0; v < 48; ++v)
+            if (ram32(t + v * 0x74 + 0x5C) != 1u << v % 24 || ram32(t + v * 0x74 + 0x58) != v % 24 * 2 + v / 24) return false;
+        return true;
+    };
+    if (table && ram32(table + 0x5C) == 1 && ram32(table + 47 * 0x74 + 0x5C) == 1u << 23) return table;
+    table = 0;
+    if (kernel::now() < next) return 0;
+    next = kernel::now() + 36864000;   // (not there: a second later again)
+    for (std::uint32_t t = 0; t + 48 * 0x74 + 24 * 0x13C <= kRamSize; t += 4)
+        if (ram32(t + 0x5C) == 1 && is(t)) return table = t;
+    return 0;
+}
+
+// Music, for its volume: a song in pieces from the disc plays on two pieces at a time, speech on one; what is no effect of the table is music too
+bool counts_as_music(int core, int i, std::uint32_t table) {
+    const Voice *v = g_cores[core].voices;
+    if (v[i].ssa - kStreams[core] < kStreamWords) {
+        std::uint32_t piece = 0;
+        bool one = false;
+        for (int n = 0; n < 24; ++n) {
+            if ((v[n].phase == kOff && !v[n].key_on) || v[n].ssa - kStreams[core] >= kStreamWords) continue;
+            if (one && v[n].ssa != piece) return true;
+            one = true, piece = v[n].ssa;
+        }
+        return false;
+    }
+    return ram32(table + static_cast<std::uint32_t>(core * 24 + i) * 0x74 + 8) - 0x28 - (table + 48 * 0x74) >= 24 * 0x13Cu;
+}
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
@@ -747,6 +785,9 @@ void tick() {
     static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
+    const int music_goal = music_level_wanted();
+    g_music_now = g_music_now < 0 ? music_goal : g_music_now + std::clamp(music_goal - g_music_now, -1, 1);
+    const std::uint32_t table = g_music_now != 100 ? voice_table() : 0;
     for (int c = 0; c < 2; ++c) {
         const Routing route = routing(g_cores[c]);
         std::int16_t noise[kBatch];
@@ -760,21 +801,26 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
+            const int loud = table && counts_as_music(c, i, table) ? g_music_now : 100;
+            int part_of = 16;
+            bool music = false;
             if (g_parts.part != Part::kAll) {
-                const bool music = is_music(c, i), heard = music == (g_parts.part == Part::kMusic);
+                music = is_music(c, i);
+                const bool heard = music == (g_parts.part == Part::kMusic);
                 std::uint8_t &gain = g_parts.gain[c][i];
                 if (v.key_on) gain = heard ? 16 : 0;   // (a sound that starts; one that goes on fades, in 10 ms)
                 else if (heard ? gain < 16 : gain > 0) gain = static_cast<std::uint8_t>(heard ? gain + 1 : gain - 1);
-                if (gain < 16) {
-                    std::int32_t dry_alone[kBatch][2] = {}, wet_alone[kBatch][2] = {};
-                    render_voice(v, static_cast<unsigned>(i), route, dry_alone, wet_alone, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
-                    for (unsigned n = 0; n < kBatch; ++n)
-                        for (int s = 0; s < 2; ++s) {
-                            if (music) g_parts.loudest = std::max(g_parts.loudest, std::abs(dry_alone[n][s]));
-                            sum[c][n][s] += dry_alone[n][s] * gain / 16, wet[c][n][s] += wet_alone[n][s] * gain / 16;
-                        }
-                    continue;
-                }
+                part_of = gain;
+            }
+            if (part_of < 16 || loud != 100) {
+                std::int32_t dry_alone[kBatch][2] = {}, wet_alone[kBatch][2] = {};
+                render_voice(v, static_cast<unsigned>(i), route, dry_alone, wet_alone, i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int s = 0; s < 2; ++s) {
+                        if (music && part_of < 16) g_parts.loudest = std::max(g_parts.loudest, std::abs(dry_alone[n][s]));
+                        sum[c][n][s] += dry_alone[n][s] * part_of / 16 * loud / 100, wet[c][n][s] += wet_alone[n][s] * part_of / 16 * loud / 100;
+                    }
+                continue;
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);

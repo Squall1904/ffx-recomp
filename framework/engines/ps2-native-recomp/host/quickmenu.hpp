@@ -40,7 +40,8 @@ enum class Command {
     distant,       // Picture page: distant textures smooth or normal (four reads of a texture seen small), from the next start
     restart,       // the game starts again as at power-on (asked once, like Quit; the memory card stays as it is)
     vram,          // Picture page: the video memory line in the corner, on or off (apart from the FPS box, 21/12)
-    vsync          // Display page: whole pictures only on the screen, auto, on or off, at once
+    vsync,         // Display page: whole pictures only on the screen, auto, on or off, at once
+    music_level    // how loud the music is against the rest, percent, at once
 };
 
 // What the entries show; the window fills it in before each drawing.
@@ -74,6 +75,7 @@ struct Values {
     bool show_vram = false; // the video memory line in the corner
     int vsync = 1;          // whole pictures only on the screen: 0 off, 1 auto, 2 on
     bool vsync_now = true;  // and whether it is so now
+    int music_level = 100;  // the music against the rest, percent
     int volume = 100;       // the game's sound, percent
     int speed = 1;          // fast forward, 1 to 4
     std::string load_choice;  // Quick load: which quick save Enter loads ("1/5 · 17/12 17:46"), chosen with left and right
