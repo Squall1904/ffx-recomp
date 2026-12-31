@@ -31,6 +31,7 @@ using std::min;
 #include <cctype>
 #include <cmath>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <functional>
@@ -254,6 +255,7 @@ struct Settings {
     int cheats = 0;      // the Cheats switched on, one bit each (kCheats; keys.ini "cheat_<name> = on"; the game gets them in PS2_CHEATS)
     bool update_check = true;  // once a day, a look on GitHub for a newer version (launcher.ini "update_check"; Advanced)
     bool deck = false;   // the Steam Deck preset is the one chosen (keys.ini "preset = deck"): Light's resolution, edges and text, and the rest as the Deck can take it (deck_rest)
+    int steam_newest = 0;  // a save played on both here and in the Steam version: 0 both are kept, 1 the newest (launcher.ini "steam_newest"; steam.inc)
     int gpu = 0;         // the graphics card: 0 auto (the fastest), else cards()[gpu - 1] (keys.ini "gpu" = its name; Advanced, 21/12)
 };
 // The Cheats section (2026-12-18; from 19/12 also in the quick menu's Game options, assets\cheats\options.txt): names as in assets\cheats\cheats.txt
@@ -1169,6 +1171,7 @@ static void load_settings() {
     if (g_set.fps60) g_set.hz60 = false;   // (one or the other: the pictures in between go by the 50 Hz game)
     if (ini_get(l, "api", v)) g_set.api = v == "dx12" || v == "d3d12" || v == "direct3d12" ? 1 : 0;
     if (ini_get(l, "updatecheck", v)) g_set.update_check = !(v == "off" || v == "0" || v == "no");
+    if (ini_get(l, "steamnewest", v)) g_set.steam_newest = v == "on" || v == "1" || v == "yes";
     std::string raw;
     if (ini_get_raw(l, "textures", raw) && raw != "off") g_textures = from_utf8(raw);
 #ifdef FFX_PAL
@@ -1264,6 +1267,7 @@ static void save_settings() {
     if (g_mods_read) l = ini_set(l, "mods_off", mods_off_line());
     l = ini_set(l, "textures", "textures = " + (g_textures.empty() ? std::string("off") : to_utf8(g_textures)));
     l = ini_set(l, "updatecheck", std::string("update_check = ") + (g_set.update_check ? "on" : "off"));
+    l = ini_set(l, "steamnewest", std::string("steam_newest = ") + (g_set.steam_newest ? "on" : "off"));
     l = ini_set(l, "preset_auto", std::string("preset_auto = ") + kPresetNames[g_set.res == 0 && current_preset() == pc_preset() ? pc_preset() : kPresetCustom]);   // (follow_pc)
     l = ini_set(l, "preset_auto_on", "preset_auto_on = " + std::to_string(screen_lines()) + " " + (used_card() ? to_utf8(used_card()->name) : std::string("?")));
     const Preset &own = kPresets[std::min(pc_preset(), kPresetDeck)];
@@ -1286,7 +1290,7 @@ static int g_hover = -1, g_focus = 0;
 static bool g_confirm_compile = false;    // "Compile again" asks once
 static ULONG_PTR g_gdiplus = 0;
 
-struct Row { const wchar_t *label; std::vector<const wchar_t *> values; int *value; bool *toggle; bool folder = false; bool iso = false; bool controls = false; bool cheats = false; int tab = 1; bool preset = false; bool scenery = false; bool films = false; int mod = 0; bool mods_folder = false; bool button() const { return scenery || films || copy || mods_folder; } bool rate = false; bool texts = false, voices_iso = false, copy = false; };
+struct Row { const wchar_t *label; std::vector<const wchar_t *> values; int *value; bool *toggle; bool folder = false; bool iso = false; bool controls = false; bool cheats = false; int tab = 1; bool preset = false; bool scenery = false; bool films = false; int mod = 0; bool mods_folder = false; int steam = 0; bool button() const { return scenery || films || copy || mods_folder || steam == 1 || steam == 2; } bool rate = false; bool texts = false, voices_iso = false, copy = false; };
 // The settings in eight tabs: Game, Discs (the voices and the language of the texts, 27/12), Picture (how the game is drawn), HD (what is made larger, and the packs), Mods (27/12), Display (the window and what is shown on it), Controls, Advanced. Four until
 // 25/12; five until 26/12, when the Picture tab had twelve rows, thirteen on a slower card.
 static int g_tab = 0;
@@ -1317,6 +1321,7 @@ static std::wstring g_text_shown[7], g_voices_shown, g_copy_shown;   // the Disc
 static int g_text_now = 0;             // the one in use: the five European discs, then International in Japanese and in English
 static void keep_text(std::wstring &to, std::wstring now) { if (to != now) to = std::move(now); }   // (rows() made before still point at it)
 #include "mods.inc"
+#include "steam.inc"
 // ---- all the HD scenery at once (gpu.cpp make_all): the paintings are read from the disc, made larger and kept in cache\\hd_scenery; for graphics cards that do not make them as the room appears
 static std::wstring g_scenery_shown;   // what its row shows
 static std::wstring scenery_dir() { return g_data + L"\\cache\\hd_scenery"; }
@@ -1506,6 +1511,17 @@ static std::vector<Row> all_rows() {
     r.push_back({T(L"Skip films", L"Saltar filmes"), {}, nullptr, &g_set.film_skip});
     r.push_back({T(L"Al Bhed subtitles translated", L"Legendas Al Bhed traduzidas"), {}, nullptr, &g_set.albhed_text});
     r.push_back({T(L"No random battles", L"Sem lutas aleatórias"), {}, nullptr, &g_set.no_battles});
+    if (exists(g_dir + L"\\assets\\saves\\steam.txt")) {   // (the other edition of this launcher has no such list)
+        r.push_back({T(L"Saves of the Steam version", L"Saves da versão Steam"), {T(L"Import", L"Importar")}, nullptr, nullptr, true});
+        r.back().steam = 1;
+        r.push_back({T(L"My saves to the Steam version", L"Os meus saves para a versão Steam"), {T(L"Export", L"Exportar")}, nullptr, nullptr, true});
+        r.back().steam = 2;
+        g_steam_shown = steam_folder_shown();
+        r.push_back({T(L"Folder of the Steam saves", L"Pasta dos saves da Steam"), {g_steam_shown.c_str()}, nullptr, nullptr, true});
+        r.back().steam = 3;
+        r.push_back({T(L"Played on in both", L"Continuado nos dois"), {T(L"Keep both", L"Ficam os dois"), T(L"Keep the newest", L"Fica o mais recente")}, &g_set.steam_newest, nullptr});
+        r.back().steam = 4;
+    }
 #ifdef FFX_PAL
     {   // the Discs tab: the voices, the language of the texts (each one a disc), and the disc of the Japanese voices
         r.push_back({T(L"Voices", L"Vozes"), {T(L"English", L"Inglês"), T(L"Japanese", L"Japonês")}, &g_set.voices, nullptr});
@@ -1548,7 +1564,7 @@ static std::vector<Row> all_rows() {
 #ifdef FFX_PAL
         if (w.iso || w.texts || w.voices_iso || w.copy || w.value == &g_set.voices || w.toggle == &g_set.bonus_en) { w.tab = 6; continue; }
 #endif
-        if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip) w.tab = 0;
+        if (w.iso || w.cheats || w.steam || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip) w.tab = 0;
         else if (w.controls || w.value == &g_set.icons || w.toggle == &g_set.nintendo) w.tab = 3;
         else if (w.value == &g_set.api || w.value == &g_set.gpu) w.tab = 4;
         else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.value == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
@@ -1768,7 +1784,7 @@ static int weight_of(const Row &r, int choice) {
     if (r.toggle == &g_set.hd || r.toggle == &g_set.detail) return 1;
     return 0;
 }
-static bool has_weight(const Row &r) { return r.mod || r.toggle == &g_set.mods ? false : r.toggle ? weight_of(r, 1) > 0 : r.value == &g_set.res || r.preset || r.rate || r.value == &g_set.aa || r.value == &g_set.distant || (r.folder && !r.iso && !r.voices_iso && !r.button()); }
+static bool has_weight(const Row &r) { return r.mod || r.toggle == &g_set.mods ? false : r.toggle ? weight_of(r, 1) > 0 : r.value == &g_set.res || r.preset || r.rate || r.value == &g_set.aa || r.value == &g_set.distant || (r.folder && !r.iso && !r.voices_iso && !r.steam && !r.button()); }
 static void info_for(const Row *r) {
     g_side = SideInfo{};
     const GpuProfile p = card_profile();
@@ -1850,6 +1866,17 @@ static void info_for(const Row *r) {
             else if (g_mods.size() > 1) g_side.text += (m.about.empty() ? L"" : L"\n\n") + std::wstring(T(L"When two mods change the same picture, the one higher in the list is used. The order is that of the names of the folders.", L"Quando dois mods mudam a mesma imagem, usa-se a do que está mais acima na lista. A ordem é a dos nomes das pastas."));
             if (!m.by.empty()) fact(T(L"Author", L"Autor"), m.by);
             if (m.pictures) fact(T(L"Pictures", L"Imagens"), std::to_wstring(m.pictures) + (m.pictures >= kMostPictures ? L"+" : L""));
+        } else if (r->steam == 1) {
+            say(L"Go on here from a save of FINAL FANTASY X/X-2 HD Remaster on Steam: its saves are put on this game's memory card, and you load them in the game's own menu.\n\nNo save on the card is lost: what is written over is copied first, to savefiles\\ffx.steam-backups.",
+                L"Continua aqui um save do FINAL FANTASY X/X-2 HD Remaster da Steam: os saves dele passam para o cartão de memória deste jogo, e carregas neles no menu do próprio jogo.\n\nNenhum save do cartão se perde: o que for substituído é copiado antes, para savefiles\\ffx.steam-backups.");
+        } else if (r->steam == 2) {
+            say(L"Go on in the Steam version from where you are here. A save that came from there goes back to its own file, a new one gets a file of its own.\n\nWhat is written over is copied first, to savefiles\\ffx.steam-backups. The Steam game must be closed.",
+                L"Continua na versão Steam a partir de onde estás aqui. Um save que veio de lá volta ao seu ficheiro, um novo recebe um ficheiro só dele.\n\nO que for substituído é copiado antes, para savefiles\\ffx.steam-backups. O jogo da Steam tem de estar fechado.");
+        } else if (r->steam == 3) {
+            say(L"Where the Steam version keeps its saves. It is found by itself in your Documents; choose it only when they are somewhere else, or to use the saves of another PC.\n\nThe folder is called FINAL FANTASY X and has files like ffx_001 in it.",
+                L"Onde a versão Steam guarda os saves. É encontrada sozinha nos teus Documentos; escolhe-a só se estiverem noutro sítio, ou para usar os saves de outro PC.\n\nA pasta chama-se FINAL FANTASY X e tem ficheiros como ffx_001.");
+        } else if (r->steam == 4) {
+            say(L"When you went on from the same save in both games: keep both, or only the one saved last.", L"Quando continuaste o mesmo save nos dois jogos: ficam os dois, ou só o último a ser gravado.");
         } else if (r->mods_folder) {
             say(L"Opens the folder of the mods. Put each one in a folder of its own there and it shows up in this list. To take one out, delete its folder.\n\nREADME.txt, in that folder, explains how to make a mod.",
                 L"Abre a pasta dos mods. Põe lá cada um numa pasta só dele e aparece nesta lista. Para tirar um, apaga a pasta dele.\n\nO README.txt, nessa pasta, explica como se faz um mod.");
@@ -2459,7 +2486,11 @@ static bool lists(const Row &r) { return !r.toggle && !r.controls && !r.button()
 static std::vector<std::wstring> choices(const Row &r, int &current) {
     std::vector<std::wstring> c;
     current = -1;
-    if (r.voices_iso) {
+    if (r.steam == 3) {
+        c.push_back(T(L"Choose a folder\u2026", L"Escolher pasta\u2026"));
+        c.push_back(T(L"Found by itself", L"Encontrada sozinha"));
+        if (steam_folder().empty()) current = 1;
+    } else if (r.voices_iso) {
         c.push_back(T(L"Choose a file\u2026", L"Escolher ficheiro\u2026"));
         c.push_back(voices_copied() ? T(L"Delete the copy on this PC", L"Apagar a cópia deste PC") : T(L"None", L"Nenhum"));
     } else if (r.iso) {
@@ -2789,7 +2820,7 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                     g.FillEllipse(&knob, on ? tx + tw - d - static_cast<float>(S(3)) : tx + static_cast<float>(S(3)), ty + static_cast<float>(S(3)), d, d);
                     g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
                 } else if (r[i].button()) {   // something to do, not a setting: a button that asks first; only a word when there is nothing left to do (the user's report, 25/12)
-                    if (r[i].mods_folder ? false : r[i].copy ? voices_whole() : r[i].films ? films_all_made() : scenery_all_made())
+                    if (r[i].mods_folder || r[i].steam ? false : r[i].copy ? voices_whole() : r[i].films ? films_all_made() : scenery_all_made())
                         text(g, r[i].values[0], right - static_cast<float>(S(290)), y, static_cast<float>(S(290)), rowh, static_cast<float>(S(14)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
                     else {
                         const float bw = static_cast<float>(S(120)), bh = static_cast<float>(S(30)), bx = right - bw, by = y + (rowh - bh) / 2;
@@ -3400,6 +3431,13 @@ static void step(int row, int dir) {
         open_mods_folder();
         return;
     }
+    if (r[row].steam && !r[row].value) {
+        if (r[row].steam < 3) steam_saves(r[row].steam == 1);
+        else if (dir < 0) keep_steam_folder({});
+        else choose_steam_folder();
+        InvalidateRect(g_win, nullptr, FALSE);
+        return;
+    }
     if (r[row].copy) {
         if (!voices_whole() && voices_disc().empty()) choose_voices(0);   // (a copy without the films, and its disc is not here any more: asked for)
         start_copying();
@@ -3937,6 +3975,9 @@ static void choose(int k) {
     else if (w.iso) {
         if (k == 0) choose_iso(g_win);
         else if (!g_disc.empty()) { g_iso.clear(); save_iso(); bring_disc(); }
+    } else if (w.steam == 3) {
+        if (k == 0) choose_steam_folder();
+        else keep_steam_folder({});
     } else if (w.folder) {
         if (k == 0) choose_textures();
         else g_textures.clear();
@@ -4665,6 +4706,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             for (size_t i = 0; i < fr.size(); ++i)
                 if (fr[i].toggle == &g_set.no_battles) g_focus = static_cast<int>(i);
             save_shot(std::wstring(shot) + L"_r3_" + from_utf8(lang_code(l)) + L".png");
+            for (int k = 1; k <= 4; ++k) {   // and the Steam version's saves
+                for (size_t i = 0; i < fr.size(); ++i)
+                    if (fr[i].steam == k) g_focus = static_cast<int>(i);
+                save_shot(std::wstring(shot) + (k == 1 ? L"_steamin_" : k == 2 ? L"_steamout_" : k == 3 ? L"_steamfolder_" : L"_steamboth_") + from_utf8(lang_code(l)) + L".png");
+            }
         }
         for (int l = 0; l < kLangCount; ++l) {   // 60 Hz chosen (its warning), the list open, in every language
             const bool f = g_set.fps60, h = g_set.hz60;

@@ -47,6 +47,8 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - **English or Japanese voices**, with the texts of any of the discs above, changed at any moment.
 - **Cross-save between every disc:** the English, French, German, Italian, Spanish and Japanese International discs show, load
   and save over each other's memory card saves. Start in one language and go on in another.
+- **Saves of the Steam version, both ways:** bring your saves of FINAL FANTASY X/X-2 HD Remaster here and take yours back there, in the
+  launcher (Game tab). Nothing is written over without a copy.
 - **Real 16:9 and 16:10:** the 3D scenes show more at both sides, and nothing is stretched. 16:10 is the shape of the Steam Deck's screen.
   The original 4:3, or 4:3 stretched to fill the screen, are still there (F3).
 - **60 FPS (optional):** new pictures in between the game's own; the speed of the game, the sound and the voices stay as they are. For a
@@ -77,6 +79,26 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Supports Recomp Achievements: 42 of them, the last one for those who have all the others.
 
 See `README.txt` in the release for all options and the list of fixes.
+
+## Saves of the Steam version
+
+The Steam version keeps the same save as the PlayStation 2, so a save goes on in either game. In the launcher (Game tab), while the game is
+closed:
+
+- **Import** puts the Steam version's saves on the memory card, its automatic save too. Load them in the game's own menu.
+- **Export** takes the card's saves to the Steam version. A save that came from there goes back to its own file; a new one gets the next
+  free file, and never the automatic save's. Close the Steam game first.
+- A save is only written over by the same game played on, as far as the two saves show it. When they do not show it clearly both are kept:
+  a save of a game's first hours, one that is many hours further on, one you went on from in both games, another game under the same number.
+  With **Played on in both** you can choose to keep the newest of two that went on from the same save.
+- Both kept means a copy more each time. The launcher names those that are certainly an earlier state of a save that stays, and offers to
+  remove them.
+- Saves of two PCs can be brought here in turn: each folder keeps its own place for a save.
+- Damaged saves are left out. What is written over or removed is copied before, to `savefiles\ffx.steam-backups`. Nothing is ever deleted
+  there.
+
+The folder is found by itself (`Documents\SQUARE ENIX\FINAL FANTASY X&X-2 HD Remaster\FINAL FANTASY X`); the launcher can also use another
+one.
 
 ## HD textures
 

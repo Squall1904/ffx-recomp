@@ -228,6 +228,24 @@ Tested with: "Final Fantasy X + International HD Textures" by IceBullet (Curse_A
 Unzip it and choose its "replacements" folder. It is a third-party pack, not part of FFX Recomp and not made for it:
 download it from its author's page, and support the author there if you like it.
 
+Saves of the Steam version
+--------------------------
+A save of FINAL FANTASY X/X-2 HD Remaster goes on here, and one of yours goes on there: launcher, Game tab, while the game is closed.
+- Import: the Steam version's saves go onto your memory card (its automatic save too). Load them in the game's own menu.
+- Export: your card's saves go to the Steam version. One that came from there goes back to its own file, a new one gets a free one.
+  Close the Steam game first.
+- A save is only written over by the same game played on, as far as the two saves show it. When they do not show it clearly both are kept:
+  a save of a game's first hours, one that is many hours further on, one you went on from in both games, another game under the same number.
+  With "Played on in both" you can choose to keep the newest of two that went on from the same save.
+- Both kept means a copy more each time. The launcher names those that are certainly an earlier state of a save that stays, and offers to
+  remove them; they go to savefiles\ffx.steam-backups.
+- A file of the Steam version that cannot be read just now (open in another program, or only in the cloud) is named and left alone.
+- Saves of two PCs can be brought here in turn: each folder keeps its own place for a save.
+- What is written over is copied before, to savefiles\ffx.steam-backups, where nothing is ever deleted. Damaged saves are left out.
+- When a save was made in another language than the Steam version runs in, the Steam version says so and puts the characters' default names
+  back, as it does with its own saves.
+- The Steam version's folder is found by itself; the launcher can use another one ("Folder of the Steam saves").
+
 Mods
 ----
 A mod changes the pictures of the game (characters, clothes, menus, portraits...), never your saves, the game itself or the achievements.
@@ -248,6 +266,8 @@ Folders
 - recompdata\            everything the game and the launcher write (RecompLauncher uses the same folder):
     savefiles\           everything of yours, in one place (copy it to keep it):
       ffx.ps2            the memory card (the game's saves); backups in ffx.backups
+      ffx.steam-backups\ the Steam version's saves from before an export, and the memory card from before an import
+                         or before older copies were removed
       states\            the save states
       keys.ini           keys and options (the launcher and the quick menu write here)
       achievements.txt   the achievements you have had, for the one that needs all the others

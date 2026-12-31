@@ -101,6 +101,7 @@ else()
         runtime/src/iop/hw.cpp
         runtime/src/iop/spu2.cpp
         runtime/src/iop/sio2.cpp
+        runtime/src/iop/steam_saves.cpp
         runtime/src/iop/io.cpp
         runtime/src/iop/cdvd.cpp
         runtime/src/iop/sif.cpp
@@ -210,6 +211,13 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(ps2savenamestest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2savenamestest PRIVATE synchronization)
+    endif()
+    # saves of a game's Steam version on the memory card and back, no game needed: ninja ps2steamsavestest
+    add_executable(ps2steamsavestest EXCLUDE_FROM_ALL tests/steam_saves.cpp)
+    target_include_directories(ps2steamsavestest PRIVATE runtime/src)
+    target_link_libraries(ps2steamsavestest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2steamsavestest PRIVATE synchronization)
     endif()
     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)

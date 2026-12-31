@@ -1,0 +1,60 @@
+# The saves of the Steam version (FINAL FANTASY X/X-2 HD Remaster) and of the discs: the same save, so one becomes the other
+# (runtime/src/iop/steam_format.hpp says what each line means). Places are in the file.
+#
+# How they were found: FFX.exe writes its saves in one function (0x008B3E60) and the discs in its twin (0x0023D270 on the German one):
+# a header of 0x40 bytes, the game's state (0x3194D0 on the European discs) and its check. FFX.exe's files go on with zeros to 0x6900.
+home     SQUARE ENIX/FINAL FANTASY X&X-2 HD Remaster/FINAL FANTASY X
+# ffx_000 is written by the game itself on the way into a map; ffx_001 to ffx_199 are the player's. It finds them by their names (there is
+# no list of them in a file) and shows them by the time each was changed
+file     ffx_###
+slots    0 199
+size     0x6900
+save     0x64F8
+check    0x40 0x64B8 0x1A
+# the discs put the slot's number here, FFX.exe a 1 whatever the file
+slot     4 1
+time     0x10
+# FFX.exe's language: 0 Japanese, 1 English, 2 French, 3 Spanish, 4 German, 5 Italian, 9 Korean, 10 Chinese; the discs leave it 0
+language 0x0C
+# 18 names of 20 bytes. FFX.exe has a use for the last two of each (0x00787470, on every load); the discs have none, and leave parts of
+# other names there, which FFX.exe takes for "still the game's own name": it then writes that name over the player's
+names    0x638C 18 20
+letters  9 10
+# the music that plays and the film on a texture, which FFX.exe takes up again after a load; in a save the player made: none. The discs
+# never write here: a game begun on them has 0, which is a piece of music for FFX.exe
+played   0xE8 0x0000FFFF
+# FFX.exe has seven maps more than the discs, 393 to 399 (0x0067AB50: the story between X and X-2)
+maps     0xFA 393
+disc     BESCES-50490 1
+disc     BESCES-50491 2
+disc     BESCES-50492 4
+disc     BESCES-50493 5
+disc     BESCES-50494 3
+disc     BISLPS-25088 0
+link     steam.dat
+# What tells whether one save is another one played on (runtime/src/iop/steam_format.hpp goes_on). None of this ever goes down or is taken
+# back: seen on the 110 saves of one game, from its start to 62 hours, that lie in the Remaster's own files
+# how far the story is, the time played, the battles, Tidus's overdrives, thefts, bribes (0x3194D0 + 0xBEC, 0xBC, 0x3D14, 0x3DAC...)
+grows    0xC2C 2
+grows    0xFC 4
+grows    0x3D54 4
+grows    0x3DEC 4
+grows    0x3DF0 4
+grows    0x3DF4 4
+# the Al Bhed primers; items had and used; fiends met and beaten; the talks that made a friend, by room; commands used, by character
+kept     0x3D50 4
+kept     0x420C 64
+kept     0x444C 128
+kept     0x8C 80
+kept     0x6074 792
+# the overdrive modes learnt, by character; the nodes activated on the Sphere Grid, one byte in two
+kept     0x5694 4 18 0x94
+kept     0x222D 1 1024 2
+# the characters: battles, then all the AP had, fiends beaten, times beaten, overdrives filled
+people   0x560C 18 0x94 0x50 0x14 0x54 0x58 0x5C
+# the equipment, 200 pieces of 22 bytes: 35 are there from the start; in each byte 2 says there is one, 3, 6 and 7 change (flags, who wears it)
+gear     0x44DC 200 22 35 2 3 6 7
+# nearly the same save: what does not count is the time played and where it was saved (0x3194D0 + 0xBC)
+near     300 0xFC 20
+# fewer battles than this and all games are still alike
+history  0x3D54 30

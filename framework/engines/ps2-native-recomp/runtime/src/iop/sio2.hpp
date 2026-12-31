@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -26,8 +27,11 @@ void flush_cards();
 void flush_cards_now(bool hurry);
 bool card_image(std::vector<std::uint8_t> &out, bool wait);
 void card_changed();
+enum class Edited { done, in_use, bad_card, failed };
+Edited edit_card(const std::string &file, const std::function<bool(std::vector<std::uint8_t> &, std::string &)> &edit, std::string &keep, std::string &why);
 // a card image (16384 pages of 528 bytes): what is wrong with it, empty when it is whole; the 16 spare bytes of a page's 512 data bytes
 std::string card_problem(const std::uint8_t *data, std::size_t size);
+std::size_t repair_card(std::uint8_t *data, std::size_t size);  // single wrong bits put right, as a console does; how many
 void page_ecc(const std::uint8_t *data, std::uint8_t *spare);
 
 }

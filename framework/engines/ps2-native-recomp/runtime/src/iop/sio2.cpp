@@ -18,6 +18,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <system_error>
@@ -334,6 +335,31 @@ void page_ecc(const std::uint8_t *data, std::uint8_t *spare) {
     std::memset(spare + 12, 0, 4);
 }
 
+// Puts right what a console puts right when it reads a page: one wrong bit in 128 bytes, or in their ECC (the last three bytes say which:
+// [mcman] mcman_correctdata). card_problem lets such pages pass, so who reads a card without the console's driver has to do this first, or
+// takes a wrong bit for the card's own, and writes a good ECC over it. Returns how many it were.
+std::size_t repair_card(std::uint8_t *data, std::size_t size) {
+    std::size_t repaired = 0;
+    for (std::size_t at = 0; at + kPageBytes <= size; at += kPageBytes) {
+        std::uint8_t *page = data + at, *spare = page + 512;
+        if (spare[15] == 0xFF) continue;
+        for (int i = 0; i < 4; ++i) {
+            std::uint8_t *chunk = page + i * 128, *stored = spare + i * 3, computed[3], bit[3];
+            chunk_ecc(chunk, computed);
+            if (std::memcmp(computed, stored, 3) == 0 || !chunk_readable(chunk, stored)) continue;
+            const int where = (computed[2] ^ stored[2]) & 0x7F;
+            if (((computed[1] ^ stored[1]) ^ (computed[2] ^ stored[2])) == 0x7F)   // (else the wrong bit is in the ECC)
+                for (int b = 0; b < 8; ++b) {
+                    chunk[where] ^= static_cast<std::uint8_t>(1 << b), chunk_ecc(chunk, bit);
+                    if (std::memcmp(bit, stored, 3) == 0) break;
+                    chunk[where] ^= static_cast<std::uint8_t>(1 << b);
+                }
+            chunk_ecc(chunk, stored), ++repaired;
+        }
+    }
+    return repaired;
+}
+
 // What is wrong with a card image, empty when nothing is. A game reaches the card through mcman, which writes the ECC of every page
 // it writes and checks it on every read; so on a whole card each page that is not erased (the last spare byte 0xFF, which mcman does
 // not check either) fits its ECC, and page 0 is erased (a new card) or the superblock of a formatted 8 MB card. A file that was cut
@@ -457,24 +483,26 @@ std::vector<std::filesystem::path> list_backups(const std::string &card) {
 
 // Copies the card file as it is now into its backups folder (see above). `must`: whatever the time since the last copy (the card
 // about to be written fails the check, so the file there may be the last whole card). Called with the card lock held, before the
-// file is replaced; a copy that cannot be made is said once and does not stop the card write.
-void back_up(Card &c, bool must) {
+// file is replaced; a copy that cannot be made is said once and does not stop the card write. False: there was something to copy, and it
+// could not be.
+bool back_up(Card &c, bool must) {
 #ifdef __EMSCRIPTEN__
     (void)c;
     (void)must;
+    return true;
 #else
     namespace fs = std::filesystem;
     const auto now = std::chrono::steady_clock::now();
-    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return;
+    if (!must && c.backed_up && now - c.backup_time < kBackupEvery) return true;
     c.backed_up = true;
     c.backup_time = now;
     std::vector<std::uint8_t> current;
     std::string why;
-    if (read_card_file(c.file, current, why) != CardFile::good) return;  // nothing there yet, or nothing worth keeping
+    if (read_card_file(c.file, current, why) != CardFile::good) return true;  // nothing there yet, or nothing worth keeping
     const std::vector<fs::path> earlier = list_backups(c.file);
     if (!earlier.empty()) {
         std::vector<std::uint8_t> newest;
-        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return;
+        if (read_card_file(os::utf8(earlier.front()), newest, why) == CardFile::good && newest == current) return true;
     }
     const fs::path dir = backups_dir(c.file);
     std::error_code error;
@@ -486,11 +514,12 @@ void back_up(Card &c, bool must) {
         static bool complained = false;
         if (!complained) std::fprintf(stderr, "[mc] warning: no backup of the card was made: %s\n", why.c_str());
         complained = true;
-        return;
+        return false;
     }
     std::fprintf(stderr, "[mc] backup of the card file before it is replaced: %s\n", os::utf8(target).c_str());
     const std::vector<fs::path> all = list_backups(c.file);
     for (std::size_t i = kKeepBackups; i < all.size(); ++i) fs::remove(all[i], error);
+    return true;
 #endif
 }
 
@@ -562,7 +591,9 @@ void load_card() {
     const std::string fresh = beside(named, "fresh");
     bool busy = false;
     std::string why;
-    if (!c.owner.take(named + ".lock", busy, why)) {
+    bool taken = c.owner.take(named + ".lock", busy, why);
+    for (int i = 0; !taken && busy && i < 20; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100)), taken = c.owner.take(named + ".lock", busy, why);   // (edit_card has it for a moment)
+    if (!taken) {
         if (busy) {
             std::fprintf(stderr, "[mc] warning: another copy of the game is running with the memory card %s.\n", named.c_str());
             std::fprintf(stderr, "[mc]          Two runs would write their saves over each other's, so this run has no card in slot 1.\n");
@@ -921,6 +952,34 @@ void card_changed() {
     if (!c.present) return;
     std::lock_guard<std::mutex> hold(c.lock);
     c.term = kNotSeenYet;
+}
+
+// A card's file changed while no game has it (steam_saves.cpp): `edit` gets the card and returns whether it changed it, or says in `why` what
+// went wrong. The file is written whole or not at all. Before that it is copied: to its backups folder, and to the folder `keep`, unless `edit`
+// empties that, where no copy is ever taken away again. A file that is damaged or no card stays as it is.
+Edited edit_card(const std::string &file, const std::function<bool(std::vector<std::uint8_t> &, std::string &)> &edit, std::string &keep, std::string &why) {
+    Card c;
+    c.file = file;
+    bool busy = false;
+    if (!c.owner.take(file + ".lock", busy, why)) return busy ? Edited::in_use : Edited::failed;
+    std::vector<std::uint8_t> now;
+    const CardFile got = read_card_file(file, now, why);
+    if (got == CardFile::empty && !list_backups(file).empty()) why = "the file is empty";
+    if (!why.empty()) return Edited::bad_card;
+    if (got != CardFile::good) now.assign(kCardBytes, 0xFF);
+    const std::vector<std::uint8_t> before = now;
+    repair_card(now.data(), now.size());
+    if (!edit(now, why) || !why.empty()) return why.empty() ? Edited::done : Edited::failed;
+    if (why = card_problem(now.data(), now.size()); !why.empty()) return why = "the new card is not whole (" + why + ")", Edited::failed;
+    if (!back_up(c, true)) return why = "no backup of the memory card could be made", Edited::failed;
+    if (!keep.empty() && got == CardFile::good) {
+        std::error_code error;
+        std::filesystem::create_directories(os::path(keep), error);
+        if (!os::replace_file(os::utf8(os::path(keep) / os::path(file).filename()), before.data(), before.size(), &why)) return why = "no copy of the memory card could be made: " + why, Edited::failed;
+    }
+    if (!os::replace_file(file, now.data(), now.size(), &why)) return Edited::failed;
+    std::fprintf(stderr, "[mc] card file written: %s\n", file.c_str());
+    return Edited::done;
 }
 
 std::uint32_t read(std::uint32_t a) {

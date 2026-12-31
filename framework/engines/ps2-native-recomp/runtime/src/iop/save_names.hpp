@@ -68,6 +68,8 @@ struct Names {
     Pattern folder;
     int slots = 100, byte = -1, own = -1;  // own: which of `names` is the running disc's
     Bit bit;
+    std::uint32_t language_at = 0;   // where a save has the bit, whichever disc runs (steam_format.hpp: the language it was made in)
+    std::uint8_t language_mask = 0;
     std::vector<Moved> moved;
 };
 
@@ -128,6 +130,7 @@ inline std::string read_list(const std::string &file, const std::string &program
             const auto number = [](const std::string &t) { return static_cast<std::uint32_t>(std::strtoul(t.c_str(), nullptr, 0)); };
             Bit b{number(at), number(start), number(length), number(again), words >> too ? number(too) : 0, static_cast<std::uint8_t>(number(mask))};
             if (!b.mask || b.length < 8 || b.length > 0x100000 || b.start > 0x10000 || b.at < b.start || b.at >= b.start + b.length - 4 || b.again + 2 > b.start || b.too >= b.start || (b.too && b.too / 512 != b.again / 512)) return "the numbers of the line \"bit\" do not fit";
+            n.language_at = b.at, n.language_mask = b.mask;
             if (letters_and_digits(word) == disc) n.bit = b;
         } else {
             return "the line \"" + what + "\" is not known";
