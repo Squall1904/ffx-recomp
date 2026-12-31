@@ -108,8 +108,12 @@ struct Picture {
     int width = 0, height = 0, x = 0, y = 0;
 };
 
+struct WaitText { std::string title, note, left, play; std::vector<std::string> lines; float done = 0; };   // (draw_wait)
+
 class Menu {
 public:
+    // The start's screen: what is being prepared, how far, and the button that plays now (layout as draw_skip; -1: the Enter key)
+    static void draw_wait(int window_width, int window_height, int layout, bool circle, const WaitText &text, Picture &out);
     bool is_open() const { return open_; }
     void open();
     void close() { open_ = false; }

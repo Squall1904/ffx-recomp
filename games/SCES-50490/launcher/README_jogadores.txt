@@ -137,7 +137,7 @@ HD scenery (launcher and F1 › Picture; in the Balanced, Quality and Steam Deck
 small neural network. A fast graphics card makes them as the room appears, and nothing is kept. On a slower one, integrated graphics and
 the Steam Deck included, each one is made the first time you see it, in the time the game leaves free (a second or more; until then the
 game's own picture shows), and kept in recompdata\cache\hd_scenery (about 3 MB each at 3x and 4x, less at 2x; the folder can be deleted,
-they are made again). On those cards the launcher can also make all of them in one go: "All the HD scenery at once", in the Picture
+they are made again). On those cards the launcher can also make all of them in one go: "All the HD backgrounds at once", in the Picture
 tab. From 2x up. Where an HD texture pack has a picture, the pack's is used. Used from the next start of the game.
 HD 3D world (launcher and F1 › Picture; in the Quality preset): the same for the textures of the 3D world: characters, floors, walls and
 objects. They are made while you play, from your own game. Only with a fast dedicated graphics card; the dark screen before a
@@ -265,6 +265,17 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+1.0.17
+- Steam Deck: the spells and effects are prepared while RecompLauncher sets the game up, and what is still missing is prepared when the game opens, before you play. A
+  screen shows how far it is; a button plays at once. Until now this was done while you played, and the game slowed down for it.
+- Fixed: with 60 FPS on, the game could close by itself, mostly on the way back from 2x or 4x speed (the ship under water with Rikku).
+- Fixed: with 60 FPS on, changing the resolution in the quick menu (F1) could close the game.
+- Fixed: a thin line down the middle of some faces in close-ups, with the HD 3D world on.
+- Fixed: with Windows display scaling above 100% (125%, 150%...), the game's picture was made larger by Windows and looked blurred.
+- Fixed: with Skip films on, skipping a film in its first second, while the screen is still black, made the scene after it run hurried and silent for a few seconds.
+- Everywhere: while the quick menu (F1) is open, what is still being prepared goes on with the whole processor.
+- The launcher's "All the HD scenery at once" is now "All the HD backgrounds at once": it makes the painted backgrounds, not the textures of the HD 3D world.
+
 1.0.16
 - The Japanese voices are heard in the films too: 38 of them. They were in English in 1.0.14 and 1.0.15. Your own picture and subtitles stay. Switched on or off
   while you play (F1 > Game options), the voices of a film change at once.
@@ -332,7 +343,7 @@ What was added or changed in this recomp
 1.0.13
 - 60 FPS: new pictures in between the game's own; the game's speed, sound and voices stay as they are.
 - HD scenery: the painted backgrounds and crowds made sharper on your PC, from your own game.
-  A fast graphics card makes them itself, as the room appears; on slower cards the launcher shows "All the HD scenery at once" under HD scenery (HD tab).
+  A fast graphics card makes them itself, as the room appears; on slower cards the launcher shows "All the HD backgrounds at once" under HD scenery (HD tab).
 - HD 3D world: the textures of characters, floors, walls and objects made sharper on your PC while you play, and those of the menus.
 - The game's letters, numbers, subtitles and damage numbers drawn again, sharp at any size, with HD scenery on.
 - HD films: the films cleaned and made larger by the graphics card, while they play or all at once beforehand (launcher).

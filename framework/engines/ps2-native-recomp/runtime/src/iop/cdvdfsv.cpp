@@ -256,8 +256,21 @@ void film_hold_still(bool ahead) {
     std::memcpy(ps2::g_ram + block + places.seen, &clock, 4);
     std::memcpy(ps2::g_ram + block + places.stall, &places.limit, 4);
 }
+std::atomic<bool> g_skip_wanted{false};   // a skip that waits for the game's player to have the film open (film_tick)
+constexpr std::uint64_t kSkipWaits = 150;  // vblanks after the film's header
 void skip_film() {
     if (!film_streaming() || !g_film_header) return;
+    // Pressed in the film's first second, before its first picture: the player does not end a film it has not begun to show, and the fast run meant for the rest of the film then took the scene
+    // behind it, hurried and without sound. The skip is done as soon as the first pictures are up.
+    if (const std::uint32_t index = film_places().index; index && player_block() && ps2::frames_run() - g_film_started < kSkipWaits) {
+        std::uint32_t shown = 0;
+        std::memcpy(&shown, ps2::g_ram + index, 4);
+        if (shown == g_film_index_then || shown < 2) {
+            if (!g_skip_wanted.exchange(true)) std::fprintf(stderr, "[film] skip at frame %llu: waits for the film's first picture\n", static_cast<unsigned long long>(ps2::frames_run()));
+            return;
+        }
+    }
+    g_skip_wanted = false;
     std::uint8_t *sizes = ps2::g_ram + g_film_header + kFilmSizes;
     const auto size = [sizes](std::uint32_t k) {
         std::uint32_t n = 0;
@@ -343,6 +356,10 @@ void film_tick() {
         } else {
             film_hold_still((g_film_end_tries & 1u) != 0);
         }
+    }
+    if (g_skip_wanted.load()) {
+        if (film_streaming()) skip_film();
+        else g_skip_wanted = false;
     }
     static std::size_t done = 0;
     if (!skip_at(done) || ps2::frames_run() < skip_at(done) || !film_streaming()) return;

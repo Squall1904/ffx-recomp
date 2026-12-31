@@ -330,6 +330,11 @@ void lower_this_thread() {}
 #if defined(_WIN32)
 struct MemoryNow { std::uint32_t size = 64, load = 0; std::uint64_t ram = 0, ram_free = 0, commit = 0, commit_free = 0, space = 0, space_free = 0, extended = 0; };   // (MEMORYSTATUSEX)
 extern "C" __declspec(dllimport) int __stdcall GlobalMemoryStatusEx(MemoryNow *now);
+extern "C" __declspec(dllimport) void *__stdcall GetModuleHandleA(const char *name);
+extern "C" __declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+bool under_wine() { static const bool on = [] { void *nt = GetModuleHandleA("ntdll.dll"); return nt && GetProcAddress(nt, "wine_get_version"); }(); return on; }
+#else
+bool under_wine() { return false; }
 #endif
 class BigProgram {
     static std::mutex &lock() { static std::mutex &m = *new std::mutex; return m; }
@@ -353,7 +358,9 @@ public:
             {
                 std::lock_guard<std::mutex> l(lock());
                 if (kind == kFirst && said) --g_first;
-                if (kind == kNow || ((!g_now || room >= 2.5 * (g_now + 1) + 1) && (kind == kFirst || !g_first))) { ++g_now, counted = true; return; }
+                // (under Wine the card's driver is Linux's own, which takes a small part of that for each)
+                const double each = under_wine() ? 0.6 : 2.5;
+                if (kind == kNow || ((!g_now || room >= each * (g_now + 1) + 1) && (kind == kFirst || !g_first))) { ++g_now, counted = true; return; }
                 if (kind == kFirst) ++g_first;
             }
             static std::atomic<bool> told{false};
@@ -369,13 +376,21 @@ public:
     }
 };
 
+bool on_deck() { return os::env("PS2_GPU_DECK") == "1"; }   // (set when the card is chosen)
 // How many threads build versions: the driver takes 1 to 8 s for each on its first time (the list of the start: 323 s one after the other on an RTX
 // 4090, 24/12), and the game itself needs four or so. PS2_GPU_VARIANT_THREADS=<n>.
 int variant_threads() {
     if (const int n = std::atoi(os::env("PS2_GPU_VARIANT_THREADS").c_str()); n > 0) return std::min(n, 16);
     const unsigned cores = std::thread::hardware_concurrency();
-    return cores >= 12 ? 3 : cores >= 8 ? 2 : 1;
+    return on_deck() ? 1 : cores >= 12 ? 3 : cores >= 8 ? 2 : 1;   // (a Deck's processor and graphics share one budget of power: two at once, and the game went down to 35 pictures a second, 28/12)
 }
+// While the game waits (the start's screen, the quick menu: host window.cpp, set_hurry) nothing else needs the processor: all of it but one
+std::atomic<bool> g_variant_hurry{false};
+int variant_threads_most() {
+    if (os::env("PS2_PREPARE") == "0") return variant_threads();
+    return std::max(variant_threads(), std::clamp(static_cast<int>(std::thread::hardware_concurrency()) - 1, 1, 12));
+}
+std::atomic<int> g_warm_count{0};   // how many the start's list has
 
 // A version of the draw program asked for: built in a variant thread (once), the plain program until it is there. A batch's request
 // (urgent) goes before the versions of the start's list (warm_variants), and moves one of those to the front when it is still waiting.
@@ -402,7 +417,8 @@ void ask_variant(int key, bool urgent = true) {
     else g_variant_queue.push_back(key);
     if (!g_variant_threads) {
         g_variant_threads = true;
-        for (int i = 0, n = variant_threads(); i < n; ++i) std::thread([] {
+        for (int i = 0, n = variant_threads_most(); i < n; ++i) std::thread([i] {
+            static const int few = variant_threads();
             lower_this_thread();
             for (;;) {
                 int k;
@@ -410,7 +426,7 @@ void ask_variant(int key, bool urgent = true) {
                 unsigned gen;
                 {
                     std::unique_lock<std::mutex> l(g_variant_lock);
-                    g_variant_cv.wait(l, [] { return !g_variant_queue.empty(); });
+                    g_variant_cv.wait(l, [i] { return !g_variant_queue.empty() && (i < few || g_variant_hurry.load()); });
                     k = g_variant_queue.front();
                     g_variant_queue.pop_front();
                     make = g_make_variant;
@@ -452,7 +468,7 @@ void ask_variant(int key, bool urgent = true) {
             }
         }).detach();
     }
-    g_variant_cv.notify_one();
+    g_variant_cv.notify_all();   // (one of those that wait for the hurry could be the one woken)
 }
 
 // PS2_GPU_VARIANT_LIST=<file> (the launcher: assets/effects/gpu-variants.txt, the versions seen in play tests of the whole game: a hex key
@@ -482,6 +498,7 @@ void warm_variants() {
         ++n;
     }
     std::fclose(f);
+    g_warm_count = n;
     std::fprintf(stderr, "[gpu] %d versions of the draw program to build beside the game (%s)\n", n, path.c_str());
 }
 
@@ -5040,6 +5057,36 @@ std::vector<hdgpu::Even::Texel> straight_edges(const std::vector<std::uint32_t> 
     }
     return out;
 }
+// Does a texture go on at its other side? The console is told to repeat nearly all of them, also a sheet with the parts of a character, where half a face lies along an edge and is drawn twice, mirrored: with
+// what lies along the other edge in sight, the network drew a light line down the middle of the face (Final Fantasy X, Yuna's chin). It goes on where the step from one edge to the other is no larger than those
+// from texel to texel beside them.
+bool goes_round(const std::vector<std::uint32_t> &t, std::uint32_t w, std::uint32_t h, bool down) {
+    const std::uint32_t n = down ? w : h, m = down ? h : w;
+    if (m < 4 || t.size() < static_cast<std::size_t>(w) * h) return true;
+    const auto step = [&](std::uint32_t a, std::uint32_t b) {
+        std::uint64_t sum = 0;
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const std::uint32_t p = down ? t[static_cast<std::size_t>(a) * w + i] : t[static_cast<std::size_t>(i) * w + a], q = down ? t[static_cast<std::size_t>(b) * w + i] : t[static_cast<std::size_t>(i) * w + b];
+            for (int c = 0; c < 24; c += 8) sum += static_cast<std::uint64_t>(std::abs(static_cast<int>((p >> c) & 255u) - static_cast<int>((q >> c) & 255u)));
+        }
+        return static_cast<double>(sum) / (3.0 * n);
+    };
+    return step(0, m - 1) <= 1.25 * std::max(step(0, 1), step(m - 1, m - 2)) + 6.0;
+}
+// The edges inside a sheet that a list names (hd-seams.txt, see mend_seams), for what the card makes: the texels beside them become like the ones a little further in
+void listed_edges(ChipJob &job) {
+    for (const Seam &m : seams()) {
+        if (m.tex != job.name.tex || m.x1 > job.base_w || m.y1 > job.base_h) continue;
+        for (std::uint32_t y = m.y0; y < m.y1; ++y)
+            for (std::uint32_t x = m.x0; x < m.x1; ++x) {
+                const bool down = m.side == 't' || m.side == 'b';
+                const std::int64_t from = m.side == 't' ? 2ll * m.y1 - 1 - y : m.side == 'b' ? 2ll * m.y0 - 1 - y : m.side == 'l' ? 2ll * m.x1 - 1 - x : 2ll * m.x0 - 1 - x;
+                if (from >= 0 && from < (down ? job.base_h : job.base_w)) job.even.push_back({x | y << 16, static_cast<std::uint32_t>(from) | (down ? 1u << 31 : 0u)});
+            }
+        static std::unordered_set<std::uint64_t> told;
+        if (told.size() < 64 && told.insert(m.tex).second) std::fprintf(stderr, "[gpu] HD scenery: the listed edges of %016llx are mended\n", static_cast<unsigned long long>(m.tex));
+    }
+}
 // What the network is shown of the part x0,y0 - x1,y1 of a texture: as make_picture (hd_made.cpp) prepares it. false: nothing solid in it
 bool chip_prepare(ChipJob &job, const std::uint32_t *w, std::uint32_t base_w, std::uint32_t base_h, std::uint32_t x0, std::uint32_t y0, std::uint32_t x1, std::uint32_t y1) {
     const std::uint32_t *tf = w + 25;
@@ -5049,6 +5096,9 @@ bool chip_prepare(ChipJob &job, const std::uint32_t *w, std::uint32_t base_w, st
     for (std::uint32_t y = 0; y < base_h; ++y)
         for (std::uint32_t x = 0; x < base_w; ++x) job.words[static_cast<std::size_t>(y) * base_w + x] = convert_texel_1x(w, read_pixel_1x(tf, x, y));
     if (job.solid && (w[0] & 16u) && g_even.ready()) job.even = straight_edges(job.words, base_w, base_h);   // (drawn flat: a menu's)
+    if (job.turn_u) job.turn_u = goes_round(job.words, base_w, base_h, false);
+    if (job.turn_v) job.turn_v = goes_round(job.words, base_w, base_h, true);
+    if (job.solid && g_even.ready()) listed_edges(job);
     job.entry->label = label_of(job, w);
     if (g_icons_under) {
         DecodedPng own;
@@ -10135,13 +10185,19 @@ namespace {
 // reduction or enlargement to the window, the overlay) at those frames, written to <prefix>_<frame>.ppm. The frames that --frames-dir
 // writes are the GS's picture before that pass, so they cannot show a fault of the pass itself (2026-12-20: a picture bigger than the
 // window, as on a 1600x900 screen at 3x or on the Steam Deck, goes through reduced_scene in blit.wgsl, which no window here used).
-void present_shot() {
-    static const std::string spec = os::env("PS2_PRESENT_SHOT");
-    if (spec.empty()) return;
+// PS2_AGAIN_SHOT=<n>:<prefix>: every n-th of the pictures shown again while the game waits (the quick menu, the start's screen), to <prefix>_<100000 + how many>.ppm
+void present_shot(bool again = false) {
+    static const std::string spec = os::env("PS2_PRESENT_SHOT"), spec_again = os::env("PS2_AGAIN_SHOT");
+    static std::uint64_t agains = 0;
+    if (again) {
+        ++agains;
+        if (spec_again.empty() || (agains - 1) % std::max(1ull, std::strtoull(spec_again.c_str(), nullptr, 10))) return;
+    }
+    if (!again && spec.empty()) return;
     static std::vector<std::uint64_t> frames;
     static std::string prefix;
     static bool parsed = false;
-    if (!parsed) {
+    if (!parsed && !again) {
         parsed = true;
         const std::size_t colon = spec.find(':');  // the first: the prefix may be a Windows path with its own
         if (colon == std::string::npos || colon < 1) return;
@@ -10153,8 +10209,9 @@ void present_shot() {
             at = comma == std::string::npos ? list.size() : comma + 1;
         }
     }
-    const std::uint64_t f = frame_count();
-    if (std::find(frames.begin(), frames.end(), f) == frames.end()) return;
+    const std::uint64_t f = again ? 100000 + agains : frame_count();
+    if (!again && std::find(frames.begin(), frames.end(), f) == frames.end()) return;
+    const std::string to = again ? spec_again.substr(spec_again.find(':') + 1) : prefix;
     const std::uint32_t w = g_surface_width, h = g_surface_height;
     if (!w || !h) return;
     post::drain();
@@ -10194,7 +10251,7 @@ void present_shot() {
         char tag[16];
         std::snprintf(tag, sizeof tag, "_%03u%s", order++, mid::g_shown ? "m" : "");
         if (mid::g_in_tick) std::snprintf(tag, sizeof tag, "_%04u_p%03d", order - 1, static_cast<int>(mid::g_shown_p * 100 + 0.5));
-        const std::string path = prefix + tag + "_" + std::to_string(f) + ".ppm";
+        const std::string path = to + tag + "_" + std::to_string(f) + ".ppm";
         if (std::FILE *out = os::open(path, "wb")) {
             std::fprintf(out, "P6\n%u %u\n255\n", w, h);
             std::vector<std::uint8_t> line(static_cast<std::size_t>(w) * 3);
@@ -13456,7 +13513,7 @@ bool where_were(const Picture &g_last, const Picture &g_now, const std::vector<S
         static std::vector<Fan> had_[2], has_[2];
         auto &had = had_[side], &has = has_[side];
         find(g_now, B, has);
-        find(g_last, A, had);   // (always: the list is kept from picture to picture, and an old one points past the end of this one's shapes)
+        find(g_last, A, had);   // (always: left out when this picture has no cut, the list was still that of an older pair of pictures, and its places were read past the end of this one: the crash of 28/12, on the way back from 4x)
         const auto same_spot = [](const Vertex &u, const Vertex &v) {
             const float p = u.q != 0.0f ? u.q : 1.0f, q = v.q != 0.0f ? v.q : 1.0f;
             return std::fabs(u.s / p - v.s / q) < 0.001f && std::fabs(u.t / p - v.t / q) < 0.001f;
@@ -18204,7 +18261,6 @@ void set_scale(std::uint32_t new_scale) {
         ps2::set_video_scale(g_scale);
         return;
     }
-    submit(), post::drain(), mid::forget();   // the copies of the memory for the pictures in between have the old size (mid_switch)
     if (g_pending.busy) finish_download(g_pending.serial);
     std::vector<std::uint32_t> base_vram(kMemorySize / 4);
     download(reinterpret_cast<std::uint8_t *>(base_vram.data()), 0, kMemorySize);
@@ -18214,6 +18270,7 @@ void set_scale(std::uint32_t new_scale) {
     // the depth round trip's copies stay: each knows its scale, so a read still gives the game its bytes and a put-back at the new scale is refused
 
     if (new_scale < g_scale) mid::g_more_room = true;
+    mid::forget();   // (what is kept of the pictures before has the old size)
     g_scale = new_scale;
     ps2::set_video_scale(g_scale);
     g_copy_words = (1u << 20) * g_scale * g_scale;
@@ -18322,10 +18379,10 @@ int scale_ahead() {
 }
 
 void apply_pending_scale() {
+    if (mid::g_in_tick) return;   // (a picture in between is being shown: the game's memory, put aside for it, comes back after it, and must find its own size. 28/12: 3x to 4x in the quick menu with 60 FPS closed the game. The next picture of the game's switches)
     scale_schedule();
     const std::uint32_t wanted = std::clamp<std::uint32_t>(ps2::video_scale(), 1u, kMaxScale);
-    // (not while a picture in between is shown: the graphics memory is the one made for it, and put_back() still has to bring the game's own back, at the size it had)
-    if (wanted != g_scale && scale_prepared(static_cast<int>(wanted)) && !mid::g_in_tick) set_scale(wanted);
+    if (wanted != g_scale && scale_prepared(static_cast<int>(wanted))) set_scale(wanted);
 }
 
 // A picture the game has not changed since the last present (nothing drawn, uploaded or copied, the same read circuits, the same
@@ -18715,6 +18772,7 @@ bool present_again() {
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     submit(target);
+    present_shot(true);
 #ifndef __EMSCRIPTEN__
     wgpuSurfacePresent(g_surface);
 #endif
@@ -18825,6 +18883,17 @@ bool programs_building() {   // versions of the draw program are still to come: 
     if (g_variant_building > 0) return true;
     std::lock_guard<std::mutex> lock(g_variant_lock);
     return !g_variant_queue.empty();
+}
+void programs_left(int &left, int &all) {   // of the start's list, for the screen that waits for them (host window.cpp)
+    std::lock_guard<std::mutex> lock(g_variant_lock);
+    all = g_warm_count.load();
+    left = std::min(all, static_cast<int>(g_variant_queue.size()) + g_variant_building.load());
+}
+bool has_picture() { return g_have_previous; }   // (the window has shown one: present_again can)
+void set_hurry(bool on) {
+    if (g_variant_hurry.exchange(on) == on || !on) return;
+    std::lock_guard<std::mutex> lock(g_variant_lock);
+    g_variant_cv.notify_all();
 }
 float present_gap(std::uint64_t i) { return g_present_gaps[i % 256]; }
 void set_fast(bool on) { g_fast.store(on, std::memory_order_relaxed); }

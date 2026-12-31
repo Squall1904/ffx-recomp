@@ -1196,6 +1196,60 @@ void Menu::draw_badge(int window_width, int window_height, const std::string &ba
     t.draw(c, edge + 2, edge + 2, badge, px, true, yellow);
 }
 
+void Menu::draw_wait(int window_width, int window_height, int layout, bool circle, const WaitText &say, Picture &out) {
+    Scale u = scale_for(window_width, window_height);
+    u.k *= 1.3f;   // (read on a small screen, at arm's length)
+    Text &t = text();
+    const int margin = u(18), pad = u(34), big = u(27), px = u(18), small = u(16), d = u(30), gap = u(10);
+    int inner = std::max(t.width(say.title, big, true), std::max(t.width(say.note, small, false), d + gap + t.width(say.play, small, false)));
+    for (const std::string &l : say.lines) inner = std::max(inner, t.width(l, px, false));
+    inner = std::max(inner, u(520));
+    const int lh = t.line_height(px) + u(6);
+    const int height = pad + t.line_height(big) + u(6) + t.line_height(small) + u(22) + lh * static_cast<int>(say.lines.size()) + u(10) + u(12) + u(8) + t.line_height(small) + u(22) + d + pad;
+    out.width = std::min(window_width, 2 * margin + 2 * pad + inner);
+    out.height = std::min(window_height, 2 * margin + height);
+    out.x = std::max(0, (window_width - out.width) / 2);
+    out.y = std::max(0, (window_height - out.height) / 2);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    Canvas c{out};
+    const float w = static_cast<float>(out.width - 2 * margin), h = static_cast<float>(out.height - 2 * margin), r = static_cast<float>(u(16));
+    c.shadow(static_cast<float>(margin), static_cast<float>(margin + u(3)), w, h, r, static_cast<float>(u(14)), kShadow);
+    c.round_rect(static_cast<float>(margin), static_cast<float>(margin), w, h, r, kPanel);
+    c.outline(static_cast<float>(margin), static_cast<float>(margin), w, h, r, std::max(1.0f, u.k), kBorder);
+    const int x = margin + pad;
+    int y = margin + pad;
+    t.draw(c, x, y, say.title, big, true, kTitle), y += t.line_height(big) + u(6);
+    t.draw(c, x, y, say.note, small, false, rgba(178, 184, 196, 255)), y += t.line_height(small) + u(22);
+    for (const std::string &l : say.lines) t.draw(c, x, y, l, px, false, kTitle), y += lh;
+    y += u(10);
+    const float bar = static_cast<float>(out.width - 2 * x), bh = static_cast<float>(u(12)), done = std::clamp(say.done, 0.0f, 1.0f);
+    c.round_rect(static_cast<float>(x), static_cast<float>(y), bar, bh, bh * 0.5f, rgba(58, 62, 72, 255));
+    if (done > 0.0f) c.round_rect(static_cast<float>(x), static_cast<float>(y), std::max(bh, bar * done), bh, bh * 0.5f, kAccent);
+    y += u(12) + u(8);
+    if (!say.left.empty()) t.draw(c, x, y, say.left, small, false, rgba(178, 184, 196, 255));
+    y += t.line_height(small) + u(22);
+    int bx = x;
+    if (layout < 0) {
+        const std::string key = "Enter";
+        const int kw = t.width(key, small, true) + u(20);
+        c.round_rect(static_cast<float>(bx), static_cast<float>(y), static_cast<float>(kw), static_cast<float>(d), d * 0.25f, rgba(24, 26, 31, 255));
+        c.outline(static_cast<float>(bx), static_cast<float>(y), static_cast<float>(kw), static_cast<float>(d), d * 0.25f, std::max(1.0f, u.k), rgba(150, 156, 168, 255));
+        t.draw(c, bx + u(10), y + (d - t.line_height(small)) / 2, key, small, true, kTitle);
+        bx += kw + gap;
+    } else {
+        const int button = circle ? 1 : 2;
+        c.round_rect(static_cast<float>(bx), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, rgba(24, 26, 31, 255));
+        c.outline(static_cast<float>(bx), static_cast<float>(y), static_cast<float>(d), static_cast<float>(d), d * 0.5f, std::max(1.0f, u.k), rgba(150, 156, 168, 255));
+        const float cx = bx + d * 0.5f, cy = y + d * 0.5f;
+        const std::uint32_t col = pad_glyph_colour(layout, button);
+        for (int j = y; j < y + d; ++j)
+            for (int i = bx; i < bx + d; ++i)
+                if (const float cover = std::clamp(0.5f - pad_glyph_distance(layout, button, i + 0.5f - cx, j + 0.5f - cy, static_cast<float>(d)), 0.0f, 1.0f); cover > 0.0f) c.blend(i, j, col, cover);
+        bx += d + gap;
+    }
+    t.draw(c, bx, y + (d - t.line_height(small)) / 2, say.play, small, false, kTitle);
+}
+
 void Menu::draw_skip(int window_width, int window_height, int layout, bool again, const std::string &key, Picture &out) {
     const Scale u = scale_for(window_width, window_height);
     Text &t = text();

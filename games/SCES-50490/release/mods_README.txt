@@ -43,3 +43,5 @@ in PCSX2.
 4. Start the game from the launcher with Mods on.
 
 Only share pictures you made, or that you may share. The game's own textures belong to Square Enix.
+
+No nudity or sexual content, please. Mods like that are not welcome in this project and will not be shared or linked here.
