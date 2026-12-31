@@ -116,6 +116,15 @@ WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 float g_hdr_want = 1.0f, g_hdr_peak = 1.0f;   // set_hdr; what the window took (the surface then has 16-bit floats)
+// set_hdr_look, changed while the game runs: how far highlights go (0: as set_hdr said), how bright the game's white is, the most the screen can show (0: not known) and the test
+// picture that finds it (its shape's light, 0: the game is shown; how bright the area around it is). All in the screen's whites.
+std::atomic<float> g_hdr_now{0.0f}, g_hdr_white{1.0f}, g_hdr_limit{0.0f}, g_hdr_test{0.0f}, g_hdr_test_top{1.0f};
+struct HdrLook { float top, white; };
+HdrLook hdr_look() {   // what the picture may go up to before `white` makes it brighter
+    if (g_hdr_peak <= 1.0f) return {1.0f, 1.0f};
+    const float now = g_hdr_now, limit = g_hdr_limit, white = limit > 0.0f ? std::min(g_hdr_white.load(), limit) : g_hdr_white.load(), top = (now > 1.0f ? now : g_hdr_peak);
+    return {limit > 0.0f ? std::max(1.0f, std::min(top, limit / white)) : top, white};
+}
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
 // V-Sync (set_vsync: keys.ini "vsync", the quick menu and the launcher; on): no picture is cut in two on the screen. Mailbox where the surface offers it: at each refresh the newest whole picture, and
 // nothing waits. A card without it (AMD's Vulkan driver on Windows offers Immediate, Fifo and FifoRelaxed) got Immediate until 1.0.13, and tore (a player, 27/12): it gets Fifo now, one picture at each
@@ -9650,7 +9659,7 @@ void make_blit_group() {
     be[0].size = WGPU_WHOLE_SIZE;
     be[1].binding = 1;
     be[1].buffer = g_blit_params;
-    be[1].size = 32;
+    be[1].size = 48;
     be[2].binding = 2;
     be[2].buffer = smaa::buffer ? smaa::buffer : smaa::dummy;
     be[2].size = WGPU_WHOLE_SIZE;
@@ -9836,10 +9845,76 @@ void film_ahead() {
     else film::rest();
 }
 
+// The test picture that finds how bright the screen can go (F1 > HDR > Screen limit): on black, an area as bright as can be asked for, with a circle at the level that is tried. Once the level is
+// beyond what the screen can show both look the same, and the circle is gone. It lies at the right, beside the menu, on a tenth of the screen (an OLED dims larger bright areas).
+namespace hdrtest {
+WGPURenderPipeline pipeline = nullptr;
+WGPUBuffer params = nullptr;
+WGPUBindGroup group = nullptr;
+constexpr const char *kShader = R"(
+struct Test { level: f32, top: f32, width: f32, height: f32 };
+@group(0) @binding(0) var<uniform> test: Test;
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let side = sqrt(0.1 * test.width * test.height);
+    let p = (at.xy - vec2<f32>(test.width * 0.78, test.height * 0.5)) / side;
+    var light = 0.0;
+    if (max(abs(p.x), abs(p.y)) < 0.5) { light = select(test.top, test.level, length(p) < 0.25); }
+    return vec4<f32>(vec3<f32>(pow(light, 1.0 / 2.2)), 1.0);
+}
+)";
+bool ready() {
+    if (pipeline) return true;
+    static bool tried = false;
+    if (std::exchange(tried, true)) return false;
+    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = view(kShader);
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &source.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = g_surface_format;
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.module = module, fragment.entryPoint = view("fs"), fragment.targetCount = 1, fragment.targets = &color;
+    WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rd.vertex.module = module, rd.vertex.entryPoint = view("vs"), rd.fragment = &fragment;
+    pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);   // (its layout is the shader's own)
+    wgpuShaderModuleRelease(module);
+    if (!pipeline) return false;
+    params = make_buffer(16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    WGPUBindGroupEntry be = WGPU_BIND_GROUP_ENTRY_INIT;
+    be.binding = 0, be.buffer = params, be.size = 16;
+    WGPUBindGroupDescriptor bd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    WGPUBindGroupLayout layout = wgpuRenderPipelineGetBindGroupLayout(pipeline, 0);
+    bd.layout = layout, bd.entryCount = 1, bd.entries = &be;
+    group = wgpuDeviceCreateBindGroup(g_device, &bd);
+    wgpuBindGroupLayoutRelease(layout);
+    return true;
+}
+void draw(WGPURenderPassEncoder rp, float w, float h) {
+    const float words[4] = {g_hdr_test, g_hdr_test_top, w, h};
+    wgpuQueueWriteBuffer(g_queue, params, 0, words, sizeof words);
+    wgpuRenderPassEncoderSetViewport(rp, 0.0f, 0.0f, w, h, 0.0f, 1.0f);
+    wgpuRenderPassEncoderSetPipeline(rp, pipeline);
+    wgpuRenderPassEncoderSetBindGroup(rp, 0, group, 0, nullptr);
+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+}
+}  // namespace hdrtest
 // The picture onto the window's texture: the blit (blit.wgsl) and the overlay panel, one render pass. With `pipeline` (PS2_BLIT_CHECK)
 // that present pass instead of g_blit, and no overlay.
 void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr) {
     if (!pipeline) film::encode(enc, true), encode_smaa(enc);
+    if (g_hdr_peak > 1.0f) {   // (before the submit, so it counts for this picture)
+        const HdrLook look = hdr_look();
+        const float words[4] = {look.top, look.white, 0.0f, 0.0f};
+        wgpuQueueWriteBuffer(g_queue, g_blit_params, 32, words, sizeof words);
+    }
+    const bool test = !pipeline && g_hdr_peak > 1.0f && g_hdr_test > 0.0f && hdrtest::ready();
     WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
     color.view = view;
     color.loadOp = WGPULoadOp_Clear;
@@ -9857,6 +9932,7 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
     wgpuRenderPassEncoderSetPipeline(rp, pipeline ? pipeline : g_blit);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    if (test) hdrtest::draw(rp, w, h);
     if (!pipeline && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -18047,7 +18123,7 @@ bool attach_surface(const SurfaceTarget &target) {
         std::fprintf(stderr, "[gpu] blit check against %s (%zu bytes)%s\n", path.c_str(), ref_text.size(), g_blit_ref ? "" : ": not made");
     }
     wgpuPipelineLayoutRelease(pipeline_layout);
-    if (!g_blit_params) g_blit_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
+    if (!g_blit_params) g_blit_params = make_buffer(48, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     make_blit_group();
     return g_blit != nullptr;
 }
@@ -18943,6 +19019,11 @@ void set_letters(int pick) { g_letters_slim.store(pick == 2, std::memory_order_r
 bool letters_loaded() { return g_letters_loaded.load(std::memory_order_relaxed); }
 void set_hdr(float peak) { g_hdr_want = peak; }
 bool hdr_on() { return g_hdr_peak > 1.0f; }
+void set_hdr_look(float peak, float white, float limit, float test, float top) {
+    if (g_hdr_now == peak && g_hdr_white == white && g_hdr_limit == limit && g_hdr_test == test && g_hdr_test_top == top) return;
+    g_hdr_now = peak, g_hdr_white = white, g_hdr_limit = limit, g_hdr_test = test, g_hdr_test_top = top;
+    ++g_picture_epoch;   // (shown at once, also while the menu holds the game)
+}
 void set_mods(bool shown) { g_mods_shown.store(shown, std::memory_order_relaxed); }
 std::uint32_t mods_loaded() { return g_mods_loaded.load(std::memory_order_relaxed); }
 }  // namespace ps2::gs::gpu

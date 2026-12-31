@@ -41,8 +41,16 @@ enum class Command {
     restart,       // the game starts again as at power-on (asked once, like Quit; the memory card stays as it is)
     vram,          // Picture page: the video memory line in the corner, on or off (apart from the FPS box, 21/12)
     vsync,         // Display page: whole pictures only on the screen, auto, on or off, at once
-    hdr            // Display page (a Mac): light above white, off or how bright, from the next start
+    hdr_page,      // the main menu's entry that opens the HDR page (a Mac)
+    hdr,           // HDR page: light above white, off or how bright, on and off from the next start
+    hdr_white, hdr_limit   // HDR page: how bright white is; the most the screen can show, with a test picture beside the menu. At once
 };
+
+#ifdef __APPLE__
+constexpr bool kHdrPage = true;    // the menu has the HDR page
+#else
+constexpr bool kHdrPage = false;
+#endif
 
 // What the entries show; the window fills it in before each drawing.
 struct Values {
@@ -75,6 +83,8 @@ struct Values {
     bool show_vram = false; // the video memory line in the corner
     int hdr_now = 0, hdr_next = 0;   // percent of white, 0 off
     bool hdr_screen = false;         // the screen can show it
+    int hdr_white = 100, hdr_limit = 0;
+    bool hdr_testing = false;        // the test picture is shown: the value is the level it tries
     int vsync = 1;          // whole pictures only on the screen: 0 off, 1 auto, 2 on
     bool vsync_now = true;  // and whether it is so now
     int volume = 100;       // the game's sound, percent
@@ -160,7 +170,7 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, keys, options, picture, controls, display } page_ = Page::main;
+    enum class Page { main, keys, options, picture, controls, display, hdr } page_ = Page::main;
     int sub_selected_ = 0;     // the Controls page's highlight while the keys page (opened from it) is shown
     int option_rows_ = 0;
     int main_selected_ = 0;    // the main page's highlight while the keys page is shown

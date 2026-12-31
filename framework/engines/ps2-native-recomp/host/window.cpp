@@ -214,6 +214,15 @@ std::string notice_text(const std::string &en) {
 std::atomic<int> g_volume{100};
 int g_hdr_run = 0, g_hdr_pick = 0;   // percent of white (keys.ini hdr): this run's, the next start's
 bool g_hdr_screen = false;            // the screen can go brighter than white
+int g_hdr_white = 100, g_hdr_limit = 0;   // percent of the screen's white (keys.ini hdr_white, hdr_limit), at once
+bool g_hdr_testing = false;                // the test picture for the limit is shown
+float g_hdr_most = 1.0f;                   // how far the system lets this screen go
+// What the HDR page sets, given to the renderer at once
+void hdr_apply() {
+    static const std::string shown = ps2::os::env("PS2_HDR_TEST");   // (tests: the test picture from the start, at this percent of white)
+    const float test = !shown.empty() ? std::atoi(shown.c_str()) / 100.0f : g_hdr_testing ? g_hdr_limit / 100.0f : 0.0f;
+    ps2::set_hdr_look(std::min(g_hdr_run / 100.0f, g_hdr_most), g_hdr_white / 100.0f, g_hdr_limit / 100.0f, test, g_hdr_most);
+}
 // Fast forward (the quick menu's Game speed, F6): the game runs 1, 2 or 4 times its speed, for this run only (above 1x the speed stays in yellow in the bottom left corner). Above 1x the clock paces the
 // game at that many frames a second (pace), the presents leave as they come (gpu set_fast) and the sound is muted (it would be dropped
 // in pieces). F6 (and L3 alone on a controller) goes round 1x, 2x, 4x (2026-12-19, the user).
@@ -478,6 +487,7 @@ void choose_hdr() {   // before init_graphics, which makes the graphics memory: 
     if (!g_window || !SDL_GetWindowWMInfo(g_window, &info)) return;
     const float room = hdr_room(info);
     g_hdr_screen = room > 1.05f;
+    g_hdr_most = std::max(1.0f, room);
     const std::string forced = ps2::os::env("PS2_HDR");   // (percent of white, or 0; before keys.ini)
     g_hdr_wanted = forced.empty() ? g_hdr_pick : std::atoi(forced.c_str());
     ps2::set_hdr(g_hdr_wanted > 100 && g_hdr_screen ? std::min(g_hdr_wanted / 100.0f, room) : 1.0f);
@@ -529,7 +539,7 @@ bool attach_gpu() {
     const bool attached = ps2::attach_window(target);
 #ifdef __APPLE__
     g_hdr_run = attached && ps2::hdr_on() ? g_hdr_wanted : 0;
-    if (g_hdr_run) hdr_layer(info, target.surface);
+    if (g_hdr_run) hdr_layer(info, target.surface), hdr_apply();
     if (!attached) destroy_metal_view();
 #endif
     return attached;
@@ -955,6 +965,8 @@ void load_keys() {
     g_keys.smaa = g_smaa ? 1 : 0;
     if (config.volume >= 0) g_volume = config.volume;
     g_hdr_pick = std::max(0, config.hdr);
+    g_hdr_white = config.hdr_white < 0 ? 100 : config.hdr_white, g_hdr_limit = std::max(0, config.hdr_limit);
+    hdr_apply();
     g_keys.volume = g_volume;
     g_keys.speed = config.speed;   // the speed at the start: applied in run_window, when the graphics are up
     if (config.shape >= 0) apply_shape(config.shape);
@@ -1553,6 +1565,7 @@ void window_pixels(int &w, int &h) {
 
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again) {
+    if (g_hdr_testing && (!g_menu.is_open() || g_menu.side() != quickmenu::Command::hdr_limit)) g_hdr_testing = false, hdr_apply();   // (another line, another page, the menu closed)
     if (show_again) g_menu_redraw = true;
     const bool badge = g_speed.load(std::memory_order_relaxed) > 1 && !g_skip_fast_until;   // the game speed in the bottom left corner while above 1x (not while a skipped film's time goes by)
     const bool skip = g_skip_until != 0;                                // the film skip prompt in the bottom right corner
@@ -1615,7 +1628,7 @@ void menu_paint(bool show_again) {
         v.show_fps = g_fps_on;
         v.show_vram = g_vram_on;
         v.vsync = g_vsync_pick;
-        v.hdr_now = g_hdr_run, v.hdr_next = g_hdr_pick, v.hdr_screen = g_hdr_screen;
+        v.hdr_now = g_hdr_run, v.hdr_next = g_hdr_pick, v.hdr_screen = g_hdr_screen, v.hdr_white = g_hdr_white, v.hdr_limit = g_hdr_limit, v.hdr_testing = g_hdr_testing;
         v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
         v.speed = g_speed;
@@ -2102,7 +2115,29 @@ void menu_command(quickmenu::Command c, int step) {
         while (at + 1 < count && kPeaks[at] < g_hdr_pick) ++at;
         g_hdr_pick = g_keys.hdr = kPeaks[(at + (step < 0 ? count - 1 : 1)) % count];
         rewrite_keys_file([](const std::string &t) { return keymap::with_hdr(t, g_hdr_pick); }, "HDR");
-        std::fprintf(stderr, "[menu] HDR %d%% of white for the next start\n", g_hdr_pick);
+        if (g_hdr_run && g_hdr_pick) g_hdr_run = g_hdr_pick, hdr_apply();   // (on already: how far, at once)
+        std::fprintf(stderr, "[menu] HDR %d%% of white%s\n", g_hdr_pick, g_hdr_run && g_hdr_pick ? "" : " for the next start");
+        break;
+    }
+    case Command::hdr_white:
+        g_hdr_white = g_keys.hdr_white = std::clamp(g_hdr_white + (step < 0 ? -10 : 10), 50, 300);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hdr_white(t, g_hdr_white); }, "paper white");
+        hdr_apply();
+        break;
+    case Command::hdr_limit: {
+        if (!g_hdr_run) break;   // (the window shows nothing above white in this run)
+        const int most = std::min(2000, static_cast<int>(g_hdr_most * 100.0f));
+        if (!g_hdr_testing) {   // the first press shows the test picture as it stands
+            g_hdr_testing = true;
+            if (!g_hdr_limit) g_hdr_limit = std::min(400, most);
+        } else {
+            const int by = g_hdr_limit + (step < 0 ? -1 : 0) < 400 ? 10 : g_hdr_limit + (step < 0 ? -1 : 0) < 800 ? 20 : 50, to = g_hdr_limit + (step < 0 ? -by : by);
+            g_hdr_limit = to < 110 ? 0 : std::min(to, most);
+            if (!g_hdr_limit) g_hdr_testing = false;   // (below the least: not known again)
+        }
+        g_keys.hdr_limit = g_hdr_limit;
+        rewrite_keys_file([](const std::string &t) { return keymap::with_hdr_limit(t, g_hdr_limit); }, "screen limit");
+        hdr_apply();
         break;
     }
     case Command::volume: {
@@ -2365,6 +2400,11 @@ void menu_command(quickmenu::Command c, int step) {
         g_keys.vram = 0;
         rewrite_keys_file([](const std::string &t) { return keymap::with_vram(t, false); }, "Show VRAM");
         if (g_vsync_pick != 1) pick_vsync(1);
+        if (g_hdr_white != 100) {   // (the screen's limit stays: it is the screen's, no taste)
+            g_hdr_white = g_keys.hdr_white = 100;
+            rewrite_keys_file([](const std::string &t) { return keymap::with_hdr_white(t, 100); }, "paper white");
+            hdr_apply();
+        }
         if (g_hdr_pick) {
             g_hdr_pick = g_keys.hdr = 0;
             rewrite_keys_file([](const std::string &t) { return keymap::with_hdr(t, 0); }, "HDR");
@@ -2394,7 +2434,7 @@ void menu_command(quickmenu::Command c, int step) {
     }
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::game_options: g_option_note.clear(); break;  // (the menu has switched to its Game options page)
-    case Command::picture_page: case Command::display_page: case Command::controls_page: case Command::back_page: break;  // (the menu has switched page)
+    case Command::picture_page: case Command::display_page: case Command::hdr_page: case Command::controls_page: case Command::back_page: break;  // (the menu has switched page)
     case Command::option_toggle: {
         const int i = g_menu.option_row();
         if (i < 0 || i >= static_cast<int>(g_options_list.size())) break;
@@ -2882,9 +2922,24 @@ void menu_test_tick() {
     menu_command(quickmenu::Command::fps60, 1);
     shot(9);
     g_menu.back();
-    g_menu.move(1);         // Controls
+    g_menu.move(quickmenu::kHdrPage ? 2 : 1);         // Controls
     menu_command(g_menu.choose(), 1);
     shot(5);
+    if (!quickmenu::kHdrPage) return close_menu("test");
+    g_menu.back();
+    g_menu.move(-1);        // HDR: as it is, white a step up, then the screen's limit and its test picture
+    menu_command(g_menu.choose(), 1);
+    shot(10);
+    g_menu.move(1);
+    menu_command(g_menu.side(), 1);
+    shot(11);
+    g_menu.move(1);
+    shot(12);
+    menu_command(g_menu.side(), 1);
+    menu_command(g_menu.side(), 1);
+    shot(13);
+    g_menu.move(1);         // another line: the test picture goes
+    shot(14);
     close_menu("test");
 }
 

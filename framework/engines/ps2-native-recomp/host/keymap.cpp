@@ -259,6 +259,8 @@ std::string with_fps(const std::string &file_text, bool on) { return with_line(f
 std::string with_vram(const std::string &file_text, bool on) { return with_line(file_text, "vram", std::string("vram = ") + (on ? "on" : "off")); }
 std::string with_vsync(const std::string &file_text, int how) { return with_line(file_text, "vsync", std::string("vsync = ") + (how == 2 ? "always" : how ? "on" : "off")); }
 std::string with_hdr(const std::string &file_text, int percent) { return with_line(file_text, "hdr", "hdr = " + (percent ? std::to_string(percent) : std::string("off"))); }
+std::string with_hdr_white(const std::string &file_text, int percent) { return with_line(file_text, "hdrwhite", "hdr_white = " + std::to_string(percent)); }
+std::string with_hdr_limit(const std::string &file_text, int percent) { return with_line(file_text, "hdrlimit", "hdr_limit = " + (percent ? std::to_string(percent) : std::string("off"))); }
 std::string with_nintendo(const std::string &file_text, bool on) { return with_line(file_text, "nintendolayout", std::string("nintendo_layout = ") + (on ? "on" : "off")); }
 std::string with_detail(const std::string &file_text, bool on) { return with_line(file_text, "detail", std::string("detail = ") + (on ? "on" : "off")); }
 std::string with_hd_scenery(const std::string &file_text, int pick) { return with_line(file_text, "hdscenery", std::string("hd_scenery = ") + (pick < 0 ? "auto" : pick ? "on" : "off")); }
@@ -540,6 +542,16 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else bad("hdr is off or 110 to 1000 (percent of white), ignored");
             continue;
         }
+        if (name == "hdrwhite" || name == "hdrlimit") {
+            const std::string v = squash(value);
+            char *end = nullptr;
+            const long n = std::strtol(v.c_str(), &end, 10);
+            const bool number = !v.empty() && end && !*end;
+            if (name == "hdrwhite" && number && n >= 50 && n <= 300) config.hdr_white = static_cast<int>(n);
+            else if (name == "hdrlimit" && (v == "off" || (number && (n == 0 || (n >= 110 && n <= 2000))))) config.hdr_limit = v == "off" ? 0 : static_cast<int>(n);
+            else bad("hdr_white is 50 to 300, hdr_limit is off or 110 to 2000 (percent of white), ignored");
+            continue;
+        }
         if (name == "vsync") {
             const std::string v = squash(value);
             if (v == "always") config.vsync = 2;
@@ -776,6 +788,9 @@ std::string default_file_text() {
         "\n# HDR: on a screen that can do it, light the console had to cut off at white is shown brighter than white: how far, in percent of white\n"
         "# (200 is twice as bright), or off (the default). Used when the game starts. On a Mac for now.\n"
         "# hdr = off\n"
+        "# With it, at once: how bright white is (50 to 300 percent of the screen's own), and the most the screen can show (the quick menu's HDR page finds it), or off (not known).\n"
+        "# hdr_white = 100\n"
+        "# hdr_limit = off\n"
         "\n# Texture detail: the last step brings out the detail inside the textures (no halos; a little more work for the graphics\n"
         "# chip). on (the default) or off; the quick menu (F1) and the launcher write it here; used at once.\n"
         "# detail = on\n"

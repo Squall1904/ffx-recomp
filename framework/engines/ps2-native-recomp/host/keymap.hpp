@@ -59,6 +59,7 @@ struct Config {
     int refresh_note = -1;     // the note at the start on a 60 Hz screen with the game at 50 Hz: 0 off (launcher, Advanced), else on
     int fps = -1;              // the speed box (frames a second and time a frame) in the corner: 1 on, 0 off, -1 no line (off)
     int vram = -1;             // the video memory line in the corner (under the speed box when it is on): 1 on, 0 off, -1 no line (off)
+    int hdr_white = -1, hdr_limit = -1;   // with HDR: how bright white is (50 to 300 percent of the screen's, -1: 100); the most the screen can show (percent of its white, 0 or -1: not known)
     int hdr = -1;              // light above white on an HDR screen, how far, in percent of white (at the next start); 0 off, -1 no line (off)
     int vsync = -1;            // whole pictures only on the screen: 2 always, 1 auto, 0 off, -1 no line (auto)
     int fullscreen = -1;       // full screen at the start (F11 and the quick menu write it): 1 on, 0 off, -1 when the file has no line (on)
@@ -100,6 +101,8 @@ std::string with_fullscreen(const std::string &file_text, bool on);
 std::string with_fps(const std::string &file_text, bool on);
 std::string with_vram(const std::string &file_text, bool on);
 std::string with_hdr(const std::string &file_text, int percent);   // (0 off)
+std::string with_hdr_white(const std::string &file_text, int percent);
+std::string with_hdr_limit(const std::string &file_text, int percent);   // (0 off)
 std::string with_vsync(const std::string &file_text, int how);
 // the 'detail' line (texture detail, used at once) and the 'distant_textures' line (smooth or normal, used at the next start)
 std::string with_detail(const std::string &file_text, bool on);
