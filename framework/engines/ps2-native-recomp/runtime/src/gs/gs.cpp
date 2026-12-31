@@ -1325,7 +1325,9 @@ std::uint64_t g_strip_at = 0;
     const std::int64_t line = !ps2::g_options.wide_bars && g_flat_of[static_cast<std::uint32_t>(c.frame) & 0x1FFu] ? shown_middle_line() : 0, half = shown_width(fbw) / 2;
     std::int64_t y0 = static_cast<std::int64_t>((c.scissor >> 32) & 0x7FFu), y1 = static_cast<std::int64_t>((c.scissor >> 48) & 0x7FFu);
     const bool ten = ps2::g_options.wide_10;
-    const bool all_l = x0 <= std::max<std::int64_t>(0, mid - half), all_r = x1 >= std::min(fbw, mid + half) - 1, all_y = !line || (y0 <= 0 && y1 >= line * 2 - 1);
+    // A part of the picture whose scissor ends beyond the frame is not open on the right: the turn order of Final Fantasy X, moved to the side by 85, has 493-581 in a frame of 512. Left as it was, what slides in
+    // from behind its edge was drawn past the end of the frame's lines, which is the left edge of the picture, 32 lines further down.
+    const bool all_l = x0 <= std::max<std::int64_t>(0, mid - half), beyond = !all_l && x1 > fbw, all_r = !beyond && x1 >= std::min(fbw, mid + half) - 1, all_y = !line || (y0 <= 0 && y1 >= line * 2 - 1);
     if (all_l && all_r && all_y) return nullptr;
     const auto narrow = [&](std::int64_t v) { return g_page_wide ? lowered(ten, v) : squeezed(ten, v); };
     const auto narrow_up = [&](std::int64_t v) { return g_page_wide ? lowered_up(ten, v) : squeezed_up(ten, v); };
@@ -1335,6 +1337,7 @@ std::uint64_t g_strip_at = 0;
         n0 = std::clamp<std::int64_t>(to + narrow(x0 - from), 0, 2047), n1 = std::clamp<std::int64_t>(to + narrow_up(x1 + 1 - from) - 1, 0, 2047);
         y0 = std::clamp<std::int64_t>(y0 + g_side_down, 0, 2047), y1 = std::clamp<std::int64_t>(y1 + g_side_down, 0, 2047);
     }
+    if (beyond) n1 = std::min(n1, fbw - 1);
     if (!all_y) y0 = std::clamp<std::int64_t>(line + lowered(ten, y0 - line), 0, 2047), y1 = std::clamp<std::int64_t>(line + lowered_up(ten, y1 + 1 - line) - 1, 0, 2047);
     saved = c.scissor;
     c.scissor = (c.scissor & ~0x07FF07FF07FF07FFull) | static_cast<std::uint64_t>(n0) | static_cast<std::uint64_t>(n1) << 16 | static_cast<std::uint64_t>(y0) << 32 | static_cast<std::uint64_t>(y1) << 48;
