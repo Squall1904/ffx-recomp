@@ -53,6 +53,7 @@ struct Config {
     int scale = 0;             // the inner resolution (1, 2, 3, 4 or 6 times the console's) used at the next start, 0 when the file has no 'scale' line
     int taa = -1;              // temporal anti-aliasing (the quick menu's Anti-aliasing): 1 on, 0 off, -1 when the file has no 'taa' line
     int smaa = -1;             // SMAA (the quick menu's Anti-aliasing): 1 on, 0 off, -1 when the file has no 'smaa' line
+    int music_level = -1;      // how loud the music is against the rest, 0 to 150 percent (the quick menu's Music volume), -1 no line (100)
     int volume = -1;           // the game's sound volume in percent (0 to 100, the quick menu's Volume), -1 when the file has no 'volume' line
     int speed = -1;            // the game speed at the start (1, 2 or 4: the quick menu's Game speed, F6, the launcher), -1 no line (1x)
     int nintendo = -1;         // a Nintendo controller's buttons: 0 by their places (B, at the bottom, confirms), else as in the game's Switch version (A does)
@@ -92,6 +93,7 @@ std::string with_scale(const std::string &file_text, int scale);
 std::string with_taa(const std::string &file_text, bool on);
 // the same for the 'smaa' line (SMAA anti-aliasing, used at once) and the 'volume' line (percent)
 std::string with_smaa(const std::string &file_text, bool on);
+std::string with_music_level(const std::string &file_text, int percent);
 std::string with_volume(const std::string &file_text, int percent);
 std::string with_speed(const std::string &file_text, int speed);
 // the same for the 'fullscreen' line (full screen at the start)
