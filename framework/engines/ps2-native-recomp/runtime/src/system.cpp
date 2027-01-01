@@ -18,6 +18,8 @@
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
+#include "ps2/scene.hpp"
+#include "ps2/scene_rules.hpp"
 #include "ps2/pace.hpp"
 #include "ps2/state.hpp"
 #include "ps2/twin.hpp"
@@ -349,7 +351,17 @@ void latch_pads() {
         apply = g_pad_dirty;
         g_pad_dirty = 0;
     }
-    quick::pads_hook(pads, apply);
+    static scene::Hands hands[2];   // (a scene is being skipped: the player sees nothing, and the game gets nothing of what they press)
+    for (int p = 0; p < 2; ++p) {
+        const bool held = hands[p].any(), rest = hands[p].take(scene::hands_off(), pads[p].buttons);
+        if (rest) std::memset(pads[p].axes, 0x80, sizeof pads[p].axes);
+        if (!(pads[p].buttons & 1u << 8)) pads[p].l2 = 0xFF;
+        if (!(pads[p].buttons & 1u << 9)) pads[p].r2 = 0xFF;
+        static bool was[2] = {};
+        if (rest || was[p] || held) apply |= 1u << p;
+        was[p] = rest;
+    }
+    quick::pads_hook(pads, apply);   // (after it: a recording has what the game got)
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
         iop::sio2::set_buttons(p, pads[p].buttons);
@@ -1494,6 +1506,7 @@ void vblank() {
     ++g_frames;
     iop::kernel::film_tick();
     windows::frame();
+    scene::frame();
 #ifndef __EMSCRIPTEN__
     rl_ach_frame();
     achievements::events::check();
@@ -1854,6 +1867,7 @@ bool load_state(const std::uint8_t *data, std::size_t size) {
         state::Reader r(data, size);
         machine_state(r);
         twin::forget();
+        scene::state_loaded();
         g_resumed = true;
 #ifndef __EMSCRIPTEN__
         rl_ach_save_loaded();          // unlocks right after this are not Ranked
@@ -1900,6 +1914,8 @@ void finish() {}
 void on_present(const gs::DisplayRegs &) {}
 std::string card_note(const std::filesystem::path &) { return {}; }
 }
+void scene::recorded(int &) {}
+bool quick_picture_wanted() { return false; }
 bool replay_begin() { return false; }
 bool replay_active() { return false; }
 int replay_status() { return 0; }
@@ -1990,6 +2006,16 @@ void sync_iop() {
     const cost::Timer pump_time(cost::kSifPump);
     sif::pump();
     twin::run(t - before);   // (twin)
+}
+
+void sound_time(std::uint32_t refreshes) {
+    sync_iop();
+    iop::spu2::set_unheard(true);
+    for (; refreshes; --refreshes) {
+        iop::run(frame_cycles());
+        sif::pump();
+    }
+    iop::spu2::set_unheard(false);
 }
 
 void request_iop_sync() {

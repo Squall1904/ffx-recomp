@@ -27,6 +27,7 @@ struct Toggle {
 struct CodegenOptions {
     std::string output;
     std::uint32_t unit_bits = 14;
+    std::set<std::uint32_t> hooks;    // those of the probes that the game's own files ask for ("hook" in --toggles); the others are research, each call a line of the log
     std::set<std::uint32_t> probes;
     std::map<std::uint32_t, std::vector<Toggle>> toggles;
     // Not 0: the translation becomes a loadable library of the runner (runtime/src/ee_live.cpp) and table.cpp exports its

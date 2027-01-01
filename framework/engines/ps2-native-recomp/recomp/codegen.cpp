@@ -246,7 +246,7 @@ private:
                 flush();
                 out_ << label(a) << ":\n";
             }
-            if (options_.probes.count(a)) line(std::format("probe(c, {});", pc(a)));
+            if (options_.probes.count(a)) line(std::format("{}(c, {});", options_.hooks.count(a) ? "hook" : "probe", pc(a)));
             const Insn i = at(a);
             const Flow fl = flow(i.op);
             if (fl == Flow::None) {

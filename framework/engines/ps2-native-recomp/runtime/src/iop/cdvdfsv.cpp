@@ -5,6 +5,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 
+#include "ps2/scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -186,7 +187,12 @@ std::uint32_t stream_full() {
     return (g_stream_banks - 1) * (g_stream_buffer / g_stream_banks);
 }
 
-std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
+std::uint64_t delay(std::uint32_t sectors) {
+#ifndef PS2_TWIN_SIDE
+    if (scene::skipping()) return usec_to_cycles(kSkipReadUsec);
+#endif
+    return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200);
+}
 
 void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
     const std::uint32_t at = dst & (ps2::kRamSize - 1);

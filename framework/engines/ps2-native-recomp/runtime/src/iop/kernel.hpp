@@ -53,6 +53,7 @@ inline bool switch_pending() { return g_switch || (g_nesting && g_nested_done); 
 
 std::uint64_t now();
 std::uint64_t usec_to_cycles(std::uint64_t usec);
+constexpr std::uint64_t kSkipReadUsec = 20;   // a read of the disc while a scene is skipped (scene.hpp): the console's took a second for 5 MB
 void schedule(std::uint64_t at, std::function<void()> action);
 
 enum JobKind : std::uint32_t {

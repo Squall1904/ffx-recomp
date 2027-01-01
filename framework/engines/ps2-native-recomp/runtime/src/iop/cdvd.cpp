@@ -2,6 +2,7 @@
 
 #include "ps2/disc.hpp"
 
+#include "ps2/scene.hpp"
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
 
@@ -89,8 +90,10 @@ std::uint64_t read_cycles(std::uint32_t sectors) {
 #ifdef PS2_TWIN_SIDE   // (twin) the second sound side goes slower than the game, which waits for the first one only: what it loads must be there before the
                        // game says to play it
     return usec_to_cycles(50) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(4);
-#endif
+#else
+    if (scene::skipping()) return usec_to_cycles(kSkipReadUsec);
     return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(250);
+#endif
 }
 
 bool start_read(std::uint32_t lsn, std::uint32_t sectors, std::uint32_t buffer, std::uint32_t mode, bool ee_memory);

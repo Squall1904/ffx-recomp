@@ -79,6 +79,8 @@ else()
         runtime/src/cop.cpp
         runtime/src/disc.cpp
         runtime/src/voices.cpp
+        runtime/src/scene.cpp
+        runtime/src/scene_log.cpp
         runtime/src/disc_folder.cpp
         runtime/src/disc_bundle.cpp
         runtime/src/dmac.cpp
@@ -214,6 +216,9 @@ if(NOT EMSCRIPTEN)
     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
     target_include_directories(ps2trustedtest PRIVATE runtime/src)
+    # the scene skip's rules and decisions (runtime/include/ps2/scene_rules.hpp) with a made-up game, no game and no runtime needed: ninja ps2sceneskiptest
+    add_executable(ps2sceneskiptest EXCLUDE_FROM_ALL tests/scene_skip.cpp)
+    target_include_directories(ps2sceneskiptest PRIVATE runtime/include)
     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
     target_include_directories(ps2pacetest PRIVATE runtime/include)

@@ -58,7 +58,8 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write 
 
 #ifdef PS2_GPU
 bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
-bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
+bool g_none = false;   // PS2_GS=none (tests): nothing is drawn and no picture is kept, for runs that only look at the game's memory
+bool cpu_raster() { return gpu::mode() != gpu::Mode::primary && !g_none; }
 #else
 constexpr bool gpu_on() { return false; }
 constexpr bool cpu_raster() { return true; }
@@ -624,6 +625,7 @@ void init() {
     built = true;
 #ifdef PS2_GPU
     const char *backend = std::getenv("PS2_GS");
+    g_none = backend && std::strcmp(backend, "none") == 0;
     const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
     if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
 #endif

@@ -481,6 +481,7 @@ struct Replay {
     std::uint64_t chain = 0;
     std::map<std::uint64_t, std::vector<std::pair<int, PadSample>>> pads;
     std::map<std::uint64_t, std::uint32_t> checks;
+    std::map<std::uint64_t, int> skips;   // scene::Asked
 };
 Replay g_rep;
 
@@ -524,6 +525,16 @@ void pads_hook(PadSample (&pads)[2], unsigned &apply) {
         g_rec.buffer += line;
     }
     g_rec.first = false;
+}
+
+// the skip of a scene (scene.cpp): "s <frame> <asked>". A program from before it passes over the line, and that replay goes another way from there on
+void scene_hook(int &asked) {
+    if (g_rep.active) {
+        const auto it = g_rep.skips.find(g_frames);
+        asked = it == g_rep.skips.end() ? scene::kNothing : it->second;
+    } else if (g_rec.file && asked != scene::kNothing) {
+        g_rec.buffer += "s " + std::to_string(g_frames) + " " + std::to_string(asked) + "\n";
+    }
 }
 
 void frame_check() {
@@ -838,12 +849,14 @@ void load() {
     try {
         state::Reader r(data.data(), data.size());
         machine_state(r);
+        scene::state_loaded();
     } catch (const std::exception &e) {
         std::fprintf(stderr, "[state] quick load failed: %s\n", e.what());
         try {
             if (before.out.empty()) throw std::runtime_error("nothing to go back to");
             state::Reader back(before.out.data(), before.out.size());
             machine_state(back);
+            scene::state_loaded();
             notice(4, "Could not load the quick save; the game goes on where it was");
         } catch (const std::exception &) {
             halt("a quick load failed and could not be undone");
@@ -915,6 +928,10 @@ bool take_picture(std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uin
     if (!gs::queue::active()) {
         g_shot_wanted = false;
         return gs::display(pixels, w, h);
+    }
+    if (scene::hidden()) {   // (a scene is being skipped: no picture comes by itself, and none may be seen)
+        for (int ms = 0; ms < 300 && scene::black_falls(); ++ms) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        gs::post_present();
     }
     std::unique_lock<std::mutex> hold(g_shot_lock);
     if (!g_shot_cv.wait_for(hold, std::chrono::milliseconds(500), [] { return g_shot_done; }) || !g_shot_ok) return false;
@@ -1274,6 +1291,7 @@ void restart() {
         return;
     }
     g_resumed = true;
+    scene::state_loaded();   // (a skip of the game before it)
     achievements::events::restarted();
     windows::g_restarts.fetch_add(1, std::memory_order_relaxed);
     record_stop();
@@ -1304,6 +1322,8 @@ void finish() {
 
 }  // namespace quick
 
+void scene::recorded(int &asked) { quick::scene_hook(asked); }
+bool quick_picture_wanted() { return quick::g_shot_wanted.load(std::memory_order_relaxed); }
 bool replay_active() { return quick::g_rep.active; }
 int replay_status() { return quick::g_rep.status; }
 void record_begin_run() {
@@ -1351,6 +1371,8 @@ bool replay_begin() {
         } else if (std::sscanf(line, "h %llu %x", &frame, &a0) == 2) {
             r.checks[frame] = a0;
             r.end = std::max<std::uint64_t>(r.end, frame);
+        } else if (std::sscanf(line, "s %llu %d", &frame, &port) == 2) {
+            r.skips[frame] = port;
         } else if (std::sscanf(line, "e %llu", &frame) == 1) {
             r.end = std::max<std::uint64_t>(r.end, frame);
         } else if (std::sscanf(line, "start state %199s frame %llu", name, &begin) == 2 || std::sscanf(line, "start power-on frame %llu", &begin) == 1) {

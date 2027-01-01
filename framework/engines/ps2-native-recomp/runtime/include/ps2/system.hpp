@@ -199,6 +199,8 @@ int save_memory_card_after_crash(const char **where);
 enum class QuickKey { save, load, report, restart };  // restart: the game from its power-on picture (quick menu)
 // Asks for it; any thread may call this. The emulation does the work at the next frame boundary.
 void quick_request(QuickKey key);
+void sound_time(std::uint32_t refreshes);   // the console's sound side goes on for so long at once, unheard (a skipped scene that ran ahead of it)
+bool quick_picture_wanted();   // a quick save or a report waits for a picture (the next one that is shown)
 // What the player should be told. kind: 0 working on it, 1 saved, 2 loaded, 3 report written, 4 trouble. Returns the newest message
 // that was not taken yet.
 struct QuickNotice {
