@@ -35,7 +35,8 @@ public:
                 for (const Track &t : bank_.tracks())
                     if (t.name == name) next_ = &t;
             if (number != kNone || !on) replaces_ = next_ != nullptr;   // (a song that ended: what still sounds of its notes stays as it is)
-            next_from_ = on && next_ && ram(song + kBar) >= 2 ? *music_place(number) : 0;
+            const std::uint32_t bar = ram(song + kBar);   // kNone: a song that starts; one the game goes on with has the place it stopped at
+            next_from_ = on && next_ && bar >= 2 && bar != kNone ? *music_place(number) : 0;
             still_ = 0;
         }
         if (heard && !heard_ && track_ && track_ == next_) seek(*music_place(asked_));   // (the other side played it meanwhile)
