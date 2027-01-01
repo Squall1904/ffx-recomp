@@ -10,6 +10,8 @@
 
 namespace ps2 {
 
+void keep_timers();   // Windows 11: exact waits also while nobody sees the window (system.cpp)
+
 inline constexpr std::uint64_t kEeClock = 294912000ull;
 inline constexpr std::uint32_t kHandlerReturn = 0x00001000u;
 inline constexpr std::uint32_t kIdle = 0x00001010u;

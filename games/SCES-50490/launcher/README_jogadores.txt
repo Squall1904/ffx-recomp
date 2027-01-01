@@ -184,8 +184,8 @@ many as your PC can make. The speed of the game, the sound and the voices stay a
 known by the game's own data, and the camera is the game's own, so what you see in between lies on the way from one picture to the next. It
 takes about twice the work of the graphics card at 60 and more above, and more of the processor: for a dedicated card. For a number of
 your own (30 to 1000), write it in keys.ini: fps60 = 90. The launcher warns when your card may not keep up, and if the game slows down while you play,
-the new pictures stop by themselves. In the game it changes at once. Small glitches may
-still appear in effects now and then.
+there are fewer of the new pictures, down to none for a moment, and more again by themselves. In the game it changes at once. Small
+glitches may still appear in effects now and then.
 60 Hz: the whole game runs 20% faster, at the speed of the USA version. It costs the graphics card very little, so it suits integrated
 graphics on a 60 Hz screen, but the dialogues can get out of sync.
 

@@ -1,7 +1,9 @@
 #include "gpu.hpp"
 #include "../mesh.hpp"
+#include "allowance.hpp"
 #include "bodies.hpp"
 #include "even.hpp"
+#include "pulse.hpp"
 #include "swarm.hpp"
 #include "camera.hpp"
 #include "hwdraw.hpp"
@@ -846,7 +848,7 @@ struct Job {
     void *with = nullptr;
     bool tick = false;                     // a picture between the game's (mid), to be on the screen at `due`
     bool again = false;                    // the last picture shown again (g_pace_again)
-    std::chrono::steady_clock::time_point due{};
+    std::chrono::steady_clock::time_point due{}, begun{};
     std::uint32_t blit_words[16] = {};
     Arena arena;
     Words shapes;
@@ -9165,11 +9167,11 @@ double ms_since_start() {
     static const C::time_point t0 = C::now();
     return std::chrono::duration<double, std::milli>(C::now() - t0).count();
 }
-void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due);
-void pace_present(bool tick, std::chrono::steady_clock::time_point due) {
-    if (!gaps_file()) { pace_present_inner(tick, due); return; }
+void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due, std::chrono::steady_clock::time_point begun);
+void pace_present(bool tick, std::chrono::steady_clock::time_point due, std::chrono::steady_clock::time_point begun) {   // begun: when the drawing thread began with it
+    if (!gaps_file()) { pace_present_inner(tick, due, begun); return; }
     g_gap_came = ms_since_start();
-    pace_present_inner(tick, due);
+    pace_present_inner(tick, due, begun);
     g_gap_left = ms_since_start();
 }
 void surface_present() {
@@ -9182,7 +9184,7 @@ void surface_present() {
     keep_line_short(1000.0 / (mid::g_hz > 0 ? mid::g_hz : ps2::refresh_rate() > 55 ? 59.94 : 50.0));
     if (f) std::fprintf(f, "%.3f %.3f %.3f %llu %d\n", g_gap_came, g_gap_left, ms_since_start() - t, static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)), g_fast.load(std::memory_order_relaxed) ? 1 : 0);
 }
-void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
+void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due, std::chrono::steady_clock::time_point begun) {
     using C = std::chrono::steady_clock;
     static const bool pace_on = os::env("PS2_PRESENT_PACE") != "0";
     const bool on = pace_on && !g_fast.load(std::memory_order_relaxed) && mid::g_hz <= 0;
@@ -9213,8 +9215,12 @@ void pace_present_inner(bool tick, std::chrono::steady_clock::time_point due) {
         drawn_ms[++drawn % 8] = left == C::time_point{} ? 0.0 : std::clamp(busy, 0.0, 40.0);
     }
     if (tick && pace_on && !mid::g_by_frames && !mid::g_often) {   // a refresh leaves when it is due, not as it comes
+        static Lead lead;
+        static C::time_point before{};   // (when the last one left: one that was begun before that had to wait for it, and says nothing about how long it takes)
+        if (begun > before) lead.took(std::chrono::duration<double>(now - begun).count()), mid::g_lead_s.store(lead.seconds(), std::memory_order_relaxed);
         while (now + std::chrono::microseconds(1500) < due) std::this_thread::sleep_for(std::chrono::milliseconds(1)), read_buttons(), now = C::now();
         while (now < due) std::this_thread::yield(), now = C::now();
+        before = now;
     }
     C::time_point turn{};   // of a picture shown again that leaves before it
     if (on) {
@@ -9439,7 +9445,7 @@ void run(Job &j) {
     wgpuDevicePoll(g_device, false, nullptr);
     if (j.view) {
         g_pace_again = j.again;
-        pace_present(j.tick, j.due);
+        pace_present(j.tick, j.due, j.begun);
         surface_present();
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
@@ -10531,7 +10537,7 @@ void submit(WGPUTextureView present_view = nullptr) {
     if (async) {
         post::Job &j = post::slot(ahead ? post::kJobs : 1);
         j.enc = enc;
-        j.tick = mid::g_in_tick, j.due = mid::g_due, j.again = g_shows_again;
+        j.tick = mid::g_in_tick, j.due = mid::g_due, j.begun = mid::g_begun, j.again = g_shows_again;
         j.measure = measure;
         j.map_batch = ts_complete;
         j.data = g_data;
@@ -11862,6 +11868,7 @@ bool init(Mode m) {
     mid::g_hz = std::atof(os::env("PS2_MID").c_str()), mid::g_on = mid::g_hz > 0, mid::g_by_frames = os::env("PS2_MID_CLOCK") == "frames", mid::g_often = os::env("PS2_MID_CLOCK") == "often", mid::g_stress = mid::g_often ? std::atoi(os::env("PS2_MID_STRESS").c_str()) : 0, mid::g_ticked = mid_tick;
     if (mid::g_hz < 2) mid::g_hz = 0;
     mesh::want(mid::g_on);
+    if (mid::g_on) keep_timers();
     // a texture pack (or a texture dump) needs the big override space; the button icons alone fit in the least one
     const bool texture_pack = !g_pcsx_index.empty() || !g_tex_index.empty() || g_tex_dump_enabled;
     if (g_tex_overrides_enabled && texture_pack) {
@@ -12560,7 +12567,7 @@ std::uint32_t g_scale_of = 0, g_fbp = ~0u, g_target = 0;
 struct Count { std::uint64_t pictures = 0, between = 0, few = 0, jump = 0, late = 0, groups = 0, shapes = 0, paired = 0, known = 0; double ms = 0, match_ms = 0, pair_ms = 0, part[8] = {}; } g_count;
 
 const bool g_events = !os::env("PS2_MID_EVENTS").empty();   // (tests: what is sent and drawn, line by line)
-bool g_resting = false;   // the PC cannot make them: the game alone for a while (Governor)
+bool g_resting = false;   // there is no room for them: the game alone for a moment (Governor)
 bool g_full = false;      // more came for one picture than any picture has: it goes without, until the next one
 inline bool noting() { return g_on && !g_replay && !g_resting && !g_full; }
 const float *g_corner_parts = nullptr;   // (draw_at: of the triangle that is drawn now, for each corner x and y: what its place has beside the sixteenths of a pixel, in pixels)
@@ -16816,8 +16823,9 @@ struct Pairing {
     unsigned long long vblank = 0;
     std::chrono::steady_clock::time_point came{};
     float late = 0;               // (late_by)
+    bool still = false;           // nothing moves from X to Y (the game's pause, a menu that is open)
     std::atomic<int> state{0};    // 0 under way, 1 done, 2 no pairs
-    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), own.clear(), there.clear(), own_ahead.clear(), there_ahead.clear(), leaving.clear(), coming.clear(), turned.clear(), turned_ahead.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, late = 0, state.store(0, std::memory_order_relaxed); }
+    void clear() { x.reset(), y.reset(), from.clear(), ahead.clear(), own.clear(), there.clear(), own_ahead.clear(), there_ahead.clear(), leaving.clear(), coming.clear(), turned.clear(), turned_ahead.clear(), through.clear(), through_ahead.clear(), vblank = 0, came = {}, late = 0, still = false, state.store(0, std::memory_order_relaxed); }
 };
 Again<Pairing> &g_pairings = *new Again<Pairing>;
 std::atomic<unsigned long long> g_skipped{0};   // pairs that were never worked out: newer ones were waiting
@@ -16866,6 +16874,8 @@ struct Pairer {
             const auto at = std::chrono::steady_clock::now();
             const bool ok = pair_up(*t->x, *t->y, t->from, &t->ahead, &t->leaving, &t->coming, &t->through, &t->through_ahead, &t->turned, &t->turned_ahead, &t->own, &t->there, &t->own_ahead, &t->there_ahead);
             g_count.pair_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count();
+            t->still = ok && t->x->verts.size() == t->y->verts.size();
+            for (std::size_t i = 0; i < t->from.size() && t->still; ++i) { const Vertex &a = t->from[i], &b = t->y->verts[i]; t->still = a.x == b.x && a.y == b.y && a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
             if (const float took = static_cast<float>(std::chrono::duration<double>(std::chrono::steady_clock::now() - t->came).count() * game_hz()) + t->late; took > g_need.load(std::memory_order_relaxed)) g_need.store(took, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lock(m);
@@ -16894,6 +16904,7 @@ struct Span {
     DisplaySource src{};
 };
 double g_hz = 0, g_shown_p = -1;
+std::atomic<double> g_lead_s{Lead{}.seconds()};   // how long a refresh takes from its beginning to where it waits until it is due (pace_present)
 std::uint64_t g_hd_began = 0;   // (Span::hd of the picture the game is drawing now)
 // (tests: PS2_MID_KEEP=<file>;<first>-<last>,...: what the game sent for those pictures, to pair and draw them somewhere else)
 void keep_picture(const Picture &p, unsigned long long vblank) {
@@ -16935,14 +16946,19 @@ Span g_before;                                 // the span that ended last: X's 
 bool g_has_before = false;
 bool g_in_tick = false, g_by_frames = false;   // PS2_MID_CLOCK=frames (tests): the refreshes counted in the game's own vblanks, not in time
 bool g_often = false;                          // PS2_MID_CLOCK=often (tests): a refresh each time there may be one, wherever the game is in its drawing
-double g_v = 0, g_next_v = 0;                  // by frames: the vblank reached, and that of the next refresh
+double g_next_v = 0;                           // by frames: the vblank of the next refresh
 double g_room = kRoom;                         // how far behind the pictures the refreshes are: at least as long as the pairs take (on_picture)
-std::chrono::steady_clock::time_point g_due{};   // when the picture made now is to be on the screen (tick, pace_present)
-std::chrono::steady_clock::time_point g_v_time{}, g_next_time{};
+std::chrono::steady_clock::time_point g_due{}, g_begun{};   // when the picture made now is to be on the screen, and when it was begun (tick, pace_present)
+std::chrono::steady_clock::time_point g_next_time{};
+Pulse g_pulse;                                 // which vblank it is, evenly (pulse.hpp)
+double g_reached = 0;                          // the last one that was shown
+std::chrono::steady_clock::time_point g_hold_until{}, g_hold_from{};   // (mid_hold)
+std::uint64_t g_hold_vblank = ~0ull;
+int g_hold_pieces = 0;   // read back by the game in that vblank
 int g_first = -1;                              // the buffer with the memory as it is since the last picture (-1: none)
 struct Ticks { std::uint64_t early = 0, shown = 0, still = 0, late = 0, held = 0; double ms = 0, most = 0, last_v = -1, step_min = 9, step_max = 0; } g_ticks;
 
-double vblank_at(std::chrono::steady_clock::time_point t) { return g_v + std::chrono::duration<double>(t - g_v_time).count() * game_hz(); }
+double vblank_at(std::chrono::steady_clock::time_point t) { return g_pulse.at(t, game_hz()); }
 int free_buffer() {
     for (int i = 0; i < static_cast<int>(std::size(g_buf)); ++i) {
         bool used = i == g_first || i == g_keep || (g_has_before && g_before.buf == i);
@@ -17015,106 +17031,53 @@ void boundary(const State &st) {   // before each shape, while g_tail
 void next_span() { g_before = std::move(g_spans.front()), g_has_before = true, g_spans.pop_front(); }
 
 // a picture of the game comes on the screen (each of its vblanks). True: the refreshes show it (tick)
-// The game comes first. When it runs below its speed while there are pictures in between, they stop: for 5 s, and for twice as long each time that it happens
-// again within a minute (at most 5 min).
+// The game comes first: when it runs below its speed because of the pictures in between there are fewer of them at once, and more again as soon as there is room (allowance.hpp).
 }
 bool programs_building();
 namespace mid {
-std::atomic<bool> g_gave_up{false};   // three times in one run the game did not keep its speed: no pictures in between until the next start (the window says so, once)
-std::atomic<bool> g_more_room{false};  // ... or until the resolution goes down (set_scale): the times it was too much are forgotten, and it is tried again
-double g_most_part = 0.95;   // the most of the drawing thread's time that the pictures in between may take (tick)
+// What says nothing about how fast this PC is: a window that nobody sees, a change of the window (mid_seen, mid_excuse), and any single stall (a state that is loaded, a menu: Stalls)
+std::atomic<bool> g_unseen{false};
+std::atomic<long long> g_excused_until{0}, g_stalled{0};   // steady_clock, ns
+long long steady_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+bool within(const std::atomic<long long> &t, double seconds) { return steady_ns() < t.load(std::memory_order_relaxed) + static_cast<long long>(seconds * 1e9); }   // (in the last so many seconds)
+bool excused(double seconds) { return g_unseen.load(std::memory_order_relaxed) || within(g_excused_until, seconds) || within(g_stalled, seconds); }
+extern double g_refresh_s, g_game_part;
+Allowance g_allowance;   // (its judgement: allowance.hpp)
+// Four times a second: how the game goes, and how many pictures in between there may be beside it
 struct Governor {
-    std::chrono::steady_clock::time_point since{}, until{}, last{};
-    double from = 0, rest = 5;
-    int times = 0, slow = 0, starved = 0;
-    std::uint64_t out_then = 0, made_then = 0;
-    // Before they begin, and begin again, a look at the game alone: how fast it goes, and how much of the card it takes. Where it does not reach its speed because of the card, or fills it, there is no
-    // room for more than twice as many pictures: trying it all the same slowed it down to a tenth for three seconds, each time (a chip inside the processor at 4x; there the card was even lost,
-    // with the drawing programs not compiled yet, and the game closed).
-    std::chrono::steady_clock::time_point began{}, looked{};
-    std::uint64_t busy = 0;
-    double at = 0;
-    bool looking = true;
-    double alone = 1e9;   // how fast the game went by itself at the last look. Where something else holds the PC up it is slow with the pictures in between and without them, and they are not to blame
-    std::chrono::steady_clock::time_point known{};
-    bool full(double vblank, std::chrono::steady_clock::time_point now) {   // (looking: not known yet)
+    std::chrono::steady_clock::time_point since{}, came{}, told{};
+    double from = 0, refreshing = 0, gap = 0;
+    std::uint64_t made_then = 0, busy_then = 0;
+    Stalls stalls;
+    bool none(double vblank, std::chrono::steady_clock::time_point now) {   // (true: the game shows its pictures itself)
         const auto seconds = [](auto d) { return std::chrono::duration<double>(d).count(); };
-        const std::chrono::steady_clock::time_point none{};
-        const std::uint64_t all = g_busy_est_ns;   // (it comes for some hand-overs at a time)
-        if (began == none || vblank < at) { began = now, looked = none, busy = all, at = vblank; return false; }
-        if (looked == none) {
-            if (all != busy) looked = now, busy = all, at = vblank;
-            else if (seconds(now - began) > 6 || !g_timestamps) looking = false, began = none;   // (the card does not say)
-            return false;
-        }
-        const double took = seconds(now - looked), share = static_cast<double>(all - busy) / 1e9 / std::max(0.001, took), rate = (vblank - at) / std::max(0.001, took);
-        if (took > 8) { began = looked = none; return false; }   // (held: a menu, a window dragged)
-        if (all == busy || took < (share < 0.35 && rate > 0.96 * game_hz() ? 0.4 : 1.0)) return false;
-        looking = false, began = looked = none, alone = rate, known = now;
-        if (share < 0.9 && (share < 0.6 || rate > 0.92 * game_hz())) return false;
-        std::fprintf(stderr, "[mid] the game alone runs at %.1f of its %.0f vblanks a second and takes %.0f%% of the graphics card: no pictures in between for %.0f s\n", rate, game_hz(), share * 100, rest);
-        return true;
-    }
-    bool stop(double vblank, std::chrono::steady_clock::time_point now) {
-        const auto seconds = [](auto d) { return std::chrono::duration<double>(d).count(); };
-        if (g_more_room.exchange(false)) {
-            times = slow = 0, rest = 5, until = now;
-            if (g_gave_up.exchange(false)) std::fprintf(stderr, "[mid] a lower resolution: the pictures in between are tried again\n");
-        }
-        if (g_gave_up) return true;
-        if (g_resting && !looking) {
-            if (now < until) return true;
-            looking = true;
-        }
-        static const bool look = os::env("PS2_MID_GOV") != "0" && os::env("PS2_MID_LOOK") != "0";
-        if (looking) {
-            g_resting = true;   // (nothing is noted of the game's pictures meanwhile)
-            if (look && full(vblank, now)) return stopped(now);
-            if (look && looking) return true;
-            looking = false, g_resting = false, since = {}, forget();
-        }
-        if (since == std::chrono::steady_clock::time_point{} || seconds(now - since) > 3 || vblank < from) { since = now, from = vblank; return false; }
+        if (came != std::chrono::steady_clock::time_point{} && stalls.single(seconds(now - came), static_cast<double>(steady_ns()) / 1e9)) g_stalled.store(steady_ns(), std::memory_order_relaxed);
+        gap = std::max(gap, seconds(now - came)), came = now;
+        static const bool off = os::env("PS2_MID_GOV") == "0", tire = !os::env("PS2_MID_TIRE").empty();   // (tests: as many as there can be; as if this PC did not keep up)
         const double took = seconds(now - since);
-        if (took < 1) return false;
-        const double rate = (vblank - from) / took;
-        since = now, from = vblank;
-        // A card that is full, while the game keeps its speed (28/12, integrated AMD at 2x: 18 pictures a second, fewer than the game's own 25, and more delay): more than half of the refreshes left out, eight seconds in a
-        // row (host window.cpp room_second lowers an automatic resolution after six)
-        const std::uint64_t out = left_out(), more = out >= out_then ? out - out_then : 0;
-        out_then = out;
-        // (of the screen's 165 or of as many as there can be some are always left out: what counts is that there are fewer than half of 60)
-        const std::uint64_t made = g_ticks.shown >= made_then ? g_ticks.shown - made_then : 0;
-        made_then = g_ticks.shown;
-        starved = static_cast<double>(more) > 0.5 * g_hz * took && static_cast<double>(made) < 30 * took && took < 3 && !programs_building() ? starved + 1 : 0;
-        if (starved >= 8 && os::env("PS2_MID_GOV") != "0") {
-            starved = slow = 0;
-            std::fprintf(stderr, "[mid] more than half of the pictures in between were left out for 8 s, the graphics card is full: none for %.0f s\n", rest);
-            return stopped(now);
-        }
-        static const bool off = os::env("PS2_MID_GOV") == "0";   // (tests: never)
-        static const bool tire = !os::env("PS2_MID_TIRE").empty();   // (tests: as if this PC did not keep up)
-        if (tire) times = 2;
-        const bool ours = rate < 0.95 * alone;
-        if (!ours && rate < 0.97 * game_hz() && !tire && !off) {
-            if (slow = 0; seconds(now - known) > 60) looking = true, alone = 1e9;   // (another look: it may be the pictures in between by now)
-            return false;
-        }
-        if ((rate >= 0.97 * game_hz() && !tire) || off) { slow = 0, g_most_part = std::min(0.95, g_most_part + 0.02); if (seconds(now - last) > 60) rest = 5; return false; }
-        // More than 60 a second: first there are fewer of them, a third less each second, and only when 60 are too many too they stop
-        if (g_hz > 60 && g_most_part > 0.25 && !tire) { g_most_part *= 0.67, slow = 0; return false; }
-        if (++slow < 3 && !tire) return false;   // (three seconds in a row: a place that is being loaded is slow for one)
-        slow = 0;
-        std::fprintf(stderr, "[mid] the game ran at %.1f of its %.0f vblanks a second: no pictures in between for %.0f s\n", rate, game_hz(), rest);
-        return stopped(now);
+        if (off) return false;
+        if (took > 3 || vblank < from) { start(vblank, now); return g_resting; }
+        if (took < 0.25) return g_resting;
+        Allowance::Span e;
+        e.seconds = took, e.full = game_hz(), e.lost = took * e.full - (vblank - from), e.gap = gap * e.full, e.wanted = g_hz;
+        const bool back = g_busy_est_ns < busy_then;   // (that total is an average over the whole run times all submits: with lighter pictures after heavy ones it can go down, and then it says nothing)
+        e.card = !g_timestamps ? -1 : back ? 0 : static_cast<double>(g_busy_est_ns - busy_then) / 1e9 / took;
+        e.thread = (g_refresh_s - refreshing) / took + g_game_part;
+        e.made = g_ticks.shown >= made_then ? static_cast<double>(g_ticks.shown - made_then) / took : 0;
+        e.nothing = back || g_unseen.load(std::memory_order_relaxed) || within(g_stalled, took), e.excused = within(g_excused_until, took), e.building = programs_building();
+        if (tire) e.lost = 0.2 * took * e.full, e.gap = 1, e.card = 1, e.nothing = e.excused = false;
+        start(vblank, now);
+        const double before = g_allowance.limit();
+        g_allowance.next(e);
+        const double limit = g_allowance.limit();
+        if ((limit < before && limit <= 0) || (*g_allowance.why() && seconds(now - told) > 5))
+            told = now, std::fprintf(stderr, "[mid] the game lost %.1f vblanks in %.2f s with %.0f pictures in between a second, the graphics card busy %.0f%%, the drawing thread %.0f%%: %s; %s (%.0f a second at most, before %.0f)\n", e.lost, took, e.made,
+                                     e.card * 100, e.thread * 100, g_allowance.why(), limit < before ? limit <= 0 ? "none for a moment" : "fewer" : "as many as before", limit, before);
+        if (limit <= 0 && !g_resting) g_resting = true, forget();
+        else if (limit > 0 && g_resting) g_resting = false, forget(), std::fprintf(stderr, "[mid] pictures in between again\n");
+        return g_resting;
     }
-    bool stopped(std::chrono::steady_clock::time_point now) {
-        const auto seconds = [](auto d) { return std::chrono::duration<double>(d).count(); };
-        if (seconds(now - last) > 600 && times < 2) times = 0;   // (long ago: a place that was slow once)
-        if (!programs_building() && ++times >= 3) g_gave_up = true, std::fprintf(stderr, "[mid] the third time: no pictures in between until the next start\n");   // (not while the versions of the draw program are being built: the plain one takes the card longer)
-        g_resting = true, last = now, until = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(rest)), rest = std::min(rest * 2, 300.0);
-        forget();
-        return true;
-    }
+    void start(double vblank, std::chrono::steady_clock::time_point now) { since = now, from = vblank, gap = 0, refreshing = g_refresh_s, busy_then = g_busy_est_ns, made_then = g_ticks.shown; }
 } g_governor;
 std::atomic<int> g_unfinished{0};   // refreshes the graphics chip has not finished
 void refresh_done() { --g_unfinished; }
@@ -17136,15 +17099,12 @@ void game_part(std::chrono::steady_clock::time_point now) {
 bool on_picture(const DisplaySource &src, double vblank) {
     const auto now = std::chrono::steady_clock::now();
     if (src.fbp != g_fbp) game_part(now);
-    if (!g_by_frames && !g_often && g_governor.stop(vblank, now)) return false;
+    if (!g_by_frames && !g_often && g_governor.none(vblank, now)) return false;
     make_buffers();
-    const bool fresh = g_v_time == std::chrono::steady_clock::time_point{} || std::fabs(vblank_at(now) - (vblank - g_room)) > 4;
+    const bool fresh = g_pulse.lost(vblank - g_room, now, game_hz());
     const double behind = fresh ? g_room : vblank - vblank_at(now);
-    if (fresh) g_v = vblank - g_room, g_v_time = now, g_next_time = now;
-    else {
-        const double off = vblank - g_room - vblank_at(now);
-        g_v = vblank_at(now) + std::clamp(off * 0.1, -0.1, 0.05), g_v_time = now;   // (further behind sooner than nearer: a refresh whose pairs are not there stands still)
-    }
+    if (fresh) g_pulse.set(vblank - g_room, now), g_next_time = now, g_reached = vblank - g_room;
+    else g_pulse.seen(vblank - g_room, now, game_hz());
     if (src.fbp != g_fbp) {
         static const bool old_room = os::env("PS2_MID_ROOM") == "old";   // (tests: as in 1.0.14)
         const double need = g_need.exchange(0.0f, std::memory_order_relaxed);
@@ -17248,6 +17208,7 @@ void refresh(double v) {   // the screen at vblank v
     if (s.pairs && !s.pairs->state.load(std::memory_order_acquire)) ++g_ticks.early;
     double p = pairs ? std::clamp((v - s.at) / std::max(0.5, length), 0.0, 1.0) : 0.0;
     const auto t0 = std::chrono::steady_clock::now();
+    if (pairs && pairs->still && pairs->own_ahead.empty()) p = 0;   // (nothing moves: it is in memory as it is. The game's pause sends its whole background anew for each picture, and each refresh did too)
     // Up to half the way X's shapes go to where Y has them, then Y's come from where X had them: what is in only one of the two pictures (an effect that
     // begins, a model that jumped) changes in the middle.
     const bool own = pairs && g_has_before && g_before.target == s.src.fbp && g_before.ops == pairs->x;
@@ -17322,8 +17283,17 @@ void tick(double seen) {
     if (seen - g_spans.back().at >= 12) return;   // (a picture that stays: the game shows it itself, on_picture)
     const auto now = std::chrono::steady_clock::now();
     // (made a little before it is due and held until then: the refreshes leave evenly, whatever the game is sending)
-    const auto lead = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min(0.005, 0.3 / g_hz)));
+    const auto lead = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::min({0.005, 0.3 / g_hz, g_lead_s.load(std::memory_order_relaxed) + 0.0003})));   // (no longer before than it takes: the thread waits for the rest of the time, and the game may need it)
     if (now < g_next_time - lead) return;
+    static std::chrono::steady_clock::time_point before{};
+    // The game's pause takes the picture back in twenty pieces, its menu in fifty, and the game waits for each of them: with a refresh between any two that was a tenth of a second each time, and half a second in a talk
+    // of many people (until 2026-12-31). They wait until it has them all: that is when its vblank is over, for a quarter of a second at most.
+    if (g_hold_pieces >= 2 && g_hold_vblank == g_seen_frame.load(std::memory_order_relaxed) && now - g_hold_from < std::chrono::milliseconds(250)) return;
+    if (now < g_hold_until && now - before < std::chrono::milliseconds(50)) return;   // (one piece: there may be more)
+    if (const double most = g_allowance.limit(); most > 0 && most < g_hz) {   // (no more than this PC has room for beside the game)
+        const auto due = before + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1 / most));
+        if (now < due - lead) { g_next_time = std::max(g_next_time, due); return; }
+    }
     const auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(1.0 / g_hz));
     if (!g_cut && !between_batches() && now - g_next_time < std::chrono::milliseconds(reads_itself() ? 30 : 5)) { g_waits = true; return; }
     g_waits = false;
@@ -17331,9 +17301,22 @@ void tick(double seen) {
     wgpuInstanceProcessEvents(g_instance);
     if (g_unfinished >= 2) { while (g_next_time <= now) g_next_time += step, ++g_ticks.held; return; }   // (the chip is behind: more would only make it later)
     if (now - g_next_time > 3 * step) g_next_time = now;
-    g_due = g_next_time;
-    refresh(vblank_at(g_next_time));
+    // (what is shown is the moment at which it will be on the screen: when it was due, or as soon as it can be ready)
+    g_begun = before = now;
+    g_due = std::max({g_due, g_next_time, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(g_lead_s.load(std::memory_order_relaxed)))});
+    refresh(g_reached = std::max(g_reached, vblank_at(g_due)));   // (each looks ahead to when it is due: where the clock goes slower just then, the next one would be a hair before it)
     g_next_time += step;
+    // What does not move costs next to nothing: in the game's pause there were 200 a second where there are 90 in the scene, and the number and the card's load went up and down with every press of the button. It keeps
+    // the pace that they had.
+    {
+        static double usual = 0;
+        static std::chrono::steady_clock::time_point last{};
+        const Pairing *const q = g_spans.empty() || !g_spans.front().pairs || g_spans.front().pairs->state.load(std::memory_order_acquire) != 1 ? nullptr : g_spans.front().pairs.get();
+        const double gap = std::chrono::duration<double>(now - last).count();
+        last = now;
+        if (q && !q->still) { if (gap > 0.0005 && gap < 0.05) usual = usual > 0 ? usual * (gap > usual ? 1.01 : 0.99) : gap; }   // (the middle one: a few slow ones as the scene changes say nothing)
+        else if (usual > 0) g_next_time = std::max(g_next_time, now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(usual)) - std::chrono::microseconds(100));
+    }
     // the game's own drawing always gets the time it needs: a PC that cannot make them all shows fewer, and the game keeps its speed
     // (at most 60 ms: a wait of half a second for the screen is not the drawing's)
     // (how much of this thread's time the game's own drawing takes is known: what it does not need goes to the refreshes)
@@ -17344,7 +17327,6 @@ void tick(double seen) {
     double part = std::clamp(0.92 - g_game_part * 1.15, 0.34, 0.95);
     // Where all that are wanted have room beside the game, and up to 60 a second in any case, half the time a refresh took is rest enough: with more of it one in ten of the 60 was left out, on a PC with time to spare
     if (g_hz <= 60.5 || each * g_hz + g_game_part < 0.9) part = std::max(part, 2.0 / 3);
-    part = std::min(g_most_part, part);
     const auto rest = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(std::chrono::duration<double>(took).count() * (1 - part) / part));
     if (const auto after = std::chrono::steady_clock::now(), due = after + std::min<std::chrono::steady_clock::duration>(rest, std::chrono::milliseconds(60)); g_next_time < due) {   // (the wait until it was due counts too: it is as much of this thread's time)
         while (g_next_time < due) g_next_time += step, ++g_ticks.held;
@@ -17361,7 +17343,7 @@ void stress() {
 }
 int wait_ms(int timeout) {   // how long the drawing thread may sleep
     if (g_hz <= 0 || g_by_frames || g_often || g_spans.empty() || static_cast<double>(g_seen_frame.load(std::memory_order_relaxed)) - g_spans.back().at >= 12) return timeout;   // (none is due: tick)
-    const double left = std::chrono::duration<double, std::milli>(g_next_time - std::chrono::steady_clock::now()).count() - std::min(5.0, 300.0 / g_hz);
+    const double left = std::chrono::duration<double, std::milli>(g_next_time - std::chrono::steady_clock::now()).count() - std::min({5.0, 300.0 / g_hz, g_lead_s.load(std::memory_order_relaxed) * 1000 + 0.3});
     return std::clamp(static_cast<int>(left), g_waits ? 1 : 0, std::max(timeout, g_waits ? 1 : 0));
 }
 }  // namespace mid
@@ -18834,16 +18816,29 @@ bool mid_switch() {
     const int hz = g_mid_want.exchange(-1, std::memory_order_relaxed);
     if (hz < 0 || hz == static_cast<int>(mid::g_hz)) return false;
     submit(), post::drain();
-    mid::forget(), mid::g_governor = {}, mid::g_resting = false, mid::g_gave_up = false;
-    mid::g_hz = hz, mid::g_on = hz > 0, mesh::want(mid::g_on), mid::g_most_part = 0.95;
+    mid::forget(), mid::g_governor = {}, mid::g_resting = false;
+    mid::g_hz = hz, mid::g_on = hz > 0, mesh::want(mid::g_on), mid::g_allowance = {};
+    if (mid::g_on) keep_timers();
     if (!mid::g_on) mesh::ended();
     std::fprintf(stderr, "[mid] %s at frame %llu\n", hz ? "pictures in between on" : "pictures in between off", static_cast<unsigned long long>(g_seen_frame.load(std::memory_order_relaxed)));
     return true;
 }
 void mid_corner(const Vertex &v) { if (mid::noting() && !mid::g_again) mid::note_corner(v); }
 double mid_refreshing() { return mid::g_refresh_s; }
+void mid_excuse(double seconds, bool anew) {
+    const long long until = mid::steady_ns() + static_cast<long long>(seconds * 1e9);
+    if (anew || until > mid::g_excused_until.load(std::memory_order_relaxed)) mid::g_excused_until.store(until, std::memory_order_relaxed);
+}
+void mid_seen(bool seen) { mid::g_unseen.store(!seen, std::memory_order_relaxed); }
+bool mid_excused(double seconds) { return mid::excused(seconds); }
+std::uint64_t mid_shown() { return mid::g_ticks.shown; }
 void mid_drew(double seconds) { mid::g_drawing_s += seconds; }
 void mid_tick() { if (mid::g_hz > 0) mid::tick(static_cast<double>(g_seen_frame.load(std::memory_order_relaxed))); }
+void mid_hold() {
+    const auto now = std::chrono::steady_clock::now();
+    if (const std::uint64_t vblank = g_seen_frame.load(std::memory_order_relaxed); vblank != mid::g_hold_vblank) mid::g_hold_vblank = vblank, mid::g_hold_pieces = 0, mid::g_hold_from = now;
+    ++mid::g_hold_pieces, mid::g_hold_until = now + std::chrono::milliseconds(8);
+}
 int mid_wait(int timeout_ms) { return mid::g_hz > 0 ? mid::wait_ms(timeout_ms) : timeout_ms; }
 // (tests) PS2_MID_AT=<frame>:<pictures a second>,...
 void mid_test_switches(std::uint64_t frame) {
@@ -18904,7 +18899,7 @@ void set_scale(std::uint32_t new_scale) {
     drop_stream();
     // the depth round trip's copies stay: each knows its scale, so a read still gives the game its bytes and a put-back at the new scale is refused
 
-    if (new_scale < g_scale) mid::g_more_room = true;
+    if (new_scale != g_scale) mid::g_allowance = {};   // (another load: what there was room for is no measure any more)
     mid::forget();   // (what is kept of the pictures before has the old size)
     g_scale = new_scale;
     ps2::set_video_scale(g_scale);
@@ -19225,7 +19220,7 @@ bool present(const DisplaySource &given) {
         {
             wt::Scope s(wt::kPresent);
             g_pace_again = again;
-            { HeldTime held(kTurn); pace_present(mid::g_in_tick, mid::g_due); }
+            { HeldTime held(kTurn); pace_present(mid::g_in_tick, mid::g_due, mid::g_begun); }
             { HeldTime held(kShowing); surface_present(); }
         }
 #endif

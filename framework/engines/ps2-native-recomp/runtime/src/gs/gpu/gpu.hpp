@@ -52,8 +52,13 @@ void mid_rate(int hz);     // 60 FPS on (60) or off (0) while the game runs: fro
 void mid_corner(const Vertex &v);   // a corner that VU1 made of a model's (gs/mesh.hpp), whether a shape is drawn with it or not
 double mid_refreshing();    // the seconds that the pictures in between took so far, and
 void mid_drew(double seconds);   // those that this thread drew for the game, without them (how much it can give them)
+void mid_excuse(double seconds, bool anew = false);   // what is lost from now on for so long is not because of the pictures in between: a change of the window (anew: for so long and no longer, though it was more)
+void mid_seen(bool seen);          // nor does anything while nobody sees the window
+bool mid_excused(double seconds);  // whether the last so many seconds say nothing (that, or a stall)
+std::uint64_t mid_shown();         // the pictures in between that were shown so far
 void mid_tick();            // PS2_MID=<pictures a second> (prototype): shows a picture when the screen is due one
 int mid_wait(int timeout_ms);
+void mid_hold();            // the game waits for a piece of its picture, and will for the next one: nothing comes in between
 void note_idle(std::uint64_t ns);   // the drawing thread waited that long for something to draw
 void texflush();
 void wait_idle();

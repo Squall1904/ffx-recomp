@@ -61,9 +61,9 @@
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #include <atomic>
-namespace ps2::gs::gpu::mid { extern std::atomic<bool> g_gave_up; std::uint64_t left_out(); }
+namespace ps2::gs::gpu::mid { std::uint64_t left_out(); }
 namespace ps2::gs::gpu { bool card_is_slow(); bool programs_building(); int scale_ahead(); void programs_left(int &left, int &all); void set_hurry(bool on); bool has_picture(); }
-namespace ps2::gs::gpu { void mid_rate(int hz); extern std::atomic<bool> g_world_refused; }
+namespace ps2::gs::gpu { void mid_rate(int hz); void mid_seen(bool seen); void mid_excuse(double seconds, bool anew); bool mid_excused(double seconds); std::uint64_t mid_shown(); extern std::atomic<bool> g_world_refused; }
 
 namespace ps2::gs::gpu {
 void set_detail(bool on);   // gs/gpu/gpu.cpp: the detail look (tests, F7)
@@ -2755,16 +2755,8 @@ void show_notice() {
         read_compile_progress(true);
         if (g_menu.is_open()) menu_paint();
     }
-    static bool no_60_told = false;
-    if (no_60_told && !ps2::gs::gpu::mid::g_gave_up) no_60_told = false, no_60_set(false);   // (tried again at a lower resolution)
-    if (!no_60_told && ps2::gs::gpu::mid::g_gave_up) {   // 60 FPS went off by itself
-        no_60_told = true;
-        no_60_set(true);
-        g_note_text = keymap::tr("60 FPS turned off: this PC could not keep up (try a lower resolution)",
-                                 "60 FPS desligados: este PC n\xC3\xA3o acompanhava (experimenta uma resolu\xC3\xA7\xC3\xA3o mais baixa)");
-        g_note_until = SDL_GetTicks() + 10000;
-        menu_paint(false);
-    }
+    static const bool told_before = (no_60_set(false), true);   // (until 1.0.17 they went off by themselves, and that was kept)
+    (void)told_before;
     if (!g_note_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_note_until) >= 0) {
         g_note_text.clear();
         if (!g_menu.is_open()) menu_paint(false);
@@ -2929,6 +2921,15 @@ void poll() {
         }
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && g_overlay_on)
             menu_paint();  // the panel for the new size
+        if (e.type == SDL_WINDOWEVENT && g_gpu_present) {   // (a PC that changes windows is slow for a moment, and that says nothing about the pictures in between or the resolution)
+            switch (e.window.event) {
+            case SDL_WINDOWEVENT_MINIMIZED: case SDL_WINDOWEVENT_HIDDEN: ps2::gs::gpu::mid_seen(false); break;
+            case SDL_WINDOWEVENT_FOCUS_LOST: ps2::gs::gpu::mid_excuse(10, false); break;   // (not for good: who plays with a controller may have another window in front)
+            case SDL_WINDOWEVENT_FOCUS_GAINED: case SDL_WINDOWEVENT_RESTORED: case SDL_WINDOWEVENT_SHOWN: ps2::gs::gpu::mid_seen(true), ps2::gs::gpu::mid_excuse(2, true); break;   // (back: the number is the one of before, and it may go up at once)
+            case SDL_WINDOWEVENT_SIZE_CHANGED: case SDL_WINDOWEVENT_MAXIMIZED: case SDL_WINDOWEVENT_DISPLAY_CHANGED: ps2::gs::gpu::mid_excuse(4, false); break;
+            default: break;
+            }
+        }
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_focus_gained_ticks = SDL_GetTicks();
@@ -3552,12 +3553,15 @@ void auto_lower(double pictures_per_s, double busy_pct, bool measured) {
 // takes it away. Not while the draw programs are being built. A resolution the player chose gets the note.
 void room_second(double seconds, std::uint64_t vblanks, double gpu_ms) {
     static int tight = 0, good = 0;
-    static std::uint64_t left = 0;
+    static std::uint64_t left = 0, shown = 0;
     static bool done = false;
     static const double test = std::atof(ps2::os::env("PS2_ROOM_TEST").c_str());   // tests: 1, every second counts as one without room; more, as on a card that many times slower
     if (test > 1) gpu_ms *= test;
     const std::uint64_t out = ps2::gs::gpu::mid::left_out(), more = out >= left ? out - left : 0;
     left = out;
+    const std::uint64_t all = ps2::gs::gpu::mid_shown(), made = all >= shown ? all - shown : 0;
+    shown = all;
+    if (test != 1 && (ps2::gs::gpu::mid_excused(seconds) || static_cast<double>(made) > 62 * seconds)) return;   // (it says nothing: a stall, a change of the window. Or there are more than 60 in between: they fill what is left of the card, and are the first to go)
     if (done || g_scale_locked || seconds > 3 || ps2::gs::gpu::programs_building()) return;
     const int now = static_cast<int>(ps2::video_scale()), to = now - 1;
     const bool late = static_cast<double>(vblanks) < 0.97 * static_cast<double>(ps2::refresh_rate()) * seconds || (test > 1 && gpu_ms > 1000.0 * seconds), uneven = g_fps_now > 0 && g_fps_now <= 60 && static_cast<double>(more) > 7.5 * seconds;   // (of more than 60 some are always left out)

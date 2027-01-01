@@ -230,6 +230,12 @@ if(NOT EMSCRIPTEN)
     # which light of a swarm is which in two pictures, with made-up swarms: ninja ps2swarmtest
     add_executable(ps2swarmtest EXCLUDE_FROM_ALL tests/swarm.cpp)
     target_include_directories(ps2swarmtest PRIVATE runtime/src)
+    # the clock of the pictures in between, with made-up vblanks: ninja ps2pulsetest
+    add_executable(ps2pulsetest EXCLUDE_FROM_ALL tests/pulse.cpp)
+    target_include_directories(ps2pulsetest PRIVATE runtime/src)
+    # how many pictures in between a PC can make, with made-up PCs: ninja ps2allowancetest
+    add_executable(ps2allowancetest EXCLUDE_FROM_ALL tests/allowance.cpp)
+    target_include_directories(ps2allowancetest PRIVATE runtime/src)
     # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
     add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
     target_include_directories(ps2displaylinestest PRIVATE runtime/src)

@@ -2548,6 +2548,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);
             g_downloads.fetch_add(1);
             queue::notify(g_downloads);
+#ifdef PS2_GPU
+            if (gpu_on()) gpu::mid_hold();
+#endif
             break;
         }
         case queue::kDownloadTrip: {

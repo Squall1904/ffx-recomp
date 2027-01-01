@@ -3146,7 +3146,7 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                 {T(L"Cancel", L"Cancelar"), nullptr, kText, ch}};
             if (g_ask60 >= 0) {
                 c3[0].note = note60, c3[0].note_c = g_ask60 ? kGood : kValue;
-                c3[1].note = T(L"The game may run slowly. The extra pictures stop by themselves if it does.", L"O jogo pode ficar lento. Se ficar, as imagens extra param sozinhas."), c3[1].note_c = kDanger;
+                c3[1].note = T(L"The game may run slowly. There are fewer extra pictures if it does.", L"O jogo pode ficar lento. Se ficar, há menos imagens extra."), c3[1].note_c = kDanger;
             }
             wchar_t made[120] = L"";
             if (g_ask_all) {
