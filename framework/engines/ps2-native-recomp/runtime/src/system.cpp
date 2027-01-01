@@ -381,7 +381,9 @@ void time_frames() {
 // and every frame, so an option changed in the menu takes effect on the next picture. Flag 0: the picture is wide, 1 in 16:9 and 2 in 16:10 (a
 // game's widescreen patch, switched by the picture shape).
 constexpr std::uint32_t kHostFlags = 0x00010000u;
-std::atomic<bool> g_host_flags[4] = {false, [] { const char *v = std::getenv("PS2_HOST_FLAG1"); return v && *v && *v != '0'; }(), [] { const char *v = std::getenv("PS2_HOST_FLAG2"); return v && *v && *v != '0'; }(), [] { const char *v = std::getenv("PS2_HOST_FLAG3"); return v && *v && *v != '0'; }()};
+std::atomic<bool> g_host_flags[5] = {false, [] { const char *v = std::getenv("PS2_HOST_FLAG1"); return v && *v && *v != '0'; }(), [] { const char *v = std::getenv("PS2_HOST_FLAG2"); return v && *v && *v != '0'; }(), [] { const char *v = std::getenv("PS2_HOST_FLAG3"); return v && *v && *v != '0'; }(),
+    // 4: the detailed models (models.cpp, PS2_DETAILED); only the runtime asks for it, the game's memory has other things in its place
+    [] { const char *v = std::getenv("PS2_DETAILED"); return v && *v && *v != '0'; }()};
 std::atomic<bool> g_host_flag_used[4] = {false, true, false, std::getenv("PS2_HOST_FLAG3") != nullptr};  // flags 2 and 3 are written only once something switched them (2, PS2_HOST_FLAG2: Skip films, for the window only)
 // 16:9, what a game needs beyond its switched instructions: PS2_WIDE_RULES=<file> (the game's assets/widescreen/rules.txt). One rule a line, # for
 // a note, numbers as 0x.. or not. They are those of 16:9: in 16:10 the picture goes on beyond the console's by 3/5 of that (51 points at each side, not 85), and
@@ -2435,12 +2437,12 @@ void browser_yield() {}
 
 std::uint64_t frames_run() { return g_frames; }
 void set_host_flag(int n, bool on) {
-    if (n < 1 || n >= 4) return;
+    if (n < 1 || n > 4) return;
     g_host_flags[n].store(on, std::memory_order_relaxed);
-    g_host_flag_used[n].store(true, std::memory_order_relaxed);
+    if (n < 4) g_host_flag_used[n].store(true, std::memory_order_relaxed);
     std::fprintf(stderr, "[options] host flag %d %s\n", n, on ? "on" : "off");
 }
-bool host_flag(int n) { return n >= 1 && n < 4 && g_host_flags[n].load(std::memory_order_relaxed); }
+bool host_flag(int n) { return n >= 1 && n <= 4 && g_host_flags[n].load(std::memory_order_relaxed); }
 bool tutorial_up() { return windows::g_tutorial_up.load(std::memory_order_relaxed); }
 bool tutorial_shown() { return windows::g_tutorial_shown.load(std::memory_order_relaxed); }
 std::uint32_t tutorial_serial() { return windows::g_tutorial_serial.load(std::memory_order_relaxed); }

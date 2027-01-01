@@ -120,3 +120,8 @@
 002D6F70 hook
 00163160 hook
 00253780 hook
+# The main characters drawn with their detailed models (runtime/src/models.cpp). In the routine that draws the figures (0010CA88), s0 the figure: where its cloth is about to move, where its skin was just moved, and where it is about to be put into the
+# list for the graphics side.
+0010CC48 hook
+0010CC50 hook
+0010CF38 hook

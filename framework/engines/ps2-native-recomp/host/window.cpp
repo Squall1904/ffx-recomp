@@ -300,19 +300,25 @@ void load_game_options() {
         const int got = std::sscanf(parts[0].c_str(), "%15s %63s %63s %15s %15s", kind, first, second, more[0], more[1]);
         GameOption o;
         o.casual = std::string(kind) == "cheat";
-        for (const std::string word : more) o.r3 = o.r3 || word == "R3", o.casual = o.casual && word != "normal";
+        bool here = true;
+        for (const std::string word : more) {
+            o.r3 = o.r3 || word == "R3", o.casual = o.casual && word != "normal";
+            if (word.find('-') != std::string::npos) here = word == ps2::os::env("PS2_DISC_SERIAL");   // (only for that disc)
+        }
+        if (!here) continue;
         if (got >= 3 && std::string(kind) == "cheat") o.cheat = true, o.name = first, o.key = second;
         else if (got >= 3 && std::string(kind) == "flag") o.flag = std::atoi(first), o.key = second;
         else if (got >= 2 && std::string(kind) == "voices") o.voices = true, o.key = first;
         else if (got >= 2 && std::string(kind) == "bonus") o.bonus = true, o.key = first;
         if ((o.voices || o.bonus) && !ps2::voices::offered()) continue;   // (no disc to take them from)
-        if ((!o.cheat && !o.voices && !o.bonus && (o.flag < 1 || o.flag > 3)) || parts.size() < 3) {
+        if ((!o.cheat && !o.voices && !o.bonus && (o.flag < 1 || o.flag > 4)) || parts.size() < 3) {
             std::fprintf(stderr, "[options] line not understood: %s\n", line.c_str());
             continue;
         }
         o.en = parts[1];
         o.pt = parts[2];
         if (parts.size() >= 5) o.note_en = parts[3], o.note_pt = parts[4];
+        if (o.flag == 4 && g_keys.detailed_models && ps2::os::env("PS2_DETAILED").empty()) ps2::set_host_flag(4, true);
         g_options_list.push_back(o);
     }
     std::fprintf(stderr, "[options] %zu game options for the quick menu (%s)\n", g_options_list.size(), path.c_str());

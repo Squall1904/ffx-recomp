@@ -79,6 +79,7 @@ else()
         runtime/src/cop.cpp
         runtime/src/disc.cpp
         runtime/src/voices.cpp
+        runtime/src/models.cpp
         runtime/src/disc_folder.cpp
         runtime/src/disc_bundle.cpp
         runtime/src/dmac.cpp

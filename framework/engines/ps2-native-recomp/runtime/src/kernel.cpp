@@ -250,7 +250,7 @@ void publish_routine() {
 }
 
 std::uint32_t run_guest(Cpu &c, Routine kind, std::uint32_t number, std::uint32_t address, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2,
-                        std::uint32_t gp, std::uint32_t a3 = 0) {
+                        std::uint32_t gp, std::uint32_t a3 = 0, std::uint32_t stack = 0) {
     ThreadContext saved;
     save_context(c, saved);
     const bool nested = g_in_handler;
@@ -262,7 +262,7 @@ std::uint32_t run_guest(Cpu &c, Routine kind, std::uint32_t number, std::uint32_
     c.r[6].sd[0] = static_cast<std::int32_t>(a2);
     c.r[7].sd[0] = static_cast<std::int32_t>(a3);
     if (gp) c.r[28].sd[0] = static_cast<std::int32_t>(gp);
-    c.r[29].sd[0] = static_cast<std::int32_t>(kKernelStackTop - (nested ? 0x4000u : 0u));
+    c.r[29].sd[0] = static_cast<std::int32_t>(stack ? stack : kKernelStackTop - (nested ? 0x4000u : 0u));
     c.r[31].sd[0] = static_cast<std::int32_t>(kHandlerReturn);
     c.pc = address;
     g_guest_calls.push_back({address, kind, number, now(), frame_count()});
@@ -1561,6 +1561,13 @@ void state(ps2::state::Stream &s) {
         g_pace_held = 0;
         for (const auto &[id, t] : g_threads) g_pace_held += t.wait == kWaitPace;
     }
+}
+
+std::uint32_t call_game(Cpu &c, std::uint32_t address, std::uint32_t stack, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2) {
+    const Vu0Regs vu0 = c.vu0;
+    const std::uint32_t result = run_guest(c, Routine::kSyscall, 0, address, a0, a1, a2, 0, 0, stack);
+    c.vu0 = vu0;
+    return result;
 }
 
 }
