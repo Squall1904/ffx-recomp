@@ -39,10 +39,10 @@ namespace {
 constexpr std::uint32_t kCloth = 0x0010CC48, kPosed = 0x0010CC50, kDrawn = 0x0010CF38;   // in the routine that draws the figures: the cloth of each one is about to move (s0); each one's skin was just moved (s0); each one is about to be drawn (s0)
 constexpr std::uint32_t kMapFile = 0x00100FF0, kInitBones = 0x001008D8, kTextures = 0x001177C0, kImageBase = 0x0010D380, kClutBase = 0x0010D3A8, kClothStep = 0x00114BA0, kClothReset = 0x00114738, kInitHeap = 0x0011BD90;
 constexpr std::uint32_t kHeap = 0x00580448, kHeapSize = 24;
-constexpr std::uint32_t kList = 280, kDetailed = 11773, kStep = 5;   // the sector of the list of files; the first detailed model in it, and from one to the next
-constexpr int kFigures = 8;
+constexpr std::uint32_t kList = 280, kDetailed = 11773, kStep = 5;   // the sector of the list of files; the first detailed model in it (Tidus to Seymour, then Yuna and Seymour as they are dressed for the wedding), and from one to the next
+constexpr int kFigures = 10;
 
-constexpr std::uint32_t kRecord = 0x840, kRoom = kFarSize / kFigures, kStack = 0x8000;
+constexpr std::uint32_t kRecord = 0x840, kRoom = kFarSize / 16, kStack = 0x8000;
 constexpr std::uint32_t kPictures = 0x0078D398, kAnimated = 0x708, kSlot = 0x70C;   // the slots of the figures' changing pictures; of a record: the list of its pictures, its slot
 constexpr std::uint32_t kClothTimes = 0x81C, kClothFlags = 0x828, kTalks = 0x4E0, kFlags = 0x1A0, kParts = 0x1C8, kHeader = 0x1CC, kParamAt = 0x1D0, kBones = 0x320, kBone = 0x140, kMatrix = 0x90, kRotation = 0xF0, kPlace = 0x100;
 struct Span { std::uint32_t at, size; };
@@ -137,11 +137,16 @@ struct Face {
     std::vector<Look> looks;
     std::vector<Shown> shown;                        // for each picture of the simple figure's
     bool mouths;                                     // the pictures have the mouth too (a smile)
+    std::uint16_t whose = 0;                         // the same face on another model: the movements are for that one, of so many bones, and there the bones above are these
+    std::vector<std::uint16_t> bones_there{}, around_there{};
+    const std::vector<std::uint16_t> &read_bones() const { return whose ? bones_there : bones; }
+    const std::vector<std::uint16_t> &read_around() const { return whose ? around_there : around; }
 };
 struct Kind {
     std::uint16_t bones, simple;   // of the detailed model, of the simple one
     std::vector<Finger> fingers;
     Face face;
+    std::uint16_t id = 0;          // the game's number of the figure
 };
 const Kind *kind(int figure) {
     static const Kind tidus{217, 136, {{17, 23, 18, 19}, {17, 33, 18, 19}, {17, 28, 20, 21}, {17, 38, 20, 21}, {17, 43, 22, 0}, {63, 79, 44, 45}, {63, 69, 44, 45}, {63, 84, 46, 47}, {63, 74, 46, 47}, {63, 89, 48, 0}}, {{104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115}, 104, 105, 113, {{4598, 361048, 20, 200}, {4021, 445816, 0, 179}, {2581, 565832, 1300, 200}},
@@ -197,9 +202,29 @@ const Kind *kind(int figure) {
         // shut, stern, smiling
         {{1628, 364232, 116}, {4310, 885368, 800}, {4310, 682608, 404}},
         {{-1, 0, true}, {0, 1, true}, {1, 0.6f, false}, {2, 0.7f, false}}, true}};
-    static const Kind *const all[kFigures] = {&tidus, &yuna, &auron, &kimahri, &wakka, &lulu, &rikku, &seymour};
+    // Dressed for the wedding: other skeletons, but the faces are the same ones, bone for bone. The simple figures only blink.
+    const auto blinks = [](Face f, std::uint16_t whose, std::vector<std::uint16_t> there, std::vector<std::uint16_t> around_there) {
+        f.looks.resize(1), f.shown = {{-1, 0, true}, {0, 1, true}}, f.mouths = false;
+        f.whose = whose, f.bones_there = std::move(there), f.around_there = std::move(around_there);
+        return f;
+    };
+    static const Kind bride{278, 197, {{21, 27, 24, 25}, {21, 42, 24, 25}, {21, 32, 22, 23}, {21, 37, 22, 23}, {21, 47, 26, 0}, {67, 78, 49, 50}, {67, 93, 49, 50}, {67, 83, 47, 48}, {67, 88, 47, 48}, {67, 73, 51, 0}},
+        blinks({{109, 110, 114, 115, 116, 117}, 109, 110, 117, yuna.face.talks, {118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 128, 129, 131, 133, 134}, 129, 134, yuna.face.looks, {}, false}, yuna.bones,
+               {103, 104, 109, 110, 111, 112}, {115, 116, 117, 118, 119, 120, 121, 122, 123, 126, 127, 128, 130, 132, 133}), 43};
+    static const Kind groom{220, 141, {{129, 135, 92, 93}, {129, 140, 92, 93}, {129, 145, 94, 95}, {129, 150, 94, 95}, {129, 155, 91, 0}, {175, 181, 119, 120}, {175, 186, 119, 120}, {175, 191, 117, 118}, {175, 196, 117, 118}, {175, 201, 121, 0}},
+        blinks({{83, 84, 88, 104, 105, 106, 107}, 83, 84, 105, seymour.face.talks, {89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 108, 109}, 100, 103, seymour.face.looks, {}, false}, seymour.bones,
+               {99, 103, 102, 118, 119, 120, 121}, {105, 106, 107, 108, 109, 110, 111, 112, 113, 124, 125, 114, 115, 116, 117, 122, 123}), 44};
+    static const Kind *const all[kFigures] = {&tidus, &yuna, &auron, &kimahri, &wakka, &lulu, &rikku, &seymour, &bride, &groom};
     return figure >= 0 && figure < kFigures ? all[figure] : nullptr;
 }
+
+std::uint16_t id_of(int figure) { const Kind *k = kind(figure); return k && k->id ? k->id : static_cast<std::uint16_t>(figure + 1); }
+int with_id(std::uint16_t id) {
+    for (int f = 0; f < kFigures; ++f)
+        if (id_of(f) == id) return f;
+    return -1;
+}
+int named(char c) { return c == 'b' ? 8 : c == 'g' ? 9 : c >= '1' && c <= '8' ? c - '1' : -1; }   // in the options: 1 to 8, b and g for the two of the wedding
 
 using Nine = std::array<float, 9>;   // a bone under its parent: turns in degrees, place, size
 struct Mouths {                      // a piece of a talk: every picture of it, every bone of the mouth, and how far it is open (0 to 1)
@@ -239,7 +264,7 @@ unsigned wanted() {
         unsigned m = 0;
         if (const char *s = std::getenv("PS2_DETAILED"))
             for (const char *p = s; *p; ++p)
-                if (*p >= '1' && *p <= '0' + kFigures) m |= 1u << (*p - '1');
+                if (const int f = named(*p); f >= 0) m |= 1u << f;
         return m ? m : (1u << kFigures) - 1;   // none named: all of them, once the option is on
     }();
     return host_flag(4) ? mask : 0;
@@ -267,7 +292,7 @@ std::vector<std::uint8_t> file(std::uint32_t k) {
     if ((a >> 22 & 3) != 1) return raw;
     std::uint32_t size = 0;
     std::memcpy(&size, raw.data() + 1, 4);
-    if ((raw[0] != 1 && raw[0] != 2) || size > kRoom / 2) return {};
+    if ((raw[0] != 1 && raw[0] != 2) || size > 2u << 20) return {};
     std::vector<std::uint8_t> out;
     out.reserve(size + 0x10000);
     const auto left = [&](std::size_t i, std::size_t n) { return i + n <= raw.size(); };
@@ -339,7 +364,7 @@ std::vector<std::vector<Nine>> piece(const Talk &w, const std::vector<std::uint1
 }
 Mouths talk(const Talk &w, const Face &face, const std::vector<Nine> &shut, std::uint16_t bones) {
     Mouths r;
-    r.pictures = piece(w, face.bones, shut, bones);
+    r.pictures = piece(w, face.read_bones(), shut, face.whose ? face.whose : bones);
     if (r.pictures.empty()) return r;
     const auto index = [&](std::uint16_t b) { return static_cast<std::size_t>(std::find(face.bones.begin(), face.bones.end(), b) - face.bones.begin()); };
     const std::size_t jaw = index(face.jaw), lower = index(face.lower), upper = index(face.upper);
@@ -401,7 +426,7 @@ bool build(Cpu &c, int figure, std::uint32_t simple) {
         std::memcpy(&t, data.data() + tables + i * 4, 4);
         std::uint16_t h[2];
         std::memcpy(h, data.data() + t, 4);
-        if (h[0] != figure + 1 || h[1] != k.simple) continue;
+        if (h[0] != id_of(figure) || h[1] != k.simple) continue;
         for (std::uint16_t b = 0; b < h[1]; ++b) {
             std::uint16_t to = 0;
             std::memcpy(&to, data.data() + t + 8 + b * 2, 2);
@@ -419,6 +444,11 @@ bool build(Cpu &c, int figure, std::uint32_t simple) {
         }
         s.rest[b] = t;
     }
+    // The simple heads dressed for the wedding have a jaw too, but in another place: there the mouth, with all that hangs on it, does not follow the table
+    for (std::uint16_t b = 0; k.face.whose && b < s.bones; ++b) {
+        const std::uint16_t up = s.parent[b];
+        if (std::find(k.face.bones.begin(), k.face.bones.end(), b) != k.face.bones.end() || (up < b && s.from[up] == 0xFFFF && std::find(k.face.bones.begin(), k.face.bones.end(), up) != k.face.bones.end())) s.from[b] = 0xFFFF;
+    }
     const auto plain = [&](const std::vector<std::uint16_t> &which) {
         std::vector<Nine> r;
         for (const std::uint16_t b : which) {
@@ -429,11 +459,12 @@ bool build(Cpu &c, int figure, std::uint32_t simple) {
         return r;
     };
     s.mouth.shut = plain(k.face.bones), s.eyes.plain = plain(k.face.around);
+    const std::uint16_t whose = k.face.whose ? k.face.whose : s.bones;
     for (const Look &w : k.face.looks) {
-        auto one = piece({w.file, w.at, w.picture, 1}, k.face.around, s.eyes.plain, s.bones);
+        auto one = piece({w.file, w.at, w.picture, 1}, k.face.read_around(), s.eyes.plain, whose);
         s.eyes.looks.push_back(one.empty() ? s.eyes.plain : std::move(one[0]));
         if (k.face.mouths) {
-            auto mouth = piece({w.file, w.at, w.picture, 1}, k.face.bones, s.mouth.shut, s.bones);
+            auto mouth = piece({w.file, w.at, w.picture, 1}, k.face.read_bones(), s.mouth.shut, whose);
             s.eyes.mouths.push_back(mouth.empty() ? s.mouth.shut : std::move(mouth[0]));
         }
         if (one.empty()) std::fprintf(stderr, "[models] figure %d: no look in file %u\n", figure + 1, w.file);
@@ -740,9 +771,9 @@ void skin(std::uint32_t record, std::uint32_t globals) {
 }
 
 int figure_of(std::uint32_t record) {
-    const std::uint16_t id = rd<std::uint16_t>(record);
-    if (id < 1 || id > kFigures || !(wanted() >> (id - 1) & 1) || !kind(id - 1)) return -1;
-    return rd<std::uint16_t>(rd<std::uint32_t>(record + kHeader) + 0xA) == kind(id - 1)->simple ? id - 1 : -1;   // not the ones that are detailed already
+    const int figure = with_id(rd<std::uint16_t>(record));
+    if (figure < 0 || !(wanted() >> figure & 1)) return -1;
+    return rd<std::uint16_t>(rd<std::uint32_t>(record + kHeader) + 0xA) == kind(figure)->simple ? figure : -1;   // not the ones that are detailed already
 }
 }
 
@@ -759,10 +790,10 @@ bool at(Cpu &c, std::uint32_t pc) {
     g_far = true;
     const std::uint32_t simple = c.r[16].w[0];
     if (pc == kPosed && logging()) {   // who talks, and when
-        static std::array<int, kFigures + 1> was{};
+        static std::array<int, kFigures> was{};
         const std::uint16_t id = rd<std::uint16_t>(simple);
         const int now = rd<std::int8_t>(simple + 0x4E0);
-        if (id <= kFigures && was[id] != now) was[id] = now, std::fprintf(stderr, "[models] figure %u talks: %d (frame %llu)\n", id, now, static_cast<unsigned long long>(frame_count()));
+        if (const int f = with_id(id); f >= 0 && was[static_cast<std::size_t>(f)] != now) was[static_cast<std::size_t>(f)] = now, std::fprintf(stderr, "[models] figure %u talks: %d (frame %llu)\n", id, now, static_cast<unsigned long long>(frame_count()));
     }
     const int figure = figure_of(simple);
     if (figure < 0) return true;
