@@ -592,7 +592,15 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             const std::string v = squash(value);
             if (v == "on" || v == "1" || v == "yes") config.fullscreen = 1;
             else if (v == "off" || v == "0" || v == "no") config.fullscreen = 0;
-            else bad("fullscreen is on or off, ignored");
+            else config.fullscreen = 1;   // (a word of another version: it is what the game starts with)
+            continue;
+        }
+        if (name == "windowsize") {   // 1920x1080, or auto
+            const std::string v = squash(value);
+            int w = 0, h = 0;
+            if (v == "auto") config.window_w = config.window_h = 0;
+            else if (std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240 && w <= 16384 && h <= 16384) config.window_w = w, config.window_h = h;
+            else bad("window_size is a width x a height (1920x1080) or auto, ignored");
             continue;
         }
         if (name == "taa") {

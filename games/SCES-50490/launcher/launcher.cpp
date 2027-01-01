@@ -225,6 +225,7 @@ struct Settings {
     int res = 0;         // the Resolution row: 0 Auto (by the screen), 1 to 4 = 1x to 4x (keys.ini "scale = auto" or the number)
     int text = 2;        // 0 soft, 1 sharp, 2 sharpest
     bool fullscreen = true;
+    int size_w = 0, size_h = 0;   // the Resolution: the window's size (keys.ini "window_size"); 0: auto. The shape goes with it
     bool refresh_note = true;  // the game's note at the start on a 60 Hz screen with the game at 50 Hz (keys.ini "refresh_note"; Advanced)
     bool fps = false;    // the speed box in the game's corner (keys.ini "fps"; the quick menu's "Show FPS")
     bool vram = false;   // the video memory line in the game's corner (keys.ini "vram"; the quick menu's "Show VRAM"; 21/12)
@@ -1135,7 +1136,9 @@ static void load_settings() {
         if (v == "6" || v == "8") g_set.res = kScaleCount;  // 4x
     }
     if (ini_get(k, "sharp2d", v)) g_set.text = v == "soft" ? 0 : v == "sharp" ? 1 : 2;
-    if (ini_get(k, "fullscreen", v)) g_set.fullscreen = v == "on" || v == "1" || v == "yes";
+    g_set.size_w = g_set.size_h = 0;
+    if (ini_get(k, "fullscreen", v)) g_set.fullscreen = !(v == "off" || v == "0" || v == "no");   // (any other word: it is what the game starts with)
+    if (ini_get(k, "windowsize", v)) if (int w = 0, h = 0; std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_set.size_w = w, g_set.size_h = h;
     if (ini_get(k, "fps", v)) g_set.fps = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "vram", v)) g_set.vram = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "vsync", v)) g_set.vsync = v == "off" || v == "0" || v == "no" ? 2 : v == "always" ? 1 : 0;   // ("on" is auto: what 1.0.14 wrote for everybody)
@@ -1213,7 +1216,7 @@ static void save_settings() {
     static const char *const kLook[] = {"crisp", "soft", "sharp"};
     static const char *const kShape[] = {"4:3", "16:9", "16:10", "stretch"};
     static const char *const kText[] = {"soft", "sharp", "sharpest"};
-    std::string k = read_text(keys_path());
+    std::string k = read_text(keys_path()), said;
     const bool smaa = g_set.aa >= 4, edges = !smaa && (g_set.aa & 1), temporal = g_set.aa == 5 || (!smaa && (g_set.aa & 2));
     k = ini_set(k, "look", std::string("look = ") + kLook[g_set.look] + (edges ? "_edges" : ""));
     k = ini_set(k, "taa", std::string("taa = ") + (temporal ? "on" : "off"));
@@ -1222,6 +1225,7 @@ static void save_settings() {
     k = ini_set(k, "scale", g_set.res == 0 ? std::string("scale = auto") : "scale = " + std::to_string(kScales[g_set.res - 1]));
     k = ini_set(k, "sharp2d", std::string("sharp_2d = ") + kText[g_set.text]);
     k = ini_set(k, "fullscreen", std::string("fullscreen = ") + (g_set.fullscreen ? "on" : "off"));
+    if (g_set.size_w || ini_get(k, "windowsize", said)) k = ini_set(k, "windowsize", "window_size = " + (g_set.size_w ? std::to_string(g_set.size_w) + "x" + std::to_string(g_set.size_h) : std::string("auto")));
     k = ini_set(k, "fps", std::string("fps = ") + (g_set.fps ? "on" : "off"));
     k = ini_set(k, "vram", std::string("vram = ") + (g_set.vram ? "on" : "off"));
     k = ini_set(k, "vsync", std::string("vsync = ") + (g_set.vsync == 2 ? "off" : g_set.vsync ? "always" : "on"));

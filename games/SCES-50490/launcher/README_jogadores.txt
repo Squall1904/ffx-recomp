@@ -265,6 +265,9 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 
 What was added or changed in this recomp
 ----------------------------------------
+Next version
+- In a window the game can have a size of your choice (window_size = 1920x1080 in recompdata\savefiles\keys.ini).
+
 1.0.17
 - Steam Deck: the spells and effects are prepared while RecompLauncher sets the game up, and what is still missing is prepared when the game opens, before you play. A
   screen shows how far it is; a button plays at once. Until now this was done while you played, and the game slowed down for it.
