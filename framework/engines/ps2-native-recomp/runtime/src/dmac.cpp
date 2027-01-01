@@ -71,23 +71,29 @@ std::uint8_t *vu_window(std::uint32_t address, bool write) {
     }
 }
 
+// where in g_ram an address of a transfer is (memory.hpp kFarSize)
+std::uint32_t place(std::uint32_t address) {
+    const std::uint32_t p = address & 0x0FFFFFF0u;
+    return g_far && p - kRamSize < kFarSize ? p : address & (kRamSize - 16);
+}
+
 const std::uint8_t *source(std::uint32_t address) {
     if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
     if (const std::uint8_t *vu = vu_window(address, false)) [[unlikely]] return vu;
-    return g_ram + (address & (kRamSize - 16));
+    return g_ram + place(address);
 }
 
 std::uint8_t *target(std::uint32_t address) {
     if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
     if (std::uint8_t *vu = vu_window(address, true)) [[unlikely]] return vu;
-    return g_ram + (address & (kRamSize - 16));
+    return g_ram + place(address);
 }
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
     static std::vector<std::uint8_t> buffer;
     const std::size_t bytes = static_cast<std::size_t>(qwc) * 16;
-    const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : kRamSize - (address & (kRamSize - 16));
+    const std::size_t room = (address & 0x80000000u) ? kScratchpadSize - (address & (kScratchpadSize - 1)) : (place(address) < kRamSize ? kRamSize : kRamSize + kFarSize) - place(address);
     const std::uint8_t *data = source(address);
     if (bytes > room || ch == 9 || ((address & 0x80000000u) == 0 && (address & 0x7FFF0000u) == 0x11000000u)) {  // a VU memory is small: copy by quadword
         buffer.resize(bytes);

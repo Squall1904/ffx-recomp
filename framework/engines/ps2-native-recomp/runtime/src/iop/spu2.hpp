@@ -30,6 +30,9 @@ void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames
 // `voices`: where the program keeps its table of the chip's 48 voices, in the memory of the IOP. `at_once`: no fading (nobody hears this side now).
 enum class Part { kAll, kMusic, kRest };
 void set_part(Part part, std::uint32_t voices, bool at_once);
+// How loud the speech is: the loudest since the last call, of 32767 (0: nobody speaks, or nobody wanted to know: want_speech_level(true) first). What is heard stays the same.
+void want_speech_level(bool on);
+int speech_level();
 int music_level();   // how loud the music that was left out was at most since the last call (kRest), of 32767
 
 }

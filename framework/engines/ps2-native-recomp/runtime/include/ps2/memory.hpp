@@ -19,6 +19,10 @@ extern std::uint8_t *g_live_spr;
 #define PS2_RAM g_live_ram
 #define PS2_SPR g_live_spr
 #else
+// Memory the console never had, right after its own: for what the runtime keeps for itself and the game's routines are to work on (models.cpp). Only there when something asks for it (g_far); otherwise these
+// addresses are the console's memory again, as on the console. It is not in saved states.
+inline constexpr std::uint32_t kFarSize = 32u << 20;
+extern bool g_far;
 extern std::uint8_t g_ram[];
 extern std::uint8_t g_spr[];
 #define PS2_RAM g_ram

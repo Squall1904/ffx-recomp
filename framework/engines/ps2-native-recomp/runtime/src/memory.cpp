@@ -10,7 +10,8 @@
 
 namespace ps2 {
 
-alignas(64) std::uint8_t g_ram[kRamSize + 64];
+alignas(64) std::uint8_t g_ram[kRamSize + kFarSize + 64];
+bool g_far = false;
 alignas(64) std::uint8_t g_spr[kScratchpadSize];
 alignas(64) std::uint8_t g_vu0_code[4096];
 alignas(64) std::uint8_t g_vu0_mem[4096];
@@ -163,7 +164,7 @@ Target resolve(std::uint32_t a) {
     ++hw::g_slow_seq;
     if ((a >> 14) == (kScratchpadBase >> 14)) return {Region::Scratchpad, g_spr + (a & (kScratchpadSize - 1)), a};
     const std::uint32_t p = physical(a);
-    if (p < 0x10000000u) return {Region::Ram, g_ram + (p & (kRamSize - 1)), p};
+    if (p < 0x10000000u) return {Region::Ram, g_ram + (g_far && p - kRamSize < kFarSize ? p : p & (kRamSize - 1)), p};
     if (p >= 0x11000000u && p < 0x11010000u) {
         if (std::uint8_t *host = vu_memory(p)) {
             // VU1 runs on its own thread beside the emulation: what the game wrote to it with the VIF1 must have landed before it
@@ -269,7 +270,7 @@ constexpr std::uint32_t kIpuBase = 0x10002000u;  // the IPU registers, 0x1000200
 //  - RAM through a mirror: the inline path in memory.hpp only takes the first 32 MB at their own address; the same memory seen at
 //    0x20000000 / 0x30000000 (uncached), 0x80000000 / 0xA0000000 and so on comes here.
 //  - IPU registers, 32 and 64 bits: hw.cpp hands them to ipu::read32 / ipu::write32 after checks that no IPU address passes.
-inline std::uint8_t *ram_mirror(std::uint32_t p) { return p < 0x10000000u ? g_ram + (p & (kRamSize - 1)) : nullptr; }
+inline std::uint8_t *ram_mirror(std::uint32_t p) { return p < 0x10000000u ? g_ram + (g_far && p - kRamSize < kFarSize ? p : p & (kRamSize - 1)) : nullptr; }
 
 // The IPU registers, the same calls on both ways in: the first test in slow_ld32 / slow_ld64 / slow_st32 / slow_st64 below (the
 // address exactly as the game's code passes it, 0x10002000..0x1000203F: physical() leaves it as it is, it is no RAM mirror and not

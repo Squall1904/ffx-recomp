@@ -108,6 +108,10 @@ bool frame_capture_requested(std::uint64_t frame);
 std::uint64_t rtc_seconds();  // the clock the game reads, in seconds since 1970 (UTC), see Options::rtc_epoch
 std::uint64_t hblank_cycles();
 void set_budget(Cpu &c, std::int64_t cycles);
+namespace kernel {
+// One of the game's own routines, run to its end from a "hook" (toggles.txt) as if the game had called it there, on a stack of the caller's: the registers are as before afterwards. No interrupt comes in between.
+std::uint32_t call_game(Cpu &c, std::uint32_t address, std::uint32_t stack, std::uint32_t a0, std::uint32_t a1 = 0, std::uint32_t a2 = 0);
+}
 void schedule(int event, std::uint64_t at, std::function<void()> action);
 std::uint64_t scheduled_at(int event);
 bool preempt(Cpu &c);
@@ -240,7 +244,7 @@ void set_bonus(bool on);
 const std::uint8_t *film_piece(const std::uint8_t *piece, std::uint8_t *room);
 }
 
-// Host flag n (1..3): a game option switched in the translation (eerecomp --toggles); flag 1 starts from PS2_HOST_FLAG1.
+// Host flag n (1..3): a game option switched in the translation (eerecomp --toggles); flag 1 starts from PS2_HOST_FLAG1. 4: the detailed models (models.cpp).
 void set_host_flag(int n, bool on);
 bool host_flag(int n);
 // A Cheat of PS2_CHEATS_FILE switched on or off (the list starts from PS2_CHEATS); taken in at the next check of the events. A cheat

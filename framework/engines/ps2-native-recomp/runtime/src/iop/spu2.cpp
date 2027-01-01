@@ -18,6 +18,7 @@
 #include <deque>
 #include <new>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace ps2::iop {
@@ -739,6 +740,20 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
+// Speech: what comes in pieces plays on whatever voices of the core are free, on one or on two of them; all that plays from there is on the same piece (see is_music). The voices, one bit each
+std::uint32_t speech_voices(int core) {
+    std::uint32_t voices = 0, piece = 0;
+    for (int i = 0; i < 24; ++i) {
+        const Voice &v = g_cores[core].voices[i];
+        if ((v.phase == kOff && !v.key_on) || v.ssa - kStreams[core] >= kStreamWords) continue;
+        if (voices && v.ssa != piece) return 0;
+        voices |= 1u << i, piece = v.ssa;
+    }
+    return voices;
+}
+bool g_want_speech = false;
+int g_speech_loudest = 0;
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
     std::int16_t out[kBatch * 2];
@@ -752,6 +767,7 @@ void tick() {
         std::int16_t noise[kBatch];
         run_noise(g_cores[c], noise);
         const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
+        const std::uint32_t says = g_want_speech ? speech_voices(c) : 0;
         for (int i = 0; i < 24; ++i) {
             Voice &v = g_cores[c].voices[i];
             const bool active_voice = v.key_on || v.phase != kOff;
@@ -775,6 +791,13 @@ void tick() {
                         }
                     continue;
                 }
+            }
+            if ((says >> i) & 1u) {   // alone first, to hear how loud it is, then into the mix: the same sums
+                std::int32_t alone[kBatch][2] = {};
+                render_voice(v, static_cast<unsigned>(i), route, alone, wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr, (non >> i) & 1u ? noise : nullptr);
+                for (unsigned n = 0; n < kBatch; ++n)
+                    for (int s = 0; s < 2; ++s) sum[c][n][s] += alone[n][s], g_speech_loudest = std::max(g_speech_loudest, std::abs(alone[n][s]));
+                continue;
             }
             render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
                          (non >> i) & 1u ? noise : nullptr);
@@ -1228,6 +1251,8 @@ void set_part(Part part, std::uint32_t voices, bool at_once) {
             if (part == Part::kAll || !at_once) g_parts.gain[c][i] = 16;
             else g_parts.gain[c][i] = is_music(c, i) == (part == Part::kMusic) ? 16 : 0;
 }
+void want_speech_level(bool on) { g_want_speech = on; }
+int speech_level() { return std::min(32767, std::exchange(g_speech_loudest, 0)); }
 int music_level() {
     const std::int32_t v = g_parts.loudest;
     g_parts.loudest = 0;

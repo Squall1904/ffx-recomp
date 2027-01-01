@@ -647,6 +647,11 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         if (name == "albhedsubtitles") continue;   // the launchers' Al Bhed option (they pass it to the game, PS2_HOST_FLAG1)
         if (name == "japanesevoices") continue;    // the launchers' Voices (they pass it to the game, PS2_VOICES)
         if (name == "filmskip") continue;          // and Skip films (PS2_HOST_FLAG2)
+        if (name == "detailedmodels") {   // the detailed models (runtime/src/models.cpp), an option of the quick menu
+            const std::string v = squash(value);
+            config.detailed_models = v == "on" || v == "1" || v == "yes" || v == "true";
+            continue;
+        }
         if (name == "mousespeed") {
             char *tail = nullptr;
             const double v = std::strtod(value.c_str(), &tail);
