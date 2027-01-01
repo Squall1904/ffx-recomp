@@ -182,4 +182,5 @@ T = {
 'Could not restart; the game goes on where it was': ('Impossible de recommencer ; le jeu continue où il était', 'No se pudo reiniciar; el juego sigue donde estaba', 'Neustart fehlgeschlagen; das Spiel läuft weiter, wo es war', 'Impossibile ricominciare; il gioco continua da dove era', '再起動できませんでした。ゲームはそのまま続きます'),
 'The restart failed and the game cannot go on': ('Le redémarrage a échoué et le jeu ne peut pas continuer', 'El reinicio falló y el juego no puede seguir', 'Der Neustart ist fehlgeschlagen, das Spiel kann nicht weiterlaufen', 'Il riavvio non è riuscito e il gioco non può continuare', '再起動に失敗し、ゲームを続けられません'),
 'Show VRAM': ('Afficher la VRAM', 'Mostrar VRAM', 'VRAM anzeigen', 'Mostra VRAM', 'VRAMを表示'),
+'Skip scenes does not work with this version of the game': ('Passer les scènes ne fonctionne pas avec cette version du jeu', 'Saltar las escenas no funciona con esta versión del juego', '„Szenen überspringen“ funktioniert mit dieser Version des Spiels nicht', 'Salta le scene non funziona con questa versione del gioco', 'イベントシーンのスキップは、このバージョンのゲームでは使えません'),
 }

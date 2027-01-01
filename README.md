@@ -72,6 +72,7 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Game speed (fast forward) 2x to 4x from the quick menu, or F6 / L3 on a controller to go round 1x, 2x, 4x; the music keeps its usual speed.
 - Quick load in the quick menu: choose any of your quick saves, with a picture of each.
 - Skip menu tutorials with Triangle / Y twice, and films too with "Skip films" on (off by default).
+- Skip the scripted scenes with the same button, with "Skip scenes" on (off by default): the screen goes black for a moment and the game goes on where you can play again or have something to do. Everything the scene gives and changes still happens.
 - No random battles (off by default): walk around without being stopped, as with the No Encounters armour. R3 turns it on and off while you play, and achievements count as usual.
 - Cheats in the launcher and the quick menu (off by default): Double AP, AP for the whole party, Double gil, and three for the hardest side quests: the lightning of the Thunder Plains dodged by itself, the butterfly hunt without a time limit, and a chocobo training where nothing hits you.
 - Supports Recomp Achievements: 42 of them, the last one for those who have all the others.

@@ -244,6 +244,7 @@ struct Settings {
     int volume = 10;     // the game's sound, in tens of percent (keys.ini "volume", 0..100): 10 = 100%
     int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys
     bool nintendo = true;  // with a Nintendo controller A, at the right, confirms, as in the game's Switch version (keys.ini "nintendo_layout"); off: B, at the bottom
+    bool scene_skip = false;   // the scripted scenes can be skipped (keys.ini "scene_skip"; PS2_SCENE_SKIP, assets/scene/scene.txt)
     bool film_skip = false;    // films can be skipped (keys.ini "film_skip"; host flag 2, which the game's window reads: options.txt)
     bool bonus_en = false;     // with the Japanese voices, the scenes that only have English ones (the Dark Aeons) are heard in English (keys.ini "english_bonus"; Discs; F1): the user's request, 27/12
     int voices = 0;            // the voices: 0 English, 1 Japanese, those of the first Japanese disc (keys.ini "japanese_voices"; the quick menu's Game options; Discs)
@@ -1146,6 +1147,7 @@ static void load_settings() {
     if (ini_get(k, "icons", v)) g_set.icons = v == "playstation" || v == "ps" || v == "ps2" ? 1 : v == "xbox" ? 2 : v == "nintendo" || v == "switch" ? 3 : v == "keyboard" ? 4 : 0;
     if (ini_get(k, "nintendolayout", v)) g_set.nintendo = !(v == "off" || v == "0" || v == "no");
     if (ini_get(k, "film_skip", v)) g_set.film_skip = v == "on" || v == "1" || v == "yes" || v == "true";
+    if (ini_get(k, "scene_skip", v)) g_set.scene_skip = v == "on" || v == "1" || v == "yes" || v == "true";
     if (ini_get(k, "albhed_subtitles", v)) g_set.albhed_text = v == "on" || v == "1" || v == "yes" || v == "true";
     if (ini_get(k, "no_random_battles", v)) g_set.no_battles = v == "on" || v == "1" || v == "yes" || v == "true";
     if (ini_get(k, "mods", v)) g_set.mods = v == "on" || v == "1" || v == "yes";
@@ -1242,6 +1244,7 @@ static void save_settings() {
     k = ini_set(k, "icons", std::string("icons = ") + kIcons[std::clamp(g_set.icons, 0, 4)]);
     k = ini_set(k, "nintendolayout", std::string("nintendo_layout = ") + (g_set.nintendo ? "on" : "off"));
     k = ini_set(k, "film_skip", std::string("film_skip = ") + (g_set.film_skip ? "on" : "off"));
+    k = ini_set(k, "scene_skip", std::string("scene_skip = ") + (g_set.scene_skip ? "on" : "off"));
     k = ini_set(k, "albhed_subtitles", std::string("albhed_subtitles = ") + (g_set.albhed_text ? "on" : "off"));
     k = ini_set(k, "no_random_battles", std::string("no_random_battles = ") + (g_set.no_battles ? "on" : "off"));
 #ifdef FFX_PAL
@@ -1504,6 +1507,8 @@ static std::vector<Row> all_rows() {
     r.push_back({T(L"Mods folder", L"Pasta dos mods"), {T(L"Open", L"Abrir")}, nullptr, nullptr, true});
     r.back().mods_folder = true;
     r.push_back({T(L"Skip films", L"Saltar filmes"), {}, nullptr, &g_set.film_skip});
+    if (GetFileAttributesW(rules_file(L"scene", L"scene.txt").c_str()) != INVALID_FILE_ATTRIBUTES)   // (the places in the program of the disc)
+        r.push_back({T(L"Skip scenes", L"Saltar cenas"), {}, nullptr, &g_set.scene_skip});
     r.push_back({T(L"Al Bhed subtitles translated", L"Legendas Al Bhed traduzidas"), {}, nullptr, &g_set.albhed_text});
     r.push_back({T(L"No random battles", L"Sem lutas aleatórias"), {}, nullptr, &g_set.no_battles});
 #ifdef FFX_PAL
@@ -1548,7 +1553,7 @@ static std::vector<Row> all_rows() {
 #ifdef FFX_PAL
         if (w.iso || w.texts || w.voices_iso || w.copy || w.value == &g_set.voices || w.toggle == &g_set.bonus_en) { w.tab = 6; continue; }
 #endif
-        if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip) w.tab = 0;
+        if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip || w.toggle == &g_set.scene_skip) w.tab = 0;
         else if (w.controls || w.value == &g_set.icons || w.toggle == &g_set.nintendo) w.tab = 3;
         else if (w.value == &g_set.api || w.value == &g_set.gpu) w.tab = 4;
         else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.value == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
@@ -1950,6 +1955,9 @@ static void info_for(const Row *r) {
         } else if (r->toggle == &g_set.film_skip) {
             say(L"While a film plays, press Triangle (Y, or its key) twice to skip it. Nothing shows on the film until the first press. Off: films always play to the end. Tutorials can be skipped either way.",
                 L"Enquanto um filme corre, carrega duas vezes no Triângulo (Y, ou a tecla dele) para o saltar. Nada aparece no filme até à primeira vez. Desligado: os filmes passam sempre até ao fim. Os tutoriais podem ser saltados à mesma.");
+        } else if (r->toggle == &g_set.scene_skip) {
+            say(L"While a scene plays, press Triangle (Y, or its key) twice to skip it: the screen goes black for a moment, and the game goes on where you can play again or have something to do. What the scene gives and changes happens as if you had watched. Films in a scene are skipped only with Skip films on.",
+                L"Durante uma cena, carrega duas vezes no Triângulo (Y, ou a tecla dele) para a saltar: o ecrã fica preto por um momento e o jogo continua onde podes voltar a jogar ou tens algo para fazer. O que a cena dá e muda acontece como se a tivesses visto. Os filmes de uma cena só são saltados com Saltar filmes ligado.");
         } else if (r->toggle == &g_set.no_battles) {
             say(L"Walk around without being stopped, as with an armour that has No Encounters. The battles of the story stay, and the achievements are not affected.\n\nWhile you play, press R3 (the right stick) to turn it on or off.",
                 L"Andas sem seres interrompido, como com uma armadura com No Encounters. As lutas da história ficam e as conquistas não são afetadas.\n\nDurante o jogo, carrega no R3 (o analógico direito) para ligar ou desligar.");
@@ -3605,6 +3613,10 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
     SetEnvironmentVariableW(L"PS2_HOST_FLAG1", g_set.albhed_text ? L"1" : nullptr);
     // Skip films: host flag 2, for the game's window only (nothing in the translation reads it)
     SetEnvironmentVariableW(L"PS2_HOST_FLAG2", g_set.film_skip ? L"1" : nullptr);
+    // Skip scenes: the game's window and scene.cpp; the file says where the game's program and memory have what it needs
+    SetEnvironmentVariableW(L"PS2_SCENE_SKIP", g_set.scene_skip ? L"1" : nullptr);
+    const std::wstring scene = rules_file(L"scene", L"scene.txt");
+    SetEnvironmentVariableW(L"PS2_SCENE_FILE", GetFileAttributesW(scene.c_str()) != INVALID_FILE_ATTRIBUTES ? scene.c_str() : nullptr);
     // the rules always go to the game (also with none on): the quick menu's Game options switch the Cheats while the game runs
     SetEnvironmentVariableW(L"PS2_CHEATS_FILE", GetFileAttributesW(cheat_rules.c_str()) == INVALID_FILE_ATTRIBUTES ? nullptr : cheat_rules.c_str());
     // the game's options for the quick menu's Game options page (King, 19/12: from a Steam shortcut the launcher is never seen); the
