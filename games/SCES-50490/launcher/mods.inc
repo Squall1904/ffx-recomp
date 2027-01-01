@@ -8,8 +8,7 @@ struct Mod {
     bool on = true;
 };
 static std::vector<Mod> g_mods;
-static int g_mods_from = 0;             // the first one shown, of kModRows at a time
-static const int kModRows = 7, kMostPictures = 20000;
+static const int kMostPictures = 20000;
 static std::wstring mods_dir() { return g_dir + L"\\mods"; }
 static bool picture_name(const wchar_t *file, bool &known) {   // a .png or a .dds; known: "<texture>[-<palette>][-r<region>]-<format>", all in hexadecimal (gpu.cpp parse_pcsx_name)
     const wchar_t *const dot = std::wcsrchr(file, L'.');
@@ -69,7 +68,6 @@ static bool read_mods() {
     for (const Mod &m : now) g_mods_heavy = g_mods_heavy || m.pictures + m.other > 2000;
     if (same) return false;
     g_mods = std::move(now);
-    g_mods_from = std::clamp(g_mods_from, 0, std::max(0, static_cast<int>(g_mods.size()) - kModRows));
     return true;
 }
 static std::string mods_off_line() {
@@ -107,16 +105,9 @@ static const wchar_t *mods_under() {
     int on = 0;
     for (const Mod &m : g_mods) on += m.on ? 1 : 0;
     wchar_t t[120];
-    if (all > kModRows) std::swprintf(t, 120, T(L"%d of %d on  \u00b7  showing %d to %d", L"%d de %d ligados  \u00b7  à vista: %d a %d"), on, all, g_mods_from + 1, std::min(all, g_mods_from + kModRows));
-    else std::swprintf(t, 120, T(L"%d of %d on", L"%d de %d ligados"), on, all);
+    std::swprintf(t, 120, T(L"%d of %d on", L"%d de %d ligados"), on, all);
     keep_text(s, t);
     return s.c_str();
-}
-static bool scroll_mods(int by) {
-    const int to = std::clamp(g_mods_from + by, 0, std::max(0, static_cast<int>(g_mods.size()) - kModRows));
-    if (to == g_mods_from) return false;
-    g_mods_from = to;
-    return true;
 }
 static void open_mods_folder() {
     CreateDirectoryW(mods_dir().c_str(), nullptr);

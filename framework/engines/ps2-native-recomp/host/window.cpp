@@ -2328,6 +2328,8 @@ void menu_command(quickmenu::Command c, int step) {
             ps2::gs::gpu::set_mods(false);
             rewrite_keys_file([](const std::string &t) { return keymap::with_mods(t, false); }, "Mods");
         }
+        g_keys.window_w = g_keys.window_h = 0;   // (the launcher's Resolution too)
+        rewrite_keys_file([](const std::string &t) { return keymap::with_setting(t, "window_size", "auto"); }, "window size");
         set_fullscreen(true);
         refresh_title();
         set_notice("Default settings");
@@ -4282,8 +4284,10 @@ bool open_window(bool fullscreen) {
             win_w = std::atoi(sz.c_str());
             win_h = std::atoi(sz.c_str() + x + 1);
         }
+    const bool own_size = ps2::os::env("PS2_WINDOW_SIZE").empty() && g_keys.window_w;   // keys.ini "window_size" (the launcher's Resolution): in the screen's own pixels
+    if (own_size) win_w = g_keys.window_w, win_h = g_keys.window_h;
 #ifdef _WIN32
-    if (float dpi = 0; ps2::os::env("PS2_WINDOW_SIZE").empty() && ps2::os::env("PS2_DPI") != "0" && SDL_GetDisplayDPI(0, &dpi, nullptr, nullptr) == 0 && dpi > 96 && dpi <= 480)
+    if (float dpi = 0; !own_size && ps2::os::env("PS2_WINDOW_SIZE").empty() && ps2::os::env("PS2_DPI") != "0" && SDL_GetDisplayDPI(0, &dpi, nullptr, nullptr) == 0 && dpi > 96 && dpi <= 480)
         win_w = static_cast<int>(win_w * dpi / 96), win_h = static_cast<int>(win_h * dpi / 96);   // (the window looks as large as before: its size is in the screen's pixels now)
 #endif
     // PS2_WINDOW_HIDDEN=1: a window that is never shown, for the launcher's comparison pictures (PS2_PRESENT_SHOT of a quick save with each option)

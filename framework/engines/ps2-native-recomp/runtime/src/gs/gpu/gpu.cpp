@@ -70,7 +70,7 @@ namespace ps2::iop::kernel { std::uint32_t film_serial(); std::uint64_t film_nam
 
 namespace ps2::gs::gpu {
 
-namespace mid { void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; void judge(bool game, const DisplaySource &src, double v, double p); }
+namespace mid { void refresh_done(); std::uint64_t left_out(); extern bool g_on, g_shown, g_in_tick, g_by_frames, g_often, g_replay; extern int g_stress; extern bool g_waits, g_cut, g_again; extern std::uint64_t g_made; extern void (*g_ticked)(); void stress(); extern std::chrono::steady_clock::time_point g_due; extern std::uint64_t g_salt; extern std::uint32_t g_target; extern double g_hz, g_shown_p; extern const std::string g_keep_tex; void judge(bool game, const DisplaySource &src, double v, double p); }
 
 void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param);   // (the films, further on)
 std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at);
@@ -11848,6 +11848,7 @@ bool init(Mode m) {
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
     init_tex_overrides();
+    if (!mid::g_keep_tex.empty()) g_tex_overrides_enabled = true;   // (the drawing thread's own copy of the graphics memory: name_texture)
     load_mods();
     load_button_overlays();
     init_made();
@@ -12594,6 +12595,47 @@ void note_draw(const State &s, const Vertex *v, int count) {
     g_now.verts.insert(g_now.verts.end(), v, v + count);
     g_now.ops.push_back(o);
     ++g_now.draws;
+}
+// PS2_MID_KEEP_TEX=<folder>, with PS2_MID_KEEP (the launcher's campsite: games/SCES-50490/launcher/stage_run.inc): what the kept shapes are covered with. Each texture is written there once, <number>.tex: its
+// width and height (two 32-bit numbers), then its colours (r, g, b, a: 0 to 255). The number is made of the colours, so it is the same wherever the game keeps the texture, and on every disc; in the kept
+// pictures it takes the place of Op::n. Nothing is made between the pictures then.
+const std::string g_keep_tex = os::env("PS2_MID_KEEP_TEX");
+void name_texture(const State &st) {
+    Op &o = g_now.ops.back();
+    const std::uint64_t attr = (o.b & 1u) ? o.a : (o.a & 7u) | ((o.b >> 1) & ~7ull);
+    o.n = 0;
+    if (!(attr & 16u) || g_state_vram_1x.size() < kMemorySize || g_swizzle.empty()) return;
+    const std::uint64_t tex0 = st.ctx[(attr >> 9) & 1u].tex0;
+    static std::uint64_t last = 0, wrote = ~0ull, texa = 0;   // (the shapes of a model come one after the other with the same one)
+    static std::uint32_t slot = ~0u, name = 0;
+    if (last == tex0 && slot == g_clut_slot && wrote == g_write_no && texa == st.texa) { o.n = name; return; }
+    last = tex0, slot = g_clut_slot, wrote = g_write_no, texa = st.texa;
+    std::uint32_t w[30] = {};
+    w[0] = (st.texa >> 15) & 1u ? 32768u : 0u;
+    w[12] = static_cast<std::uint32_t>(tex0) & 0x3FFFu, w[13] = static_cast<std::uint32_t>(tex0 >> 14) & 0x3Fu, w[14] = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
+    const std::uint32_t tw = std::min<std::uint32_t>(static_cast<std::uint32_t>(tex0 >> 26) & 0xFu, 10u), th = std::min<std::uint32_t>(static_cast<std::uint32_t>(tex0 >> 30) & 0xFu, 10u);
+    w[15] = tw | th << 8, w[16] = static_cast<std::uint32_t>(tex0 >> 51) & 0xFu, w[17] = static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu;
+    w[20] = (static_cast<std::uint32_t>(st.texa) & 0xFFu) | (static_cast<std::uint32_t>(st.texa >> 32) & 0xFFu) << 8, w[22] = g_clut_slot;
+    fmt_words(w[14], w[12], w[13], w + 25);
+    if (g_dump_clut.size() < kClutSlots) g_dump_clut.assign(kClutSlots, {});
+    static std::unordered_map<std::uint64_t, std::uint32_t> known;   // by what was sent there and the palette
+    const std::uint64_t key = mix64(mix64(parts_of(w, 1u << tw, 1u << th), pcsx_palette(w[14]) ? pcsx_clut_hash(w) : 0), w[20] | w[0] << 16);
+    const auto [at, fresh] = known.try_emplace(key, 0);
+    if (!fresh) { o.n = name = at->second; return; }
+    std::vector<std::uint32_t> t(2 + (std::size_t{1} << (tw + th)));
+    t[0] = 1u << tw, t[1] = 1u << th;
+    for (std::uint32_t y = 0, i = 2; y < t[1]; ++y)
+        for (std::uint32_t x = 0; x < t[0]; ++x, ++i) {
+            const std::uint32_t c = convert_texel_1x(w, read_pixel_1x(w + 25, x, y));
+            t[i] = (c & 0xFFFFFFu) | std::min(255u, (c >> 24) * 2u) << 24;   // (the console's 128 is all of it)
+        }
+    const std::uint64_t h = XXH3_64bits(t.data(), t.size() * 4);
+    o.n = name = at->second = static_cast<std::uint32_t>(h ^ (h >> 32)) | 1u;
+    char file[32];
+    std::snprintf(file, sizeof file, "/%08x.tex", name);
+    std::error_code ec;
+    if (std::filesystem::exists(os::path(g_keep_tex + file), ec)) return;
+    if (std::FILE *f = os::open((g_keep_tex + file).c_str(), "wb")) std::fwrite(t.data(), 4, t.size(), f), std::fclose(f);
 }
 void note_other(Kind k, const State *s, std::uint64_t a = 0, std::uint64_t b = 0, std::uint32_t n = 0) {
     Op o;
@@ -16539,7 +16581,7 @@ bool on_picture(const DisplaySource &src, double vblank) {
             n.at = vblank, n.src = src, n.buf = g_first, n.hd = g_hd_began;
             auto drawn = g_pictures.get();
             std::swap(*drawn, g_now), drawn->no = ++g_picture_no, keep_picture(*drawn, static_cast<unsigned long long>(vblank)), n.ops = std::move(drawn);
-            if (!g_spans.empty() && most && n.target != src.fbp) {
+            if (g_keep_tex.empty() && !g_spans.empty() && most && n.target != src.fbp) {   // (only kept: no pairs)
                 ++g_count.between;
                 n.pairs = g_pairings.get(), n.pairs->x = g_spans.back().ops, n.pairs->y = n.ops, n.pairs->vblank = static_cast<unsigned long long>(vblank), n.pairs->came = now, n.pairs->late = late;
                 pairer().add(n.pairs);
@@ -16649,7 +16691,7 @@ std::uint64_t g_made = 0;   // refreshes made
 bool g_cut = false;   // called where the batch has just ended (draw)
 std::uint64_t left_out() { return g_ticks.held; }
 void tick(double seen) {
-    if (g_hz <= 0 || g_in_tick || g_replay || g_spans.empty() || g_fast.load(std::memory_order_relaxed)) return;
+    if (g_hz <= 0 || g_in_tick || g_replay || g_spans.empty() || g_fast.load(std::memory_order_relaxed) || !g_keep_tex.empty()) return;
     if (g_by_frames) {
         if (std::fabs(g_next_v - (seen - kRoom)) > 8) g_next_v = seen - kRoom;
         while (g_next_v <= seen - kRoom) refresh(g_next_v), g_next_v += game_hz() / g_hz;
@@ -16709,6 +16751,7 @@ void draw(const State &st, const Vertex *v, int count) {
     if (!mid::g_replay) ++g_chip_shapes;
     if (g_image.active && !g_image.pending.empty()) flush_image();
     paste_if_due();
+    if (!mid::g_keep_tex.empty() && mid::noting() && !mid::g_again) mid::name_texture(st);   // (what was sent last is in the memory now)
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -18384,9 +18427,16 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[29]) {
     std::memcpy(key, words, sizeof words);
 }
 
+bool keeping() { return !mid::g_keep_tex.empty() && mid::g_on && mid::g_hz > 0; }   // (a run without a window that only tells what the game draws: PS2_MID_KEEP_TEX)
+
 bool present(const DisplaySource &given) {
     DisplaySource src = given;
-    if (!g_surface) return false;
+    if (!g_surface) {
+        if (!keeping()) return false;
+        flush_all();
+        mid::on_picture(src, static_cast<double>(g_seen_frame.load(std::memory_order_relaxed)));
+        return true;
+    }
     if (g_vsync_ask.load(std::memory_order_relaxed) >= 0) {   // V-Sync was switched
         const WGPUPresentMode was = g_present_mode;
         choose_present_mode();

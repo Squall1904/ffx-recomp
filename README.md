@@ -57,11 +57,14 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - **Five languages:** play with the English, French, German, Italian or Spanish disc, with the game's dialogue, subtitles
   and menus in your disc's language. The launcher sees which disc it is and builds the game for it.
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, sharp text and menus.
-- 50 Hz (original PAL speed) or 60 Hz (the whole game 20% faster, as in the USA version).
+- Game speed: a new installation runs at 60 Hz, the speed the game was made for, as in the USA version. 50 Hz, the original PAL speed (about 17% slower), can be
+  chosen in the launcher; whoever has played at 50 Hz stays there.
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
 - PCSX2 HD texture packs work as they are (see below).
-- **Mods (optional):** a tab in the launcher and a folder for mods that change the pictures of the game: characters, clothes, menus, portraits. Each one has its own switch.
+- The launcher opens on a campsite of the game, made on your PC from your own disc. If you also have FINAL FANTASY X/X-2 HD Remaster on Steam, Play has that game's start sound, read from your copy; it does not come
+  with FFX Recomp.
+- **Mods (optional):** a page in the launcher and a folder for mods that change the pictures of the game: characters, clothes, menus, portraits. Each one has its own switch.
 - Xbox, PlayStation or Nintendo button icons (automatic by controller), or your own keys when you play with the keyboard. The Nintendo
   layout (A confirms) is an option.
 - Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), restart the game from the quick menu.
@@ -90,7 +93,7 @@ It is a third-party pack, not included and not made for FFX Recomp: download it 
 
 ## Mods
 
-Put each mod in a folder of its own inside `mods`, beside `FFX Recomp.exe`, and switch it on in the Mods tab of the launcher. Mods only change pictures:
+Put each mod in a folder of its own inside `mods`, beside `FFX Recomp.exe`, and switch it on in the launcher, under Mods. Mods only change pictures:
 your saves, the game itself and the achievements stay the same. Mods made for the HD Remaster do not work here. To make one, see `mods\README.txt`.
 
 ## Source code

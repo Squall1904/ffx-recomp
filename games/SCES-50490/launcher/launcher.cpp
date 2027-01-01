@@ -1,11 +1,13 @@
-// FFX Recomp launcher: a window with the settings of the quick menu (F1), Play and Compile again. The release carries no game code: before
+// FFX Recomp launcher: the campsite of the game's own demo at dusk (scene.inc, from the player's disc: stage_run.inc), with Play, the settings of the quick menu (F1), the discs and
+// the mods (view.inc). The release carries no game code and nothing of the game's pictures and sounds: before
 // the first Play (and after an update, or on Compile again) it builds the game for this PC from the player's disc (build_game.inc: the
 // translator, the compiler in compiler\, then the programs the game loads from the disc compiled beforehand), showing the progress, and
 // then starts recompdata\build\ps2run.exe with no console window. Everything it and the game write is in recompdata (Recomp Launcher's
 // {data}): savefiles (memory card, keys.ini, save states, logs), launcher.ini, build, cache.
 // Recomp Launcher: "--prepare --game=<disc> --data <folder>" builds with no window ("progress" lines on stdout), "--play --game=<disc>
 // --data <folder>" starts the game at once with the saved settings (no window of its own) and returns the game's exit code.
-// Built with llvm-mingw: clang++ -O2 -municode -mwindows -static launcher.cpp launcher_res.o -lgdiplus -lole32 -luuid -lshell32 -lwinhttp -o "FFX Recomp.exe"
+// Built with llvm-mingw: clang++ -O2 -municode -mwindows -static launcher.cpp launcher_res.o -lole32 -luuid -lshell32 -lwinhttp -o "FFX Recomp.exe" (Direct3D, Direct2D and DirectWrite are looked for when it
+// runs: a PC without one of them still gets a window)
 // -DFFX_PAL builds the one for the European disc (SCES_504.90): it adds the 50 / 60 Hz choice (--ntsc).
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
@@ -20,10 +22,11 @@
 #include <winhttp.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <psapi.h>
 using std::max;
 using std::min;
-#include <gdiplus.h>
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -34,6 +37,7 @@ using std::min;
 #include <string>
 #include <vector>
 #include <functional>
+#include <utility>
 #include <atomic>
 #include <memory>
 #include <mutex>
@@ -41,14 +45,11 @@ using std::min;
 #include <ctime>
 #include <dxgi.h>
 
-namespace gp = Gdiplus;
-
-// the language of the window: English or Portuguese (the flags at the top right; launcher.ini "language", else English)
+// the language of the window (its name at the top right; launcher.ini "language", else English)
 // The launcher's language (2026-12-20: five): 0 English (the default, framework.md 4), 1 Portuguese, 2 French, 3 Spanish, 4 German.
 // T(en, pt) picks the text; French, Spanish, German and Italian (21/12) come from launcher_lang.inc by the English (the English when it is not there).
 static int g_lang = 0;
 static const int kLangCount = 7;   // 21/12: Italian; 27/12: Japanese
-static bool g_pt = false;   // g_lang == 1 (kept in step by set_lang)
 struct LangText { const wchar_t *en, *fr, *es, *de, *it, *ja; };
 static const LangText kLangTexts[] = {
 #include "launcher_lang.inc"
@@ -64,10 +65,9 @@ static const wchar_t *T(const wchar_t *en, const wchar_t *pt) {
     const wchar_t *s = g_lang == 2 ? at->second->fr : g_lang == 3 ? at->second->es : g_lang == 4 ? at->second->de : g_lang == 5 ? at->second->it : at->second->ja;
     return s && *s ? s : en;
 }
-static bool g_lang_open = false;   // the language list is open (top right)
 // the question before Play when the card chosen by hand is the one inside the processor and this PC has a dedicated one (23/12):
-// drawn by the launcher over everything (chosen_card_ok), 3 buttons: play on it, the dedicated card (Graphics card back to Auto) and
-// play, back; g_card_pick is the one in focus (the keys), the dedicated card at first
+// asked in the window (chosen_card_ok, view.inc draw_ask), 3 answers: play on it, the dedicated card (Graphics card back to Auto) and
+// play, back
 static bool g_card_ask = false;
 static int g_ask60 = -1;      // the same window asks about 60 FPS: the highest resolution that keeps up with them (0: none does; -1: not asked)
 static int g_ask60_now = 0;   // ... the resolution in use
@@ -75,9 +75,8 @@ static double g_ask60_ms = 0; // ... and what a heavy picture takes there
 static int g_ask_all = 0;           // ... or about making something now, all of it: 1 the HD scenery, 2 the HD films (start_making). The answers: 0 make it, 1 delete what is made, 2 back
 static int g_scenery_run = 0;       // the window with the progress bar is that one's (1, 2)
 static int g_scenery_test = -1;     // (tests) no message boxes: how it ended
-static int g_card_pick = 1;
 static std::wstring g_card_weak, g_card_strong;
-static void set_lang(int l) { g_lang = (l % kLangCount + kLangCount) % kLangCount; g_pt = g_lang == 1; }
+static void set_lang(int l) { g_lang = (l % kLangCount + kLangCount) % kLangCount; }
 static const char *lang_code(int l) { static const char *const k[] = {"en", "pt", "fr", "es", "de", "it", "ja"}; return k[(l % kLangCount + kLangCount) % kLangCount]; }
 static const wchar_t *lang_name(int l) { static const wchar_t *const k[] = {L"English", L"Portugu\u00eas", L"Fran\u00e7ais", L"Espa\u00f1ol", L"Deutsch", L"Italiano", L"\u65e5\u672c\u8a9e"}; return k[(l % kLangCount + kLangCount) % kLangCount]; }
 static int lang_of(std::string v) {
@@ -225,6 +224,7 @@ struct Settings {
     int res = 0;         // the Resolution row: 0 Auto (by the screen), 1 to 4 = 1x to 4x (keys.ini "scale = auto" or the number)
     int text = 2;        // 0 soft, 1 sharp, 2 sharpest
     bool fullscreen = true;
+    int size_w = 0, size_h = 0;   // the Resolution: the window's size (keys.ini "window_size"); 0: auto. The shape goes with it
     bool refresh_note = true;  // the game's note at the start on a 60 Hz screen with the game at 50 Hz (keys.ini "refresh_note"; Advanced)
     bool fps = false;    // the speed box in the game's corner (keys.ini "fps"; the quick menu's "Show FPS")
     bool vram = false;   // the video memory line in the game's corner (keys.ini "vram"; the quick menu's "Show VRAM"; 21/12)
@@ -238,8 +238,9 @@ struct Settings {
     int letters = 0;           // the game's letters and numbers (keys.ini "hd_letters"; gpu.cpp load_letters): 0 the game's own, 1 drawn again, 2 the narrower ones of 1.0.13
     bool letters_auto = true;  // ... with any of the HD options (keys.ini "auto"; letters_by_hd); false once it was switched by hand
     bool fps60 = false;  // the pictures in between, up to 60 a second (keys.ini "fps60"; the quick menu's "60 FPS")
-    int rate = 0;        // what the Frame rate row shows (0: 50 Hz, 1: 60 FPS, 2: 60 Hz), from the two above and below, which are the ones written
-    bool hz60 = false;   // the European disc only: 60 Hz (--ntsc); the default is 50 Hz (--pal), the original PAL speed
+    int rate = 0;        // what the Frame rate row shows (0: the original's, 1: more), from the one above, which is the one written
+    int speed = 0;       // the Game speed of a European disc: 0 auto, 1 PAL (50 Hz), 2 NTSC (60 Hz, the speed the game was made for; launcher.ini "speed"). Auto is NTSC (the user's decision, 30/12)
+    bool hz60 = false;   // ... and what it comes to: 60 Hz (--ntsc). settle_speed
     int api = 0;         // 0 Vulkan, 1 Direct3D 12 (PS2_GPU_BACKEND)
     int volume = 10;     // the game's sound, in tens of percent (keys.ini "volume", 0..100): 10 = 100%
     int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys
@@ -274,13 +275,23 @@ static Settings g_set;
 // What the drawing of the window reads (launcher.ini, gpu_profile.txt, the screen, whether the game is built) is kept for a second, or until something is written: the mouse has it drawn many times in one.
 // Outside a drawing it is always read anew.
 static bool g_drawing = false;
-static int g_files = 0;   // goes up with everything written here
+static std::atomic<int> g_files{0};   // goes up with everything written here
 template <class T> struct Kept {
     T value{};
     ULONGLONG at = 0;
     int files = -1;
     template <class Read> const T &get(Read read) {
         if (!g_drawing || files != g_files || GetTickCount64() - at > 1000) value = read(), at = GetTickCount64(), files = g_files;
+        return value;
+    }
+};
+// What is asked again and again while nothing is drawn: read anew when something was written here, and after two seconds (another program may have done it)
+template <class T> struct Known {
+    T value{};
+    ULONGLONG at = 0;
+    int files = -1;
+    template <class Read> const T &get(Read read) {
+        if (files != g_files || GetTickCount64() - at > 2000) value = read(), at = GetTickCount64(), files = g_files;
         return value;
     }
 };
@@ -358,7 +369,7 @@ static bool preset_rest(int p) {   // (a Deck has no HD 3D world and no HD films
            g_set.distant == k.distant && g_set.detail && (g_set.fps60 == k.fps60 || (k.fps60 && (g_without_60 || no_60())));
 }
 static bool preset_fits(int p) {
-    if (p == kPresetDeck && (!g_set.deck || g_set.hz60)) return false;
+    if (p == kPresetDeck && !g_set.deck) return false;
     return (scale_index() == kPresets[p].scale || (g_set.res == 0 && p == pc_preset())) && preset_edges(p) && preset_rest(p);
 }
 static int current_preset() {
@@ -379,7 +390,6 @@ static void take_preset(int p) {   // all of it but the resolution
     if (g_set.deck && g_set.vsync == 2) g_set.vsync = 0;
     if (g_set.deck && on_deck()) g_set.shape = 2;   // (its screen's)
     g_set.fps60 = k.fps60 && !no_60();
-    if (g_set.fps60 || g_set.deck) g_set.hz60 = false;   // (one or the other)
 }
 static void try_60_again();
 static void apply_preset(int p) {
@@ -401,6 +411,9 @@ static Settings default_settings() {
     d.world_hd = k.world && !no_world(), d.film_hd = k.film;
     d.fps60 = k.fps60 && !no_60(), d.rate = d.fps60 ? 1 : 0;
     d.deck = on_deck(), d.shape = own_shape();
+#ifdef FFX_PAL
+    d.hz60 = true;   // (the Game speed on auto)
+#endif
     d.letters = letters_by_hd();   // (they go with the HD options as they are now)
     return d;
 }
@@ -916,6 +929,13 @@ static int vulkan_inside(UINT vendor, UINT device, const std::wstring &name) {
                         p[20 + 255] = 0;
                         kinds.push_back({head[2], head[3], static_cast<int>(head[4]), from_utf8(reinterpret_cast<const char *>(p + 20))});
                     }
+                // The drivers stay loaded: with the instance Vulkan lets go of them, and a thread of NVIDIA's that was still at work then took the launcher down with it (31/12: nvoglv64.dll_unloaded)
+                using Modules = BOOL(WINAPI *)(HANDLE, HMODULE *, DWORD, LPDWORD);
+                static HMODULE all[1024];
+                DWORD bytes = 0;
+                if (const auto ask = reinterpret_cast<Modules>(reinterpret_cast<void *>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32EnumProcessModules"))); ask && ask(GetCurrentProcess(), all, sizeof all, &bytes))
+                    for (DWORD i = 0; i < std::min<DWORD>(bytes, sizeof all) / sizeof(HMODULE); ++i)
+                        if (HMODULE kept = nullptr; !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<const wchar_t *>(all[i]), &kept)) continue;
                 if (destroy) destroy(vulkan, nullptr);
             }
         }
@@ -1106,6 +1126,11 @@ static void follow_pc(bool older, const std::string &l) {
         return;
     }
 }
+static void settle_speed() {
+#ifdef FFX_PAL
+    g_set.hz60 = g_set.speed != 1;
+#endif
+}
 static void load_settings() {
     const std::string k = read_text(keys_path());
     std::string v;
@@ -1135,7 +1160,9 @@ static void load_settings() {
         if (v == "6" || v == "8") g_set.res = kScaleCount;  // 4x
     }
     if (ini_get(k, "sharp2d", v)) g_set.text = v == "soft" ? 0 : v == "sharp" ? 1 : 2;
-    if (ini_get(k, "fullscreen", v)) g_set.fullscreen = v == "on" || v == "1" || v == "yes";
+    g_set.size_w = g_set.size_h = 0;
+    if (ini_get(k, "fullscreen", v)) g_set.fullscreen = !(v == "off" || v == "0" || v == "no");   // (any other word: it is what the game starts with)
+    if (ini_get(k, "windowsize", v)) if (int w = 0, h = 0; std::sscanf(v.c_str(), "%dx%d", &w, &h) == 2 && w >= 320 && h >= 240) g_set.size_w = w, g_set.size_h = h;
     if (ini_get(k, "fps", v)) g_set.fps = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "vram", v)) g_set.vram = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "vsync", v)) g_set.vsync = v == "off" || v == "0" || v == "no" ? 2 : v == "always" ? 1 : 0;   // ("on" is auto: what 1.0.14 wrote for everybody)
@@ -1160,13 +1187,21 @@ static void load_settings() {
     for (int i = 0; i < kCheatCount; ++i)
         if (ini_get(k, std::string("cheat_") + kCheats[i].name, v) && (v == "on" || v == "1" || v == "yes" || v == "true")) g_set.cheats |= 1 << i;
     const std::string l = read_text(launcher_ini());
-    if (ini_get(l, "refresh", v)) g_set.hz60 = v != "50";
+    // (a file from before the Game speed: who has played at 50 Hz goes on so, nobody's game changes its speed by itself)
+    g_set.speed = ini_get(l, "speed", v) ? v == "pal" ? 1 : v == "ntsc" ? 2 : 0 : -1;
+    {   // the older line for the same (50, 60) is written with it: alone it is an earlier version's, and where the two disagree another program changed that one
+        const int hz = !ini_get(l, "refresh", v) ? 0 : v == "50" ? 1 : v == "60" ? 2 : 0;
+        // neither line, but settings that a launcher or the quick menu wrote, or a memory card: from before the choice was kept, when the game ran at 50. (The language alone says nothing: it can be chosen before anything is played)
+        const bool played = ini_get(k, "look", v) || ini_get(k, "scale", v) || ini_get(k, "shape", v) || exists(saves_dir() + L"\\ffx.ps2");
+        if (g_set.speed < 0) g_set.speed = hz == 1 || (!hz && played) ? 1 : 0;
+        else if (hz && (hz == 1) != (g_set.speed == 1)) g_set.speed = hz;
+    }
+    settle_speed();
     if (ini_get(k, "hd_world", v)) g_set.world_hd = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "film_hd", v)) g_set.film_hd = v == "on" || v == "1" || v == "yes";   // (keys.ini: the quick menu changes them too)
     g_set.letters_auto = !ini_get(k, "hd_letters", v) || v == "auto";
     if (!g_set.letters_auto) g_set.letters = v == "slim" ? 2 : v == "on" || v == "1" || v == "yes" ? 1 : 0;
     if (ini_get(k, "fps60", v)) g_set.fps60 = v == "on" || v == "1" || v == "yes";
-    if (g_set.fps60) g_set.hz60 = false;   // (one or the other: the pictures in between go by the 50 Hz game)
     if (ini_get(l, "api", v)) g_set.api = v == "dx12" || v == "d3d12" || v == "direct3d12" ? 1 : 0;
     if (ini_get(l, "updatecheck", v)) g_set.update_check = !(v == "off" || v == "0" || v == "no");
     std::string raw;
@@ -1213,7 +1248,7 @@ static void save_settings() {
     static const char *const kLook[] = {"crisp", "soft", "sharp"};
     static const char *const kShape[] = {"4:3", "16:9", "16:10", "stretch"};
     static const char *const kText[] = {"soft", "sharp", "sharpest"};
-    std::string k = read_text(keys_path());
+    std::string k = read_text(keys_path()), said;
     const bool smaa = g_set.aa >= 4, edges = !smaa && (g_set.aa & 1), temporal = g_set.aa == 5 || (!smaa && (g_set.aa & 2));
     k = ini_set(k, "look", std::string("look = ") + kLook[g_set.look] + (edges ? "_edges" : ""));
     k = ini_set(k, "taa", std::string("taa = ") + (temporal ? "on" : "off"));
@@ -1222,6 +1257,7 @@ static void save_settings() {
     k = ini_set(k, "scale", g_set.res == 0 ? std::string("scale = auto") : "scale = " + std::to_string(kScales[g_set.res - 1]));
     k = ini_set(k, "sharp2d", std::string("sharp_2d = ") + kText[g_set.text]);
     k = ini_set(k, "fullscreen", std::string("fullscreen = ") + (g_set.fullscreen ? "on" : "off"));
+    if (g_set.size_w || ini_get(k, "windowsize", said)) k = ini_set(k, "windowsize", "window_size = " + (g_set.size_w ? std::to_string(g_set.size_w) + "x" + std::to_string(g_set.size_h) : std::string("auto")));
     k = ini_set(k, "fps", std::string("fps = ") + (g_set.fps ? "on" : "off"));
     k = ini_set(k, "vram", std::string("vram = ") + (g_set.vram ? "on" : "off"));
     k = ini_set(k, "vsync", std::string("vsync = ") + (g_set.vsync == 2 ? "off" : g_set.vsync ? "always" : "on"));
@@ -1256,7 +1292,8 @@ static void save_settings() {
     write_text(keys_path(), k);
     std::string l = read_text(launcher_ini());
 #ifdef FFX_PAL
-    l = ini_set(l, "refresh", std::string("refresh = ") + (g_set.hz60 ? "60" : "50"));
+    l = ini_set(l, "refresh", std::string("refresh = ") + (g_set.hz60 ? "60" : "50"));   // (for an older launcher)
+    l = ini_set(l, "speed", std::string("speed = ") + (g_set.speed == 1 ? "pal" : g_set.speed == 2 ? "ntsc" : "auto"));
     l = ini_set(l, "voices_iso", "voices_iso = " + (g_voices_iso.empty() ? std::string("auto") : to_utf8(g_voices_iso)));
     l = ini_set(l, "text", std::string("text = ") + (g_set.ja_text ? "ja" : "en"));
 #endif
@@ -1274,7 +1311,7 @@ static void save_settings() {
 }
 
 // ---- the window
-enum Mode { kSettings, kPreparing, kControls };
+enum Mode { kSettings, kPreparing };
 static Mode g_mode = kSettings;
 static HWND g_win = nullptr;
 static HANDLE g_child = nullptr;          // this program with --prepare, building the game
@@ -1282,21 +1319,13 @@ static unsigned g_done = 0, g_total = 0;  // its progress, in thousandths (g_tot
 static std::wstring g_prog_text;          // what it is doing now
 static std::wstring g_prog_error;         // the last "error" line it printed
 static bool g_cancelled = false;
-static int g_hover = -1, g_focus = 0;
+static int g_focus = 0;
 static bool g_confirm_compile = false;    // "Compile again" asks once
-static ULONG_PTR g_gdiplus = 0;
 
 struct Row { const wchar_t *label; std::vector<const wchar_t *> values; int *value; bool *toggle; bool folder = false; bool iso = false; bool controls = false; bool cheats = false; int tab = 1; bool preset = false; bool scenery = false; bool films = false; int mod = 0; bool mods_folder = false; bool button() const { return scenery || films || copy || mods_folder; } bool rate = false; bool texts = false, voices_iso = false, copy = false; };
-// The settings in eight tabs: Game, Discs (the voices and the language of the texts, 27/12), Picture (how the game is drawn), HD (what is made larger, and the packs), Mods (27/12), Display (the window and what is shown on it), Controls, Advanced. Four until
+// The settings in eight tabs (view.inc makes the window's pages of them: Display, Picture and HD are the three of the page Picture; Discs and Mods have links of their own): Game, Discs (the voices and the language of the texts, 27/12), Picture (how the game is drawn), HD (what is made larger, and the packs), Mods (27/12), Display (the window and what is shown on it), Controls, Advanced. Four until
 // 25/12; five until 26/12, when the Picture tab had twelve rows, thirteen on a slower card.
 static int g_tab = 0;
-static const int kTabCount = 8;
-static const int kTabOrder[kTabCount] = {0, 6, 1, 5, 7, 2, 3, 4};   // from left to right
-static int tab_beside(int tab, int step) {
-    int at = 0;
-    while (at < kTabCount - 1 && kTabOrder[at] != tab) ++at;
-    return kTabOrder[(at + step + kTabCount) % kTabCount];
-}
 static const wchar_t *tab_name(int t) {
     switch (t) {
     case 0: return T(L"Game", L"Jogo");
@@ -1340,7 +1369,8 @@ static std::string scenery_mark() { const Card *c = used_card(); return c ? to_u
 constexpr double kFilmPictures = 65096, kFilmShare = 0.29, kFilmMore = 2.5;   // all the films' pictures; what one takes: this much of a million pixels, and this many ms more
 static double card_speed(const std::string &name) {
     double best = 0;
-    const std::string all = read_text(scenery_dir() + L"\\card.txt");
+    static Kept<std::string> kept;
+    const std::string all = kept.get([] { return read_text(scenery_dir() + L"\\card.txt"); });
     for (size_t at = 0; at < all.size();) {
         size_t nl = all.find('\n', at);
         if (nl == std::string::npos) nl = all.size();
@@ -1410,7 +1440,8 @@ static const FilmsMade &films_made(bool again = false) {
 }
 static bool films_all_made() { std::string v; return ini_get(launcher_lines(), "films_all", v) && v == "done" && films_made().count > 0; }
 // Windows writes and reads the files (its Media Foundation: not under Wine), and a dedicated card makes the pictures
-static bool films_here() { return !GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"); }
+static bool in_windows() { return !GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "wine_get_version"); }
+static bool films_here() { return in_windows(); }
 static bool films_can() { return films_here() && !processor_graphics() && !on_deck(); }
 static int films_minutes() {   // how long all of them take on this card, about; 0: the game has not measured it yet
     const Card *c = used_card();
@@ -1449,7 +1480,7 @@ static std::vector<Row> all_rows() {
                             T(L"Edges + temporal", L"Contornos + temporal"), L"SMAA", T(L"SMAA + temporal", L"SMAA + temporal")},
          &g_set.aa, nullptr},
         {T(L"Picture shape", L"Formato da imagem"), {L"4:3", L"16:9", L"16:10", T(L"Stretch to window", L"Esticar à janela")}, &g_set.shape, nullptr},
-        {T(L"Resolution", L"Resolução"), {g_auto_shown.c_str(), L"1x (416p)", L"2x (832p)", L"3x (1248p)", L"4x (1664p)"}, &g_set.res, nullptr},
+        {T(L"Internal resolution", L"Resolução interna"), {g_auto_shown.c_str(), L"1x (416p)", L"2x (832p)", L"3x (1248p)", L"4x (1664p)"}, &g_set.res, nullptr},
         {T(L"Text and menus", L"Texto e menus"), {T(L"Soft", L"Suave"), T(L"Sharp", L"Nítido"), T(L"Sharpest", L"Muito nítido")}, &g_set.text, nullptr},
         {T(L"HD scenery", L"Cenários em HD"), {}, nullptr, &g_set.hd},
         {T(L"HD 3D world", L"Mundo 3D em HD"), {}, nullptr, &g_set.world_hd},
@@ -1463,11 +1494,8 @@ static std::vector<Row> all_rows() {
         {T(L"Show VRAM", L"Mostrar VRAM"), {}, nullptr, &g_set.vram},
     };
 #ifdef FFX_PAL
-    g_set.rate = g_set.fps60 ? 1 : g_set.hz60 && !ntsc_disc() ? 2 : 0;
-    if (ntsc_disc()) r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"60 Hz (original)", L"60 Hz (original)"), T(L"60 FPS (smoother motion)", L"60 FPS (movimento mais fluido)")}, &g_set.rate, nullptr});
-    else
-    r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"50 Hz (original PAL)", L"50 Hz (PAL original)"), T(L"60 FPS (smoother motion)", L"60 FPS (movimento mais fluido)"), T(L"60 Hz (game 20% faster)", L"60 Hz (jogo 20% mais rápido)")},
-                 &g_set.rate, nullptr});   // one choice of three (the user's idea, 25/12): with two switches, 60 Hz was taken for 60 FPS
+    g_set.rate = g_set.fps60 ? 1 : 0;
+    r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"Original", L"Originais"), T(L"Unlocked", L"Desbloqueadas")}, &g_set.rate, nullptr});   // (how many at most: view.inc frame_limits; how fast the game goes is a setting of its own since 30/12)
     r.back().rate = true;
 #endif
     r.push_back({T(L"Graphics API", L"API gráfica"), {L"Vulkan", L"Direct3D 12"}, &g_set.api, nullptr});
@@ -1497,7 +1525,7 @@ static std::vector<Row> all_rows() {
     }
     if (g_tab == 7 && !g_mods_read) read_mods();
     r.push_back({T(L"Mods", L"Mods"), {}, nullptr, &g_set.mods});
-    for (int i = g_mods_from; i < std::min(static_cast<int>(g_mods.size()), g_mods_from + kModRows); ++i) {
+    for (int i = 0; i < static_cast<int>(g_mods.size()); ++i) {   // (all of them: the page scrolls)
         r.push_back({g_mods[static_cast<size_t>(i)].name.c_str(), {}, nullptr, &g_mods[static_cast<size_t>(i)].on});
         r.back().mod = i + 1;
     }
@@ -1607,7 +1635,7 @@ static void reset_row(const Row &r) {
     if (r.toggle == &g_set.hd) g_set.hd_auto = d.hd_auto;
     if (r.value == &g_set.letters) g_set.letters_auto = true;
     if (!row_changed(r)) return;
-    if (r.rate) g_set.fps60 = d.fps60, g_set.hz60 = false;
+    if (r.rate) g_set.fps60 = d.fps60;
     const char *base = reinterpret_cast<const char *>(&g_set), *dbase = reinterpret_cast<const char *>(&d);
     if (r.cheats) g_set.cheats = d.cheats;
     else if (r.value) *r.value = *reinterpret_cast<const int *>(dbase + (reinterpret_cast<const char *>(r.value) - base));
@@ -1617,12 +1645,8 @@ static void reset_row(const Row &r) {
 static int changed_in_tab() {
     int n = 0;
     for (const Row &w : rows()) n += row_changed(w) ? 1 : 0;
+    if (g_tab == 2) n += (g_set.size_w && g_set.shape == own_shape()) + (g_set.speed != 0 && !ntsc_disc());   // (what has no row of its own: view.inc display_page)
     return n;
-}
-static size_t most_rows() {
-    size_t n[kTabCount] = {};
-    for (const Row &w : g_drawing ? drawn_rows() : all_rows()) ++n[w.tab];
-    return *std::max_element(n, n + kTabCount);
 }
 // look: shown Sharp, Crisp, Soft; stored 2, 0, 1
 static int look_index() { return g_set.look == 2 ? 0 : g_set.look == 0 ? 1 : 2; }
@@ -1725,7 +1749,7 @@ static const long long kVramFilm[5] = {0, 540, 540, 880, 950};      // HD films 
 static const long long kVramFilmMore[5] = {0, 540, 600, 300, 300};  // with HD scenery on: part of what makes them is there already (with the HD 3D world, all of it)
 static const long long kVram60[5] = {0, 250, 50, 270, 650};        // 60 FPS
 static const long long kVramPack[5] = {0, 850, 850, 1090, 1100};      // an HD texture pack (at most: it fills up while playing)
-// ---- the sidebar (2026-12-20, after VODKA's launcher): the video memory of the choices, and what the setting in focus does and costs
+// ---- the help of a setting (2026-12-20, after VODKA's launcher; behind the question mark at its name since 31/12): what it does and costs, and the video memory of the choices
 struct SideInfo {
     std::wstring title, text;                                   // the setting in focus, and what it does
     std::vector<std::pair<std::wstring, std::wstring>> facts;   // "Graphics card: A lot", "Video memory: ~0.7 GB at 3x"
@@ -1760,7 +1784,7 @@ static const wchar_t *cost_word(int level) {
 static int weight_of(const Row &r, int choice) {
     if (r.value == &g_set.res) return choice == 0 ? auto_scale() : choice - 1;   // 1x nothing, 2x little, 3x some, 4x a lot
     if (r.preset) return choice >= 0 && choice < kPresetCustom ? kPresets[choice].scale : scale_index();
-    if (r.rate) return choice == 1 ? 3 : choice == 2 ? 1 : 0;   // (60 FPS: 1.6 to 2.5 times the work, measured; 60 Hz: 30 pictures a second and not 25)
+    if (r.rate) return choice == 1 ? 3 : 0;   // (60 FPS: 1.6 to 2.5 times the work, measured)
     if (r.value == &g_set.aa || r.value == &g_set.distant) return choice > 0 ? 1 : 0;
     if (r.folder) return choice == 1 ? 0 : 1;   // (its list: choose a folder, off)
     if (r.toggle == &g_set.film_hd) return films_all_made() ? 1 : 3;   // (while a film plays; made beforehand they only have to be shown)
@@ -1798,7 +1822,7 @@ static void info_for(const Row *r) {
             else fact(mem, L"+0 GB");
         };
         if (r->preset) {
-            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom. For the smoothest motion with a European disc, set the screen to 50 Hz (the ... button, Performance).", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado. Para o movimento mais fluido com um disco europeu, p\u00f5e o ecr\u00e3 a 50 Hz (bot\u00e3o ..., Desempenho).");
+            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom. For the smoothest motion, set the screen to 60 Hz (the ... button, Performance); with the game speed PAL, to 50 Hz.", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado. Para o movimento mais fluido, p\u00f5e o ecr\u00e3 a 60 Hz (bot\u00e3o ..., Desempenho); com a velocidade do jogo PAL, a 50 Hz.");
             else say(L"Sets resolution, anti-aliasing, text, HD options and 60 FPS at once. The first one is picked for your screen and graphics card. Changing one by hand shows Custom.",
                 L"Muda de uma vez resolução, anti-aliasing, texto, opções HD e 60 FPS. A primeira é escolhida para o teu ecrã e a tua placa. Mudar uma à mão mostra Personalizado.");
             fact(T(L"Light", L"Leve"), T(L"2x · no HD", L"2x · sem HD"));
@@ -1921,10 +1945,6 @@ static void info_for(const Row *r) {
             say(L"Smooth: a texture seen small, like a floor running into the distance, is read at four places and averaged, so its pattern does not shimmer. Normal reads it once, like the console.",
                 L"Suaves: uma textura vista pequena, como um chão que se perde ao longe, é lida em quatro sítios e a média tira-lhe o tremido. Normais: lida uma vez, como na consola.");
             fact(gpu, cost_word(g_set.distant ? 1 : 0));
-        } else if (r->value == &g_set.vsync) {
-            say(L"Only whole pictures go to the screen, at its own pace.\n\nAuto: on, but off on graphics cards that would make the game wait for the screen (AMD in Windows).\n\nOff: the least delay, but the picture may look cut when it moves (tearing).",
-                L"Só vão imagens inteiras para o ecrã, ao ritmo dele.\n\nAuto: ligado, menos nas placas gráficas que fariam o jogo esperar pelo ecrã (AMD em Windows).\n\nDesligado: o menor atraso, mas a imagem pode parecer cortada quando mexe (tearing).");
-            fact(gpu, cost_word(0));
         } else if (r->toggle == &g_set.fps) {
             say(L"A box in the corner with the pictures a second and the time of each one.",
                 L"Uma caixa no canto com as imagens por segundo e o tempo de cada uma.");
@@ -1934,18 +1954,12 @@ static void info_for(const Row *r) {
                 L"Uma linha no canto com a memória de vídeo em uso: a do jogo e a da placa gráfica. Por baixo da caixa dos FPS quando esta está ligada.");
             fact(gpu, cost_word(0));
 #ifdef FFX_PAL
-        } else if (r->rate && ntsc_disc()) {
-            say(L"60 Hz: the original, 30 pictures a second.\n\n60 FPS: new pictures between the game's.\n+ Smoother motion\n+ Same speed, sound and dialogues\n− About 2x the work for the graphics card\n− Almost complete: small glitches may still appear",
-                L"60 Hz: o original, 30 imagens por segundo.\n\n60 FPS: imagens novas entre as do jogo.\n+ Movimento mais fluido\n+ Mesma velocidade, som e diálogos\n− Cerca do dobro do trabalho para a placa\n− Quase completo: ainda podem aparecer pequenas falhas");
-            fact(gpu, cost_word(weight_of(*r, g_set.rate)));
-            fact(cpu, cost_word(g_set.rate == 1 ? 2 : 0));
-            if (g_set.rate == 1 && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
         } else if (r->rate) {
-            say(L"50 Hz: the original.\n\n60 FPS: new pictures between the game's.\n+ Smoother motion\n+ Same speed, sound and dialogues\n\u2212 About 2x the work for the graphics card\n\u2212 Almost complete: small glitches may still appear\n\n60 Hz: the whole game 20% faster, like the American version.\n+ Even motion on a 60 Hz screen\n+ Light on the graphics card\n\u2212 Dialogues can get out of sync",   // what is good and bad about each (the user's request, 25/12)
-                L"50 Hz: o original.\n\n60 FPS: imagens novas entre as do jogo.\n+ Movimento mais fluido\n+ Mesma velocidade, som e diálogos\n\u2212 Cerca do dobro do trabalho para a placa\n\u2212 Quase completo: ainda podem aparecer pequenas falhas\n\n60 Hz: o jogo inteiro 20% mais rápido, como a versão americana.\n+ Movimento certo num ecrã de 60 Hz\n+ Leve para a placa gráfica\n\u2212 Os diálogos podem ficar dessincronizados");
-            fact(gpu, cost_word(weight_of(*r, g_set.rate)));   // (60 Hz: 30 pictures a second and not 25; "+20%" read as a fifth of the card, the user, 25/12)
-            fact(cpu, cost_word(g_set.rate == 1 ? 2 : g_set.rate == 2 ? 1 : 0));
-            if (g_set.rate == 1 && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
+            say(L"Unlocked: new pictures between the game's, up to 60 a second. Smoother motion; the speed, the sound and the dialogues stay as they are. Small glitches may still appear.\n\nOriginal: the pictures the game makes itself, and no others.",
+                L"Desbloqueadas: imagens novas entre as do jogo, até 60 por segundo. Movimento mais fluido; a velocidade, o som e os diálogos ficam iguais. Ainda podem aparecer pequenas falhas.\n\nOriginais: só as imagens que o próprio jogo faz.");
+            fact(gpu, cost_word(weight_of(*r, 1)));
+            fact(cpu, cost_word(2));
+            if (kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
 #endif
         } else if (r->toggle == &g_set.film_skip) {
             say(L"While a film plays, press Triangle (Y, or its key) twice to skip it. Nothing shows on the film until the first press. Off: films always play to the end. Tutorials can be skipped either way.",
@@ -1986,244 +2000,9 @@ static void info_for(const Row *r) {
     g_side.advice = b;
 }
 
-static const int kW = 1060;     // the settings (left) and the sidebar (right; 780 until 20/12)
-static const int kSideW = 300;
-static const int kTabsH = 48;   // the tab bar above the settings
-static const int kBodyH = 408;   // the settings of a tab, and the box beside them: the window keeps its height whatever a tab holds
-static const wchar_t *preset_label(int p) {
-    return preset_text(p);
-}
-static int row_height() { return std::min(44, kBodyH / std::max(1, static_cast<int>(most_rows()))); }
-static int window_height() { return 106 + kTabsH + kBodyH + 16 + 112; }
-static float g_scale = 1.0f;
-static int S(float v) { return static_cast<int>(v * g_scale + 0.5f); }
-
-// hit areas, in client pixels: rows (arrows and the row), buttons
-struct Hit { RECT r; int id; };   // id: 100+row*4 (+2 the row), 900 play, 901 compile, 902 defaults, 903 cancel, 1999 outside an open list, 2000+ its choices
-static std::vector<Hit> g_hits;
-
-// ---- drawing only what changed (the user's report, 26/12: a little slow under the mouse). Going from one row to the next drew the whole window again, its background and all: 13 to 18 ms on a fast PC, a
-// refresh of its screen or more. Now the window is kept in a picture of its own, the background in another, and the mouse has only the two rows and the box beside them drawn again.
-struct Layer {   // a picture as large as the window
-    HDC dc = nullptr;
-    HBITMAP bmp = nullptr;
-    HGDIOBJ old = nullptr;
-    int w = 0, h = 0;
-    bool fit(HDC like, int W, int H) {   // true: a new one, with nothing in it yet
-        if (dc && w == W && h == H) return false;
-        if (dc) SelectObject(dc, old), DeleteObject(bmp), DeleteDC(dc);
-        dc = CreateCompatibleDC(like), bmp = CreateCompatibleBitmap(like, W, H), old = SelectObject(dc, bmp), w = W, h = H;
-        return true;
-    }
-};
-static Layer g_back, g_sky;
-static std::vector<RECT> g_parts;   // the parts being drawn again; empty: all of the window
-static RECT g_box{};                // the box beside the settings (what the one under the mouse does, and its comparison)
-static bool skip(float x, float y, float w, float h, float more = 2) {   // nothing of it is in those parts
-    for (const RECT &r : g_parts)
-        if (x - more < static_cast<float>(r.right) && x + w + more > static_cast<float>(r.left) && y - more < static_cast<float>(r.bottom) && y + h + more > static_cast<float>(r.top)) return false;
-    return !g_parts.empty();
-}
-
-static gp::Color rgba(int r, int g, int b, int a = 255) { return gp::Color(static_cast<BYTE>(a), static_cast<BYTE>(r), static_cast<BYTE>(g), static_cast<BYTE>(b)); }
-static void round_rect(gp::GraphicsPath &p, float x, float y, float w, float h, float r) {
-    p.AddArc(x, y, 2 * r, 2 * r, 180, 90);
-    p.AddArc(x + w - 2 * r, y, 2 * r, 2 * r, 270, 90);
-    p.AddArc(x + w - 2 * r, y + h - 2 * r, 2 * r, 2 * r, 0, 90);
-    p.AddArc(x, y + h - 2 * r, 2 * r, 2 * r, 90, 90);
-    p.CloseFigure();
-}
-static void fill_round(gp::Graphics &g, float x, float y, float w, float h, float r, const gp::Color &c) {
-    if (skip(x, y, w, h)) return;
-    gp::GraphicsPath p;
-    round_rect(p, x, y, w, h, r);
-    gp::SolidBrush b(c);
-    g.FillPath(&b, &p);
-}
-static void line_round(gp::Graphics &g, float x, float y, float w, float h, float r, const gp::Color &c, float width = 1.0f) {
-    if (skip(x, y, w, h, 2 + width)) return;
-    gp::GraphicsPath p;
-    round_rect(p, x, y, w, h, r);
-    gp::Pen pen(c, width);
-    g.DrawPath(&pen, &p);
-}
-// Japanese (27/12) in letters of its own, a part of M PLUS 1p with the characters the texts use (assets\fonts): Segoe UI has none, and what Windows puts in their
-// place depends on the PC (Proton has nothing to put). Everything is in them while the launcher is in Japanese, and the language's own name in the list always.
-static const wchar_t kJapanese[] = L"Recomp Sans JP";
-static std::wstring fonts_folder() { return g_dir + L"\\assets\\fonts"; }
-static const wchar_t *face_of(const wchar_t *s, const wchar_t *family = L"Segoe UI") {
-    if (*s == 0x2713 || !std::wcscmp(family, L"Segoe UI Light")) return family;   // (the tick; the game's name)
-    if (g_lang == 6) return kJapanese;
-    for (const wchar_t *c = s; *c; ++c) if (*c >= 0x3000) return kJapanese;
-    return family;
-}
-static const gp::FontFamily &japanese_family() {
-    static gp::PrivateFontCollection *const files = new gp::PrivateFontCollection;
-    static gp::FontFamily *const family = [] {
-        const bool here = files->AddFontFile((fonts_folder() + L"\\ja-regular.ttf").c_str()) == gp::Ok && files->AddFontFile((fonts_folder() + L"\\ja-bold.ttf").c_str()) == gp::Ok;
-        gp::FontFamily *f = here ? new gp::FontFamily(kJapanese, files) : nullptr;
-        if (f && f->IsAvailable()) return f;
-        delete f;
-        return new gp::FontFamily(L"Yu Gothic UI");   // (the files are not here: Windows' own)
-    }();
-    return *family;
-}
-static const gp::Font &font_of(const wchar_t *family, float size, int style) {   // (a dozen or two; made once, looked up by name each time before)
-    struct Kept { std::wstring family; float size; int style; const gp::Font *font; };
-    static std::vector<Kept> kept;
-    for (const Kept &k : kept)
-        if (k.size == size && k.style == style && k.family == family) return *k.font;
-    if (!std::wcscmp(family, kJapanese)) {
-        kept.push_back({family, size, style, new gp::Font(&japanese_family(), size, style, gp::UnitPixel)});
-        return *kept.back().font;
-    }
-    const gp::FontFamily ff(family);
-    kept.push_back({family, size, style, new gp::Font(&ff, size, style, gp::UnitPixel)});
-    return *kept.back().font;
-}
-static void text(gp::Graphics &g, const wchar_t *s, float x, float y, float w, float h, float size, const gp::Color &c, int style = gp::FontStyleRegular,
-                 gp::StringAlignment align = gp::StringAlignmentNear, const wchar_t *family = L"Segoe UI") {
-    if (skip(x, y, w, h, size)) return;
-    const gp::Font &font = font_of(face_of(s, family), size, style);
-    gp::SolidBrush b(c);
-    gp::StringFormat fmt;
-    fmt.SetAlignment(align);
-    fmt.SetLineAlignment(gp::StringAlignmentCenter);
-    fmt.SetFormatFlags(gp::StringFormatFlagsNoWrap);
-    fmt.SetTrimming(gp::StringTrimmingEllipsisCharacter);
-    g.DrawString(s, -1, &font, gp::RectF(x, y, w, h), &fmt, &b);
-}
-static float text_width(gp::Graphics &g, const wchar_t *s, float size, int style) {
-    gp::RectF out;
-    g.MeasureString(s, -1, &font_of(face_of(s), size, style), gp::PointF(0, 0), &out);
-    return out.Width;
-}
-// text over several lines in a column w wide: returns the height it took
-static float wrap_text(gp::Graphics &g, const wchar_t *s, float x, float y, float w, float size, const gp::Color &c, int style = gp::FontStyleRegular) {
-    const gp::Font &font = font_of(face_of(s), size, style);
-    gp::SolidBrush b(c);
-    gp::StringFormat fmt;
-    fmt.SetTrimming(gp::StringTrimmingWord);
-    gp::RectF out;
-    g.MeasureString(s, -1, &font, gp::RectF(0, 0, w, 10000.0f), &fmt, &out);
-    if (!skip(x, y, w, out.Height + 1, size)) g.DrawString(s, -1, &font, gp::RectF(x, y, w, out.Height + 1), &fmt, &b);
-    return out.Height;
-}
-
-static const gp::Color kBgTop = rgba(14, 18, 30), kBgBottom = rgba(6, 8, 13), kPanel = rgba(255, 255, 255, 10), kLine = rgba(255, 255, 255, 26),
-                       kTitle = rgba(246, 247, 250), kText = rgba(214, 219, 230), kDim = rgba(128, 136, 156), kAccent = rgba(242, 193, 78),
-                       kAccentSoft = rgba(242, 193, 78, 34), kValue = rgba(250, 216, 140), kDark = rgba(20, 16, 8), kDanger = rgba(255, 110, 110),
-                       kGood = rgba(120, 214, 150);
-
-// the flags (the language list, top right): the United Kingdom for English, Portugal for Portuguese, France, Spain, Germany, Italy, Japan
-static void flag_uk(gp::Graphics &g, float x, float y, float w, float h) {
-    gp::SolidBrush blue(rgba(1, 33, 105));
-    g.FillRectangle(&blue, x, y, w, h);
-    gp::Pen white_d(rgba(255, 255, 255), h * 0.2f), red_d(rgba(200, 16, 46), h * 0.07f);
-    g.DrawLine(&white_d, x, y, x + w, y + h);
-    g.DrawLine(&white_d, x + w, y, x, y + h);
-    g.DrawLine(&red_d, x, y, x + w, y + h);
-    g.DrawLine(&red_d, x + w, y, x, y + h);
-    gp::SolidBrush white(rgba(255, 255, 255)), red(rgba(200, 16, 46));
-    const float c = h / 3.0f, r = h / 5.0f;
-    g.FillRectangle(&white, x, y + (h - c) / 2, w, c);
-    g.FillRectangle(&white, x + (w - c) / 2, y, c, h);
-    g.FillRectangle(&red, x, y + (h - r) / 2, w, r);
-    g.FillRectangle(&red, x + (w - r) / 2, y, r, h);
-}
-static void flag_pt(gp::Graphics &g, float x, float y, float w, float h) {
-    gp::SolidBrush green(rgba(0, 102, 0)), red(rgba(255, 0, 0)), yellow(rgba(255, 221, 0)), white(rgba(255, 255, 255)), red_shield(rgba(214, 0, 0));
-    g.FillRectangle(&green, x, y, w * 0.4f, h);
-    g.FillRectangle(&red, x + w * 0.4f, y, w * 0.6f, h);
-    const float cx = x + w * 0.4f, cy = y + h / 2, rr = h * 0.3f;
-    g.FillEllipse(&yellow, cx - rr, cy - rr, 2 * rr, 2 * rr);
-    const float sw = rr * 1.05f, sh = rr * 1.25f;
-    g.FillRectangle(&red_shield, cx - sw / 2, cy - sh / 2, sw, sh);
-    g.FillRectangle(&white, cx - sw * 0.3f, cy - sh * 0.3f, sw * 0.6f, sh * 0.6f);
-}
-static void flag_stripes(gp::Graphics &g, float x, float y, float w, float h, bool vertical, const gp::Color &a, const gp::Color &b, const gp::Color &c,
-                         float first = 1.0f / 3, float second = 1.0f / 3) {   // three stripes: France (vertical), Germany; Spain 1:2:1
-    gp::SolidBrush ba(a), bb(b), bc(c);
-    if (vertical) {
-        g.FillRectangle(&ba, x, y, w * first, h);
-        g.FillRectangle(&bb, x + w * first, y, w * second, h);
-        g.FillRectangle(&bc, x + w * (first + second), y, w * (1 - first - second), h);
-    } else {
-        g.FillRectangle(&ba, x, y, w, h * first);
-        g.FillRectangle(&bb, x, y + h * first, w, h * second);
-        g.FillRectangle(&bc, x, y + h * (first + second), w, h * (1 - first - second));
-    }
-}
-static void draw_flag(gp::Graphics &g, int lang, float x, float y, float w, float h, bool chosen, bool hover) {
-    if (skip(x, y, w, h, 5)) return;
-    gp::GraphicsPath clip;
-    round_rect(clip, x, y, w, h, h * 0.18f);
-    const gp::GraphicsState was = g.Save();   // (inside the parts being drawn)
-    g.SetClip(&clip, gp::CombineModeIntersect);
-    if (lang == 1) flag_pt(g, x, y, w, h);
-    else if (lang == 2) flag_stripes(g, x, y, w, h, true, rgba(0, 85, 164), rgba(255, 255, 255), rgba(239, 65, 53));
-    else if (lang == 3) flag_stripes(g, x, y, w, h, false, rgba(170, 21, 27), rgba(241, 191, 0), rgba(170, 21, 27), 0.25f, 0.5f);
-    else if (lang == 4) flag_stripes(g, x, y, w, h, false, rgba(0, 0, 0), rgba(221, 0, 0), rgba(255, 206, 0));
-    else if (lang == 5) flag_stripes(g, x, y, w, h, true, rgba(0, 146, 70), rgba(255, 255, 255), rgba(206, 43, 55));
-    else if (lang == 6) {
-        gp::SolidBrush white(rgba(255, 255, 255)), red(rgba(188, 0, 45));
-        g.FillRectangle(&white, x, y, w, h);
-        g.FillEllipse(&red, x + w / 2 - h * 0.3f, y + h * 0.2f, h * 0.6f, h * 0.6f);
-    } else flag_uk(g, x, y, w, h);
-    if (!chosen) {
-        gp::SolidBrush dim(rgba(6, 8, 13, hover ? 70 : 150));
-        g.FillRectangle(&dim, x, y, w, h);
-    }
-    g.Restore(was);
-    line_round(g, x - 1.5f, y - 1.5f, w + 3, h + 3, h * 0.22f, chosen ? kAccent : rgba(255, 255, 255, hover ? 90 : 40), chosen ? 1.6f : 1.0f);
-}
-
-// The four face buttons of a layout, small and round, ending at `right` (as the quick menu draws them): PlayStation's green triangle, red
-// circle, blue cross and pink square; Xbox's Y, B, A and X in their colours; Nintendo's X, A, B and Y in white. For the "Button icons" row and its
-// list. layout: 0 PlayStation, 1 Xbox, 2 Nintendo, 3 the keyboard (a small one).
-static void pad_glyphs(gp::Graphics &g, float right, float cy, float d, int layout) {
-    if (skip(right - 5 * d, cy - d, 5 * d, 2 * d)) return;
-    if (layout == 3) {
-        const float w = d * 2.0f, h = d * 1.1f, x = right - w, y = cy - h / 2, k = w / 12.5f;
-        fill_round(g, x, y, w, h, d * 0.18f, rgba(24, 26, 31));
-        line_round(g, x, y, w, h, d * 0.18f, rgba(150, 156, 168));
-        gp::SolidBrush key(rgba(236, 238, 242));
-        for (int r = 0; r < 2; ++r) for (int c = 0; c < 6; ++c) g.FillRectangle(&key, x + k * (1.05f + static_cast<float>(c) * 1.82f), y + h * (0.2f + 0.24f * static_cast<float>(r)), k * 1.2f, h * 0.14f);
-        g.FillRectangle(&key, x + k * 3.2f, y + h * 0.68f, k * 6.2f, h * 0.14f);
-        return;
-    }
-    static const gp::Color kPs[4] = {rgba(64, 226, 160), rgba(255, 102, 102), rgba(124, 178, 232), rgba(255, 105, 248)};
-    static const gp::Color kXb[4] = {rgba(242, 194, 27), rgba(225, 55, 47), rgba(96, 190, 43), rgba(47, 127, 214)};
-    static const wchar_t *const kLetters[2][4] = {{L"Y", L"B", L"A", L"X"}, {L"X", L"A", L"B", L"Y"}};
-    const float gap = d * 0.25f;
-    float x = right - 4 * d - 3 * gap;
-    gp::SolidBrush body(rgba(24, 26, 31));
-    gp::Pen rim(rgba(110, 116, 128), std::max(1.0f, d / 18.0f));
-    for (int k = 0; k < 4; ++k, x += d + gap) {
-        g.FillEllipse(&body, x, cy - d / 2, d, d);
-        g.DrawEllipse(&rim, x, cy - d / 2, d, d);
-        const float cx = x + d / 2, s = d * 0.27f;
-        if (layout) {
-            text(g, kLetters[layout - 1][k], x, cy - d / 2, d, d, d * 0.62f, layout == 2 ? rgba(236, 238, 242) : kXb[k], gp::FontStyleBold, gp::StringAlignmentCenter);
-            continue;
-        }
-        gp::Pen pen(kPs[k], d * 0.13f);
-        pen.SetLineJoin(gp::LineJoinRound);
-        pen.SetStartCap(gp::LineCapRound);
-        pen.SetEndCap(gp::LineCapRound);
-        if (k == 0) {
-            const gp::PointF tri[3] = {{cx, cy - s * 1.05f}, {cx - s, cy + s * 0.7f}, {cx + s, cy + s * 0.7f}};
-            g.DrawPolygon(&pen, tri, 3);
-        } else if (k == 1) {
-            g.DrawEllipse(&pen, cx - s, cy - s, 2 * s, 2 * s);
-        } else if (k == 2) {
-            g.DrawLine(&pen, cx - s, cy - s, cx + s, cy + s);
-            g.DrawLine(&pen, cx + s, cy - s, cx - s, cy + s);
-        } else {
-            g.DrawRectangle(&pen, cx - s * 0.85f, cy - s * 0.85f, s * 1.7f, s * 1.7f);
-        }
-    }
-}
+static const wchar_t *preset_label(int p) { return preset_text(p); }
+static std::wstring fonts_folder() { return g_dir + L"\\assets\\fonts"; }   // Japanese is in letters of its own, a part of M PLUS 1p with the characters the texts use: what Windows has for it depends on the PC (Proton has nothing)
+static std::wstring lower(std::wstring s) { if (!s.empty() && g_lang != 4) s[0] = static_cast<wchar_t>(std::towlower(s[0])); return s; }   // (a word of a list inside a line; German keeps its capitals)
 
 // ---- keyboard controls (the "Keyboard" row): the keys.ini lines of the controller's buttons, the same the quick menu's "Change keys" writes.
 // One key per click; a key another button had moves to the clicked one and that button gets the clicked one's old keys (as in the quick
@@ -2410,52 +2189,7 @@ static void restore_keys() {
     g_key_msg = T(L"The default keys are back.", L"As teclas predefinidas foram repostas.");
 }
 
-static void paint_controls(gp::Graphics &g, float px, float py, float pw, float H) {
-    const std::vector<std::vector<std::string>> keys = read_keys();
-    const float ph = H - py - static_cast<float>(S(96));
-    fill_round(g, px, py, pw, ph, static_cast<float>(S(14)), kPanel);
-    line_round(g, px, py, pw, ph, static_cast<float>(S(14)), kLine);
-    text(g, T(L"Keyboard controls", L"Controlos do teclado"), px + static_cast<float>(S(24)), py + static_cast<float>(S(10)), pw / 2, static_cast<float>(S(30)),
-         static_cast<float>(S(17)), kTitle);
-    text(g, T(L"A controller works as it is: the names show its buttons.", L"Um comando funciona tal como está: os nomes mostram os seus botões."),
-         px + pw / 2 - static_cast<float>(S(20)), py + static_cast<float>(S(10)), pw / 2, static_cast<float>(S(30)), static_cast<float>(S(12)), kDim,
-         gp::FontStyleRegular, gp::StringAlignmentFar);
-    const float top = py + static_cast<float>(S(46)), rowh = (ph - static_cast<float>(S(46)) - static_cast<float>(S(46))) / 12.0f;
-    const float colw = (pw - static_cast<float>(S(24))) / 2;
-    for (int i = 0; i < kShownActions; ++i) {
-        const int col = i < 12 ? 0 : 1, row = i % 12;
-        const float x = px + static_cast<float>(S(12)) + colw * static_cast<float>(col), y = top + rowh * static_cast<float>(row);
-        const bool cap = g_capture == i, lit = cap || g_hover == 1000 + i;
-        if (lit) fill_round(g, x, y + 1, colw - static_cast<float>(S(6)), rowh - 2, static_cast<float>(S(8)), kAccentSoft);
-        text(g, label_of(i).c_str(), x + static_cast<float>(S(10)), y, colw * 0.6f, rowh, static_cast<float>(S(13)), lit ? kTitle : kText,
-             gp::FontStyleRegular, gp::StringAlignmentNear, L"Segoe UI Symbol");
-        const std::wstring k = cap ? T(L"Press a key  (Esc cancels)", L"Carrega numa tecla  (Esc cancela)") : keys_shown(keys[i]);
-        text(g, k.c_str(), x + colw * 0.6f, y, colw * 0.4f - static_cast<float>(S(16)), rowh, static_cast<float>(S(13)), cap ? kAccent : lit ? kValue : kText,
-             gp::FontStyleRegular, gp::StringAlignmentFar);
-        g_hits.push_back({{static_cast<LONG>(x), static_cast<LONG>(y), static_cast<LONG>(x + colw - S(6)), static_cast<LONG>(y + rowh)}, 1000 + i});
-    }
-    const std::wstring note = g_key_msg.empty() ? T(L"Click a line, then press the key. F1 opens the game's menu; L3 + R3 on a controller.",
-                                                    L"Clica numa linha e carrega na tecla. F1 abre o menu do jogo; L3 + R3 num comando.")
-                                                : g_key_msg;
-    text(g, note.c_str(), px + static_cast<float>(S(24)), py + ph - static_cast<float>(S(42)), pw - static_cast<float>(S(48)), static_cast<float>(S(34)),
-         static_cast<float>(S(12)), g_key_msg.empty() ? kDim : kValue, gp::FontStyleRegular, gp::StringAlignmentNear, L"Segoe UI Symbol");
-    // buttons: Restore the default keys (link), Back
-    const float by = H - static_cast<float>(S(80)), bh = static_cast<float>(S(48)), bw = static_cast<float>(S(200));
-    const float bx = px + pw - bw;
-    fill_round(g, bx, by, bw, bh, static_cast<float>(S(12)), g_hover == 1100 ? rgba(255, 210, 110) : kAccent);
-    text(g, T(L"Back", L"Voltar"), bx, by, bw, bh, static_cast<float>(S(17)), kDark, gp::FontStyleBold, gp::StringAlignmentCenter);
-    g_hits.push_back({{static_cast<LONG>(bx), static_cast<LONG>(by), static_cast<LONG>(bx + bw), static_cast<LONG>(by + bh)}, 1100});
-    text(g, g_confirm_keys ? T(L"Click again to restore the default keys", L"Clica outra vez para repor as teclas") : T(L"Restore the default keys", L"Repor as teclas predefinidas"),
-         px + static_cast<float>(S(4)), by, static_cast<float>(S(320)), bh, static_cast<float>(S(14)), g_confirm_keys ? kDanger : g_hover == 1101 ? kAccent : kDim,
-         gp::FontStyleUnderline);
-    g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(by), static_cast<LONG>(px + S(300)), static_cast<LONG>(by + bh)}, 1101});
-}
-
-// A row with choices opens a list of all of them under its field (click, or Enter / space on the row); the keyboard's left and right still
-// step through them. The disc image and HD texture rows list what can be done (choose a file or folder, go back to none).
-static int g_open = -1;   // the row whose list is open
-static int g_pick = 0;    // the choice lit in it (keyboard)
-static bool lists(const Row &r) { return !r.toggle && !r.controls && !r.button(); }
+// The choices of a row with a list; current: the one in use. The disc image and HD texture rows list what can be done (choose a file or folder, go back to none)
 static std::vector<std::wstring> choices(const Row &r, int &current) {
     std::vector<std::wstring> c;
     current = -1;
@@ -2483,28 +2217,6 @@ static std::vector<std::wstring> choices(const Row &r, int &current) {
     }
     return c;
 }
-// Three bars, as those of a phone's signal: how much an option asks of the graphics card (weight_of). Pale when the option is off
-static void weight_bars(gp::Graphics &g, float x, float cy, int level, bool on) {
-    const gp::Color c = level >= 3 ? kDanger : level == 2 ? kAccent : kGood;
-    for (int i = 0; i < 3; ++i) {
-        const float h = static_cast<float>(S(4 + 4 * i));
-        fill_round(g, x + static_cast<float>(S(6 * i)), cy + static_cast<float>(S(6)) - h, static_cast<float>(S(4)), h, static_cast<float>(S(1)),
-                   i >= level ? rgba(255, 255, 255, 26) : on ? c : gp::Color(80, c.GetR(), c.GetG(), c.GetB()));
-    }
-}
-static void draw_chevron(gp::Graphics &g, float cx, float cy, float size, const gp::Color &c, bool down) {
-    if (skip(cx - size, cy - size, 2 * size, 2 * size)) return;
-    gp::Pen pen(c, std::max(1.5f, size / 4.5f));
-    pen.SetStartCap(gp::LineCapRound);
-    pen.SetEndCap(gp::LineCapRound);
-    pen.SetLineJoin(gp::LineJoinRound);
-    const float h = size / 2;
-    gp::PointF pts[3];
-    if (down) { pts[0] = {cx - h, cy - h / 2}; pts[1] = {cx, cy + h / 2}; pts[2] = {cx + h, cy - h / 2}; }
-    else { pts[0] = {cx - h / 2, cy - h}; pts[1] = {cx + h / 2, cy}; pts[2] = {cx - h / 2, cy + h}; }
-    g.DrawLines(&pen, pts, 3);
-}
-
 // ---- the version, and a look for a newer one on GitHub (VODKA's launcher: "Check for updates", for those who play an old version).
 // Once a day by itself when the launcher opens, or on a click; only the release's name is read (api.github.com, WinHTTP), nothing is sent
 // but the request. FFX_UPDATE_TEST=<tag> (tests) answers with that tag without the network.
@@ -2561,9 +2273,8 @@ static std::string latest_release() {
 static void check_updates() {
     if (g_update == kUpChecking) return;
     wchar_t test[64];
-    if (GetEnvironmentVariableW(L"FFX_UPDATE_TEST", test, 64)) { update_answer(test); InvalidateRect(g_win, nullptr, FALSE); return; }
+    if (GetEnvironmentVariableW(L"FFX_UPDATE_TEST", test, 64)) { update_answer(test); return; }
     g_update = kUpChecking;
-    InvalidateRect(g_win, nullptr, FALSE);
     std::thread([] {
         std::wstring tag;
         const std::string j = latest_release();
@@ -2582,652 +2293,44 @@ static void update_at_start() {   // the answer of the last look; a new look onc
     if (g_set.update_check && (!ini_get_raw(l, "update_day", day) || std::atoll(day.c_str()) != today())) check_updates();
 }
 
-#include "compare.inc"   // the comparison pictures of the Picture tab, under what the option does
-
+#include "stage_run.inc"     // the campsite from the player's own disc
+#include "sound.hpp"
+#include "scene.inc"         // the picture
+#include "sound_out.inc"
+#include "pads.inc"          // controllers
+#include "start_sound.inc"   // the sound of Play
+#include "paint.inc"         // words and shapes
+// The four face buttons of a layout, small and round, ending at `right` (as the quick menu draws them): PlayStation's green triangle, red
+// circle, blue cross and pink square; Xbox's Y, B, A and X in their colours; Nintendo's X, A, B and Y in white. For the "Button icons" row and its
+#include "compare.inc"       // the comparison pictures of the Picture pages, in what the question mark says
+// ---- what the window asks for (below, after the pages)
+static void step(int row, int dir);
+static void choose_row(int row, int k);
+static void change_rate(bool more);
+static void set_speed(int k);
+static void compile_again();
+static void all_defaults();
+static void press_play();
+static void skip_and_play();
+static void cancel_busy();
+static void card_answer(int k);
+static void disc_chosen();
+static bool choose_iso(HWND owner);
+static void open_release() { ShellExecuteW(nullptr, L"open", (std::wstring(L"https://github.com/") + kRepo + L"/releases/latest").c_str(), nullptr, nullptr, SW_SHOWNORMAL); }
 #ifdef FFX_PAL
-static void text_fit(gp::Graphics &g, const wchar_t *s, float x, float y, float w, float h, float size, const gp::Color &c, int style = gp::FontStyleRegular) {   // a little smaller when it is too long
-    while (size > static_cast<float>(S(10)) && text_width(g, s, size, style) > w) size -= 0.5f;
-    text(g, s, x, y, w + static_cast<float>(S(6)), h, size, c, style);
-}
-// Under the rows of Discs: at the left the discs that give the texts, one for each language, with their numbers; at the right the voices, and what the choice in use needs (the user's request, 27/12: which
-// number each one is, said plainly). What is in use is lit; a tick beside each disc that is here.
-static void discs_table(gp::Graphics &g, float px, float y, float pw, float end) {
-    if (end - y < static_cast<float>(S(150))) return;
-    fill_round(g, px, y, pw, end - y, static_cast<float>(S(14)), kPanel);
-    line_round(g, px, y, pw, end - y, static_cast<float>(S(14)), kLine);
-    const int d = disc_now();
-    const bool ja = g_set.voices != 0;
-    const float s8 = static_cast<float>(S(8)), h = static_cast<float>(S(20)), size = static_cast<float>(S(13)), small = static_cast<float>(S(12)), top = y + static_cast<float>(S(10)), first = top + static_cast<float>(S(25));
-    const float lx = px + static_cast<float>(S(26)), lw = pw / 2 - static_cast<float>(S(44)), rx = px + pw / 2 + static_cast<float>(S(14)), rw = pw / 2 - static_cast<float>(S(34));
-    const auto line = [&](float x, float w, float at, const wchar_t *what, const wchar_t *number, bool lit, bool here) {
-        if (lit) fill_round(g, x - s8, at, w + 2 * s8, h, static_cast<float>(S(6)), kAccentSoft);
-        text_fit(g, what, x, at, w - static_cast<float>(S(number ? 96 : 0)), h, size, lit ? kValue : kText);
-        if (number) text(g, number, x, at, w - static_cast<float>(S(20)), h, size, lit ? kValue : kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
-        if (here) text(g, L"\u2713", x, at, w, h, size, kAccent, gp::FontStyleBold, gp::StringAlignmentFar);
-    };
-    text(g, T(L"Texts: one of these discs", L"Textos: um destes discos"), lx, top, lw, h, static_cast<float>(S(14)), kTitle, gp::FontStyleBold);
-    const wchar_t *const names[] = {T(L"English", L"Inglês"), T(L"French", L"Francês"), T(L"German", L"Alemão"), T(L"Italian", L"Italiano"), T(L"Spanish", L"Espanhol"), T(L"Japanese (International)", L"Japonês (International)")};
-    for (int k = 0; k <= kInternational; ++k) line(lx, lw, first + h * static_cast<float>(k), names[k], kSerials[k], k == d, k == d || have_kind(k));
-    text(g, T(L"Voices", L"Vozes"), rx, top, rw, h, static_cast<float>(S(14)), kTitle, gp::FontStyleBold);
-    line(rx, rw, first, T(L"English", L"Inglês"), nullptr, !ja, false);
-    text_fit(g, T(L"On every one of those discs", L"Já vêm em todos esses discos"), rx + static_cast<float>(S(84)), first, rw - static_cast<float>(S(84)), h, small, kDim);
-    line(rx, rw, first + h, T(L"Japanese", L"Japonês"), kSerials[kFirstJapanese], ja, !voices_source().empty());
-    float at = first + 2 * h + static_cast<float>(S(3));
-    at += wrap_text(g, (std::wstring(T(L"Add the first Japanese disc, from 2001", L"Junta o primeiro disco japonês, de 2001")) + (g_lang == 6 ? L"。" : L". ") + T(L"It is needed only once: copy its voices to this PC, and it can be put away.", L"Só é preciso uma vez: copias as vozes para este PC e depois podes guardar o disco.")).c_str(), rx, at, rw, small, kDim);
-    if (d >= 0)   // ("Your choice needs: SCES-50490 + SLPS-25050")
-        text_fit(g, (std::wstring(T(L"Your choice needs: ", L"A tua escolha precisa de: ")) + kSerials[d] + (ja ? std::wstring(L" + ") + kSerials[kFirstJapanese] : std::wstring())).c_str(), rx, first + 5 * h, rw, h, size, kAccent, gp::FontStyleBold);
-}
-#endif
-static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: what has to be drawn again (none: all of it)
-    RECT rc;
-    GetClientRect(g_win, &rc);
-    const int W = rc.right, H = rc.bottom;
-    const Drawing drawing;   // (the rows and the files are asked for many times in one drawing: once is enough)
-    if (g_sky.fit(dc, W, H)) {   // the background: made once
-        gp::Graphics g(g_sky.dc);
-        g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-        gp::LinearGradientBrush bg(gp::Point(0, 0), gp::Point(0, H), kBgTop, kBgBottom);
-        g.FillRectangle(&bg, 0, 0, W, H);
-        // a soft glow behind the title
-        {
-            gp::GraphicsPath glow;
-            glow.AddEllipse(static_cast<float>(W) * 0.15f, -static_cast<float>(S(120)), static_cast<float>(W) * 0.7f, static_cast<float>(S(260)));
-            gp::PathGradientBrush pb(&glow);
-            pb.SetCenterColor(rgba(242, 193, 78, 40));
-            gp::Color edge = rgba(242, 193, 78, 0);
-            int n = 1;
-            pb.SetSurroundColors(&edge, &n);
-            g.FillPath(&pb, &glow);
-        }
-    }
-    g_parts = g_back.fit(dc, W, H) ? std::vector<RECT>() : parts;
-    const std::vector<RECT> drawn = g_parts.empty() ? std::vector<RECT>{rc} : g_parts;
-    const HDC mem = g_back.dc;
-    for (const RECT &r : drawn) BitBlt(mem, r.left, r.top, r.right - r.left, r.bottom - r.top, g_sky.dc, r.left, r.top, SRCCOPY);
-    {
-        gp::Graphics g(mem);
-        g.SetSmoothingMode(gp::SmoothingModeAntiAlias);
-        g.SetTextRenderingHint(gp::TextRenderingHintAntiAliasGridFit);
-        for (size_t i = 0; i < g_parts.size(); ++i) {
-            const RECT &r = g_parts[i];
-            g.SetClip(gp::Rect(r.left, r.top, r.right - r.left, r.bottom - r.top), i ? gp::CombineModeUnion : gp::CombineModeReplace);
-        }
-        g_hits.clear();
-        const float m = static_cast<float>(S(34));
-        text(g, L"FINAL FANTASY X", m, static_cast<float>(S(26)), static_cast<float>(W) - 2 * m, static_cast<float>(S(44)), static_cast<float>(S(34)), kTitle,
-             gp::FontStyleRegular, gp::StringAlignmentNear, L"Segoe UI Light");
-        text(g, L"RECOMP", m + static_cast<float>(S(300)), static_cast<float>(S(34)), static_cast<float>(S(120)), static_cast<float>(S(30)), static_cast<float>(S(13)), kAccent,
-             gp::FontStyleBold);
-        {   // the version and the look for a newer one, after RECOMP
-            const float vx = m + static_cast<float>(S(372)), vy = static_cast<float>(S(34)), vh = static_cast<float>(S(30));
-            text(g, (L"v" + version_text()).c_str(), vx, vy, static_cast<float>(S(60)), vh, static_cast<float>(S(12)), kDim);
-            // the last answer (a newer version is a link to its page), then a box that looks again at once (the user, 21/12: "a box
-            // next to Up to date"; the Advanced setting went)
-            const float ux = vx + static_cast<float>(S(56)), fs = static_cast<float>(S(12));
-            std::wstring t;
-            gp::Color c = kDim;
-            int style = gp::FontStyleRegular, id = 0;
-            switch (g_update) {
-            case kUpChecking: t = T(L"Checking\u2026", L"A procurar\u2026"); break;
-            case kUpLatest: t = T(L"Up to date", L"Est\u00e1s na mais recente"); break;
-            case kUpNewer: t = T(L"New version: ", L"Vers\u00e3o nova: ") + g_update_tag + L" \u203a"; c = g_hover == 909 ? kValue : kAccent; style = gp::FontStyleBold; id = 909; break;
-            case kUpFailed: t = T(L"No answer from GitHub", L"Sem resposta do GitHub"); break;
-            default: break;
-            }
-            float tw = 0;
-            if (!t.empty()) {
-                const gp::Font &font = font_of(face_of(t.c_str()), fs, style);
-                gp::RectF out;
-                g.MeasureString(t.c_str(), -1, &font, gp::PointF(0, 0), &out);
-                tw = out.Width;
-                text(g, t.c_str(), ux, vy, tw + static_cast<float>(S(4)), vh, fs, c, style);
-                if (id) g_hits.push_back({{static_cast<LONG>(ux), static_cast<LONG>(vy), static_cast<LONG>(ux + tw), static_cast<LONG>(vy + vh)}, id});
-            }
-            const std::wstring b = T(L"Check for updates", L"Procurar atualiza\u00e7\u00f5es");
-            const gp::Font &font = font_of(face_of(b.c_str()), fs, gp::FontStyleRegular);
-            gp::RectF out;
-            g.MeasureString(b.c_str(), -1, &font, gp::PointF(0, 0), &out);
-            const float bh = static_cast<float>(S(24)), bw = out.Width + static_cast<float>(S(18));
-            const float bx = ux + (tw > 0 ? tw + static_cast<float>(S(10)) : 0.0f), by = vy + (vh - bh) / 2;
-            const bool busy = g_update == kUpChecking, hot = g_hover == 908 && !busy;
-            fill_round(g, bx, by, bw, bh, static_cast<float>(S(6)), hot ? rgba(255, 255, 255, 22) : rgba(255, 255, 255, 10));
-            line_round(g, bx, by, bw, bh, static_cast<float>(S(6)), hot ? rgba(242, 193, 78, 150) : kLine);
-            text(g, b.c_str(), bx, by, bw, bh, fs, busy ? kDim : (hot ? kValue : kText), gp::FontStyleRegular, gp::StringAlignmentCenter);
-            if (!busy) g_hits.push_back({{static_cast<LONG>(bx), static_cast<LONG>(by), static_cast<LONG>(bx + bw), static_cast<LONG>(by + bh)}, 908});
-        }
-        {   // the language: a field with the flag and the name; a click opens the list (lang_list_paint, over everything)
-            const float lw = static_cast<float>(S(170)), lh = static_cast<float>(S(32)), lx = static_cast<float>(W) - m - lw, ly = static_cast<float>(S(28));
-            const bool hot = g_hover == 904 || g_lang_open;
-            fill_round(g, lx, ly, lw, lh, static_cast<float>(S(8)), hot ? rgba(255, 255, 255, 22) : rgba(255, 255, 255, 12));
-            line_round(g, lx, ly, lw, lh, static_cast<float>(S(8)), hot ? rgba(242, 193, 78, 150) : kLine);
-            const float fw = static_cast<float>(S(27)), fh = static_cast<float>(S(18));
-            draw_flag(g, g_lang, lx + static_cast<float>(S(10)), ly + (lh - fh) / 2, fw, fh, true, false);
-            text(g, lang_name(g_lang), lx + static_cast<float>(S(46)), ly, lw - static_cast<float>(S(72)), lh, static_cast<float>(S(14)), hot ? kValue : kText);
-            draw_chevron(g, lx + lw - static_cast<float>(S(16)), ly + lh / 2, static_cast<float>(S(9)), hot ? kAccent : kDim, true);
-            g_hits.push_back({{static_cast<LONG>(lx), static_cast<LONG>(ly), static_cast<LONG>(lx + lw), static_cast<LONG>(ly + lh)}, 904});
-        }
-        text(g, edition(), m, static_cast<float>(S(68)), static_cast<float>(W) - 2 * m, static_cast<float>(S(22)), static_cast<float>(S(13)), kDim);
-        // author signature (framework.md 4: every recomp launcher, subtle, in a corner)
-        text(g, L"by Squall1904", static_cast<float>(S(12)), static_cast<float>(H) - static_cast<float>(S(26)), static_cast<float>(S(200)),
-             static_cast<float>(S(22)), static_cast<float>(S(12)), rgba(242, 193, 78, 210), gp::FontStyleRegular, gp::StringAlignmentNear);
-
-        const float px = m, py = static_cast<float>(S(106)), pw = static_cast<float>(W) - 2 * m;
-        const float rowh = static_cast<float>(S(static_cast<float>(row_height()))), rowf = std::min(static_cast<float>(S(32)), rowh - static_cast<float>(S(4)));   // a row, and the field in it
-        if (g_mode == kSettings) {
-            // the settings on the left, the sidebar on the right (what the setting in focus does and costs, the video memory)
-            const float pw_all = pw, side_gap = static_cast<float>(S(16)), side_w = static_cast<float>(S(kSideW));
-            const float pw = pw_all - side_gap - side_w;
-            {   // the tabs
-                const float gap = static_cast<float>(S(8)), th = static_cast<float>(S(36));
-                float need[kTabCount], all = 0, next = px;   // each as wide as its name asks, with the same room around it (seven names do not fit in seven equal parts: French)
-                for (int at = 0; at < kTabCount; ++at) all += need[at] = text_width(g, tab_name(kTabOrder[at]), static_cast<float>(S(15)), gp::FontStyleBold);
-                for (int at = 0; at < kTabCount; ++at) {
-                    const int t = kTabOrder[at];
-                    const float tx = next, tw = std::floor(need[at] + (pw - gap * (kTabCount - 1) - all) / kTabCount);
-                    next += tw + gap;
-                    const bool on = t == g_tab, hot = g_hover == 1200 + t;
-                    fill_round(g, tx, py, tw, th, static_cast<float>(S(10)), on ? kAccent : hot ? rgba(255, 255, 255, 26) : rgba(255, 255, 255, 12));
-                    if (!on) line_round(g, tx, py, tw, th, static_cast<float>(S(10)), hot ? rgba(242, 193, 78, 150) : kLine);
-                    text(g, tab_name(t), tx, py, tw, th, static_cast<float>(S(15)), on ? kDark : hot ? kTitle : kText, on ? gp::FontStyleBold : gp::FontStyleRegular,
-                         gp::StringAlignmentCenter);
-                    g_hits.push_back({{static_cast<LONG>(tx), static_cast<LONG>(py), static_cast<LONG>(tx + tw), static_cast<LONG>(py + th)}, 1200 + t});
-                }
-            }
-            const float py = static_cast<float>(S(106 + kTabsH));   // the rows, under the tabs
-            const std::vector<Row> r = rows();
-            const float ph = rowh * static_cast<float>(r.size()) + static_cast<float>(S(16));
-            fill_round(g, px, py, pw, ph, static_cast<float>(S(14)), kPanel);
-            line_round(g, px, py, pw, ph, static_cast<float>(S(14)), kLine);
-            for (size_t i = 0; i < r.size(); ++i) {
-                const float y = py + static_cast<float>(S(8)) + rowh * static_cast<float>(i);
-                const int id = 100 + static_cast<int>(i) * 4;
-                const bool lit = g_hover / 4 == id / 4 || g_focus == static_cast<int>(i);
-                if (lit) fill_round(g, px + static_cast<float>(S(8)), y + 2, pw - static_cast<float>(S(16)), rowh - 4, static_cast<float>(S(9)), kAccentSoft);
-                if (row_changed(r[i])) {   // not the default
-                    gp::SolidBrush dot(kAccent);
-                    const float d = static_cast<float>(S(6));
-                    g.FillEllipse(&dot, px + static_cast<float>(S(13)), y + rowh / 2 - d / 2, d, d);
-                }
-                const wchar_t *under = r[i].toggle && r[i].toggle == &g_set.film_skip ? T(L"Tutorials can always be skipped, regardless of this option", L"Podes sempre saltar os tutoriais, com ou sem esta opção") : nullptr;   // (the user's request, 25/12)
-                if (r[i].scenery)
-                    under = !g_set.hd ? T(L"Only used with HD scenery on", L"Só servem com os Cenários em HD ligados")
-                            : scenery_all_made() ? nullptr : T(L"Backgrounds only. For slower cards: a fast one makes them as you play", L"Só os fundos. Para placas mais lentas: uma rápida fá-los enquanto jogas");
-                if (r[i].films)
-                    under = !g_set.film_hd ? T(L"Only used with HD films on", L"S\u00f3 servem com os Filmes em HD ligados")
-                            : films_all_made() ? nullptr : T(L"Made once, they play in HD with almost no work for the card", L"Feitos uma vez, passam em HD quase sem trabalho para a placa");
-#ifdef FFX_PAL
-                if (r[i].value == &g_set.voices && g_set.voices && voices_source().empty()) under = T(L"Its disc is missing: choose it below", L"Falta o disco: escolhe-o em baixo");
-                if (r[i].toggle == &g_set.bonus_en) under = g_set.voices ? T(L"The Dark Aeons only speak English; off, there are only subtitles", L"Os Dark Aeons só falam inglês; desligado, ficam só as legendas") : T(L"Only with the Japanese voices on", L"Só com as vozes japonesas ligadas");
-                if (r[i].copy && !voices_whole()) under = voices_copied() ? T(L"Your copy has no films yet: copy once more, with their disc", L"A tua cópia ainda não tem os filmes: copia outra vez, com o disco delas") : T(L"About 1.1 GB. After that, their disc is not needed any more", L"Cerca de 1,1 GB. Depois disso, o disco delas já não é preciso");
-                if (r[i].iso && disc_now() >= 0) under = kDiscNames[disc_now()];
-                if (r[i].voices_iso) under = kDiscNames[kFirstJapanese];
-#endif
-                if (r[i].toggle == &g_set.mods) under = mods_under();
-                if (r[i].toggle == &g_set.no_battles) under = T(L"R3 (right stick) turns it on and off while you play", L"O R3 (analógico direito) liga e desliga durante o jogo");   // (the user's request, 27/12)
-                if (r[i].mod) under = mod_under(g_mods[static_cast<size_t>(r[i].mod - 1)]);
-                if (r[i].rate && g_set.rate == 2) under = T(L"Dialogues can get out of sync", L"Os diálogos podem ficar dessincronizados");   // (the user's request, 25/12)
-#ifdef FFX_PAL
-                const bool waits = (r[i].mod && !g_set.mods) || (r[i].toggle == &g_set.bonus_en && !g_set.voices);   // (it does nothing until another option is on)
+static void have_discs_again() { have_discs(true); }
 #else
-                const bool waits = r[i].mod && !g_set.mods;
+static void have_discs_again() {}
 #endif
-                text(g, r[i].label, px + static_cast<float>(S(26)), under ? y - static_cast<float>(S(8)) : y, static_cast<float>(S(r[i].button() || r[i].mod || r[i].toggle == &g_set.bonus_en ? 440 : 260)), rowh, static_cast<float>(S(16)), waits ? kDim : lit ? kTitle : kText);
-                if (under) text(g, under, px + static_cast<float>(S(26)), y + static_cast<float>(S(rowh < static_cast<float>(S(37)) ? 9 : 11)), static_cast<float>(S(r[i].button() || r[i].toggle ? 440 : r[i].iso || r[i].voices_iso ? 325 : 260)), rowh, static_cast<float>(S(12)), r[i].rate ? kDanger : kDim);
-                const float right = px + pw - static_cast<float>(S(24));
-                if (has_weight(r[i])) {
-                    const int now = r[i].value ? *r[i].value : r[i].folder ? 0 : 1;
-                    const int w = weight_of(r[i], now);
-                    weight_bars(g, right - static_cast<float>(S(290 + 34)), y + rowh / 2, w, r[i].toggle ? *r[i].toggle : !r[i].folder || !g_textures.empty());
-                }
-                if (r[i].toggle) {
-                    const bool on = *r[i].toggle;
-                    const float tw = static_cast<float>(S(46)), th = static_cast<float>(S(24));
-                    const float tx = right - tw, ty = y + (rowh - th) / 2;
-                    fill_round(g, tx, ty, tw, th, th / 2, on ? waits ? rgba(242, 193, 78, 90) : kAccent : waits ? rgba(78, 84, 100, 110) : rgba(78, 84, 100));   // (a mod that is on while Mods is off waits)
-                    gp::SolidBrush knob(waits && !r[i].mod ? kDim : rgba(250, 250, 252));
-                    const float d = th - static_cast<float>(S(6));
-                    g.FillEllipse(&knob, on ? tx + tw - d - static_cast<float>(S(3)) : tx + static_cast<float>(S(3)), ty + static_cast<float>(S(3)), d, d);
-                    g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
-                } else if (r[i].button()) {   // something to do, not a setting: a button that asks first; only a word when there is nothing left to do (the user's report, 25/12)
-                    if (r[i].mods_folder ? false : r[i].copy ? voices_whole() : r[i].films ? films_all_made() : scenery_all_made())
-                        text(g, r[i].values[0], right - static_cast<float>(S(290)), y, static_cast<float>(S(290)), rowh, static_cast<float>(S(14)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
-                    else {
-                        const float bw = static_cast<float>(S(120)), bh = static_cast<float>(S(30)), bx = right - bw, by = y + (rowh - bh) / 2;
-                        fill_round(g, bx, by, bw, bh, bh / 2, lit ? kAccent : rgba(242, 193, 78, 26));
-                        line_round(g, bx, by, bw, bh, bh / 2, kAccent);
-                        text(g, r[i].values[0], bx, by, bw, bh, static_cast<float>(S(14)), lit ? kDark : kValue, gp::FontStyleBold, gp::StringAlignmentCenter);
-                    }
-                    g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
-                } else {
-                    // the value in a field with a chevron: down (a list opens) or right (another page)
-                    const int value = r[i].folder || r[i].cheats ? 0 : r[i].value ? *r[i].value : look_index();
-                    const float fw = static_cast<float>(S(290)), fh = rowf;
-                    const float fx = right - fw, fy = y + (rowh - fh) / 2;
-                    const bool open = g_open == static_cast<int>(i);
-                    fill_round(g, fx, fy, fw, fh, static_cast<float>(S(8)), open ? rgba(255, 255, 255, 30) : lit ? rgba(255, 255, 255, 22) : rgba(255, 255, 255, 12));
-                    line_round(g, fx, fy, fw, fh, static_cast<float>(S(8)), open || lit ? rgba(242, 193, 78, 150) : kLine);
-                    text(g, r[i].values[static_cast<size_t>(value)], fx + static_cast<float>(S(12)), y, fw - static_cast<float>(S(44)), rowh, static_cast<float>(S(15)),
-                         lit || open ? kValue : kText, gp::FontStyleRegular, gp::StringAlignmentNear);
-#ifdef FFX_PAL
-                    if (r[i].texts || (r[i].value == &g_set.voices && g_set.voices))   // the number of the disc it comes from
-                        text(g, kSerials[r[i].texts ? std::min(value, kInternational) : kFirstJapanese], fx, y, fw - static_cast<float>(S(34)), rowh, static_cast<float>(S(12)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
-#endif
-                    draw_chevron(g, fx + fw - static_cast<float>(S(18)), y + rowh / 2, static_cast<float>(S(10)), lit || open ? kAccent : kDim, !r[i].controls);
-                    if (r[i].value == &g_set.icons && value > 0) pad_glyphs(g, fx + fw - static_cast<float>(S(34)), y + rowh / 2, static_cast<float>(S(20)), value - 1);
-                    g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(y), static_cast<LONG>(px + pw), static_cast<LONG>(y + rowh)}, id + 2});
-                }
-            }
-#ifdef FFX_PAL
-            if (g_tab == 6) discs_table(g, px, py + ph + static_cast<float>(S(10)), pw, py + static_cast<float>(S(static_cast<float>(kBodyH))) + static_cast<float>(S(16)));
-#endif
-            {   // the sidebar: the VRAM box, then the setting in focus (under the mouse, or the keyboard's)
-                const int lit = g_hover >= 100 && g_hover < 900 ? (g_hover - 100) / 4 : g_focus;
-                const Row *const shown = lit >= 0 && lit < static_cast<int>(r.size()) ? &r[static_cast<size_t>(lit)] : nullptr;
-                info_for(shown);
-                const float sx = px + pw + side_gap, sy = static_cast<float>(S(106)), pad = static_cast<float>(S(16)), cw = side_w - 2 * pad;
-                // as tall as the longest tab, on every tab: it does not change its size from one to the next, and no text is cut
-                const float sh = std::max(py + ph - sy, py + static_cast<float>(S(static_cast<float>(kBodyH))) + static_cast<float>(S(16)) - sy);
-                const float ah = static_cast<float>(S(122));
-                fill_round(g, sx, sy, side_w, ah, static_cast<float>(S(14)), kPanel);
-                line_round(g, sx, sy, side_w, ah, static_cast<float>(S(14)), kLine);
-                const double part = g_side.vram_total > 0 ? static_cast<double>(g_side.vram_need) / static_cast<double>(g_side.vram_total) : -1;
-                const bool full = part > 0.9;
-                text(g, L"VRAM", sx + pad, sy + static_cast<float>(S(10)), cw / 2, static_cast<float>(S(24)), static_cast<float>(S(15)), kTitle, gp::FontStyleBold);
-                const std::wstring v = L"~" + gb(g_side.vram_need) + (g_side.vram_total > 0 ? std::wstring(T(L" of ", L" de ")) + gb(g_side.vram_total) : L"");
-                text(g, v.c_str(), sx + pad + cw / 3, sy + static_cast<float>(S(10)), cw * 2 / 3, static_cast<float>(S(24)), static_cast<float>(S(14)), full ? kDanger : kValue,
-                     gp::FontStyleRegular, gp::StringAlignmentFar);
-                const float bh2 = static_cast<float>(S(6)), by2 = sy + static_cast<float>(S(40));
-                fill_round(g, sx + pad, by2, cw, bh2, bh2 / 2, rgba(255, 255, 255, 30));
-                if (part >= 0) fill_round(g, sx + pad, by2, std::max(bh2, cw * static_cast<float>(std::min(1.0, part))), bh2, bh2 / 2, full ? kDanger : kAccent);
-                std::wstring how = T(L"Space: what everything on takes up", L"Espaço: quanto ocupa tudo o que ligaste");
-                if (full) how = T(L"Too little memory: lower the resolution", L"Pouca memória: baixa a resolução");
-                text(g, how.c_str(), sx + pad, sy + static_cast<float>(S(50)), cw, static_cast<float>(S(22)), static_cast<float>(S(12)), full ? kDanger : kDim);
-                {   // the second half: what the bars beside the options say, under a title of its own. VRAM is space and the bars are effort: under one title they read as the same thing (the user, 25/12)
-                    const float ly = sy + static_cast<float>(S(76));
-                    fill_round(g, sx + pad, ly - static_cast<float>(S(4)), cw, std::max(1.0f, static_cast<float>(S(1))), 0.5f, kLine);
-                    gp::RectF out;
-                    const wchar_t *title = T(L"Effort", L"Esforço");
-                    const gp::Font &bold = font_of(face_of(title), static_cast<float>(S(15)), gp::FontStyleBold);
-                    const gp::Font &font = font_of(face_of(title), static_cast<float>(S(12)), gp::FontStyleRegular);
-                    g.MeasureString(title, -1, &bold, gp::PointF(0, 0), &out);
-                    const float head = out.Width;
-                    text(g, title, sx + pad, ly, head + static_cast<float>(S(4)), static_cast<float>(S(24)), static_cast<float>(S(15)), kTitle, gp::FontStyleBold);
-                    float wide[3], all = 0;
-                    for (int w = 0; w < 3; ++w) {
-                        g.MeasureString(cost_word(w + 1), -1, &font, gp::PointF(0, 0), &out);
-                        wide[w] = out.Width, all += static_cast<float>(S(21)) + out.Width;
-                    }
-                    const float gap = std::clamp((cw - head - static_cast<float>(S(6)) - all) / 2, 0.0f, static_cast<float>(S(10)));
-                    float x = sx + pad + cw - all - 2 * gap;   // against the right edge, as the numbers above
-                    for (int w = 0; w < 3; ++w) {
-                        weight_bars(g, x, ly + static_cast<float>(S(12)), w + 1, true);
-                        text(g, cost_word(w + 1), x + static_cast<float>(S(20)), ly + static_cast<float>(S(1)), wide[w] + static_cast<float>(S(4)), static_cast<float>(S(22)), static_cast<float>(S(12)), kText);
-                        x += static_cast<float>(S(21)) + wide[w] + gap;
-                    }
-                    text(g, T(L"How hard your graphics card has to work", L"Quanto a tua placa tem de trabalhar"), sx + pad, sy + static_cast<float>(S(96)), cw,
-                         static_cast<float>(S(22)), static_cast<float>(S(12)), kDim);
-                }
-                const float dy = sy + ah + static_cast<float>(S(12)), dh = sh - ah - static_cast<float>(S(12));
-                fill_round(g, sx, dy, side_w, dh, static_cast<float>(S(14)), kPanel);
-                line_round(g, sx, dy, side_w, dh, static_cast<float>(S(14)), kLine);
-                g_box = {static_cast<LONG>(sx) - 2, static_cast<LONG>(dy) - 2, static_cast<LONG>(sx + side_w) + 3, static_cast<LONG>(dy + dh) + 3};
-                const gp::GraphicsState was = g.Save();
-                g.SetClip(gp::RectF(sx, dy, side_w, dh), gp::CombineModeIntersect);
-                float y = dy + static_cast<float>(S(14));
-                if (!g_side.title.empty()) {
-                    y += wrap_text(g, g_side.title.c_str(), sx + pad, y, cw, static_cast<float>(S(17)), kTitle, gp::FontStyleBold) + static_cast<float>(S(8));
-                    for (std::size_t from = 0; from < g_side.text.size();) {   // (half a line between two paragraphs)
-                        const std::size_t to = std::min(g_side.text.find(L"\n\n", from), g_side.text.size());
-                        y += wrap_text(g, g_side.text.substr(from, to - from).c_str(), sx + pad, y, cw, static_cast<float>(S(13)), kText) + static_cast<float>(S(to < g_side.text.size() ? 7 : 12));
-                        from = to + 2;
-                    }
-                    for (const auto &f : g_side.facts) {
-                        if (y + static_cast<float>(S(20)) > dy + dh) break;   // (a line that does not fit whole is left out)
-                        text(g, f.first.c_str(), sx + pad, y, cw * 0.48f, static_cast<float>(S(22)), static_cast<float>(S(13)), kDim);
-                        text(g, f.second.c_str(), sx + pad + cw * 0.4f, y, cw * 0.6f, static_cast<float>(S(22)), static_cast<float>(S(13)), kValue, gp::FontStyleRegular,
-                             gp::StringAlignmentFar);
-                        y += static_cast<float>(S(22));
-                    }
-                }
-                float advice = 0;   // the height of the advice (the resolution for this card), at the bottom of the box
-                if (!g_side.advice.empty()) {
-                    const gp::Font &font = font_of(face_of(g_side.advice.c_str()), static_cast<float>(S(13)), gp::FontStyleRegular);
-                    gp::StringFormat fmt;
-                    gp::RectF out;
-                    g.MeasureString(g_side.advice.c_str(), -1, &font, gp::RectF(0, 0, cw, 10000.0f), &fmt, &out);
-                    advice = out.Height;
-                }
-                {   // the option's choices compared in a picture of the player's own game (compare.inc); it takes the advice's place in the rows
-                    // that are not about the resolution when both do not fit
-                    const float top = y + static_cast<float>(S(6)), end = dy + dh - static_cast<float>(S(14));
-                    const float under = advice > 0 ? advice + static_cast<float>(S(18)) : 0;
-                    const int set = shown && (g_tab == 1 || g_tab == 2 || g_tab == 5) ? compare::set_of_row(*shown) : -1;
-                    const bool keep = set == compare::kRes || end - under - top >= static_cast<float>(S(150));
-                    const float used = compare::draw(g, g_tab == 1 || g_tab == 2 || g_tab == 5 ? shown : nullptr, sx + pad, top, cw, end - (keep ? under : 0) - top);
-                    if (used > 0) y = top + used;
-                    if (used > 0 && !keep) advice = 0;
-                }
-                if (advice > 0) {
-                    const float ay = std::max(y + static_cast<float>(S(12)), dy + dh - static_cast<float>(S(14)) - advice);
-                    gp::Pen sep(kLine, 1.0f);
-                    g.DrawLine(&sep, sx + pad, ay - static_cast<float>(S(8)), sx + side_w - pad, ay - static_cast<float>(S(8)));
-                    wrap_text(g, g_side.advice.c_str(), sx + pad, ay, cw, static_cast<float>(S(13)), kAccent);
-                }
-                g.Restore(was);
-            }
-            if (g_open >= 0 && g_open < static_cast<int>(r.size())) {   // the open list, over everything
-                int current = -1;
-                const std::vector<std::wstring> c = choices(r[static_cast<size_t>(g_open)], current);
-                const float right = px + pw - static_cast<float>(S(24));
-                const float fw = static_cast<float>(S(r[static_cast<size_t>(g_open)].cheats ? 370 : r[static_cast<size_t>(g_open)].texts ? 340 : 290)), fh = rowf, pad = static_cast<float>(S(6));
-                const float rowy = py + static_cast<float>(S(8)) + rowh * static_cast<float>(g_open), lines = static_cast<float>(c.size());
-                const float below = rowy + (rowh + fh) / 2 + static_cast<float>(S(4)), above = rowy + (rowh - fh) / 2 - static_cast<float>(S(4));   // the field's two edges
-                const float first = static_cast<float>(S(8)), last = static_cast<float>(H) - static_cast<float>(S(94));   // from the window's top to its buttons
-                float ih = static_cast<float>(S(34)), lh = ih * lines + 2 * pad;
-                if (below + lh > last && above - lh < first) {   // no room on either side (Volume has 11 lines; it was cut by the window's top, 25/12): closer lines, on the side with more room
-                    ih = std::max(static_cast<float>(S(22)), static_cast<float>(static_cast<int>((std::max(last - below, above - first) - 2 * pad) / lines)));
-                    lh = ih * lines + 2 * pad;
-                }
-                const float ly = std::max(first, std::min(below + lh <= last ? below : above - lh, last - lh));   // below its field, or above when there is no room
-                const float lx = right - fw;
-                g_hits.push_back({{0, 0, static_cast<LONG>(W), static_cast<LONG>(H)}, 1999});
-                fill_round(g, lx + 2, ly + 4, fw, lh, static_cast<float>(S(10)), rgba(0, 0, 0, 90));   // shadow
-                fill_round(g, lx, ly, fw, lh, static_cast<float>(S(10)), rgba(30, 34, 46));
-                line_round(g, lx, ly, fw, lh, static_cast<float>(S(10)), rgba(242, 193, 78, 120));
-                for (size_t k = 0; k < c.size(); ++k) {
-                    const float iy = ly + pad + ih * static_cast<float>(k);
-                    const bool hot = g_hover == 2000 + static_cast<int>(k) || (g_hover < 2000 && g_pick == static_cast<int>(k));
-                    if (hot) fill_round(g, lx + pad, iy, fw - 2 * pad, ih, static_cast<float>(S(7)), kAccentSoft);
-                    const bool chosen = r[static_cast<size_t>(g_open)].cheats ? ((g_set.cheats >> k) & 1) != 0 : static_cast<int>(k) == current;
-                    if (r[static_cast<size_t>(g_open)].cheats) {   // a check box: a square, filled and ticked when on
-                        const float bs = static_cast<float>(S(16)), bx = lx + static_cast<float>(S(11)), byy = iy + (ih - bs) / 2;
-                        if (chosen) fill_round(g, bx, byy, bs, bs, static_cast<float>(S(3)), kAccent);
-                        line_round(g, bx, byy, bs, bs, static_cast<float>(S(3)), chosen ? kAccent : rgba(255, 255, 255, 110));
-                        if (chosen) text(g, L"\u2713", bx, byy - static_cast<float>(S(1)), bs, bs, static_cast<float>(S(12)), kDark, gp::FontStyleBold, gp::StringAlignmentCenter);
-                    } else if (chosen) text(g, L"\u2713", lx + static_cast<float>(S(10)), iy, static_cast<float>(S(20)), ih, static_cast<float>(S(14)), kAccent, gp::FontStyleBold);
-                    const Row &open = r[static_cast<size_t>(g_open)];
-                    const bool bars = has_weight(open) && weight_of(open, static_cast<int>(k)) > 0 && !(open.preset && k == kPresetCustom);
-                    const int bold = chosen ? gp::FontStyleBold : gp::FontStyleRegular;
-                    const float room = fw - static_cast<float>(S(bars ? 34 + 36 : 44));
-                    float size = static_cast<float>(S(15));
-                    for (gp::RectF out; bars && size > static_cast<float>(S(12)); size -= 0.5f) {   // (a long name goes a little smaller, clear of the bars)
-                        g.MeasureString(c[k].c_str(), -1, &font_of(face_of(c[k].c_str()), size, bold), gp::PointF(0, 0), &out);
-                        if (out.Width <= room) break;
-                    }
-                    text(g, c[k].c_str(), lx + static_cast<float>(S(34)), iy, room + static_cast<float>(S(bars ? 4 : 0)), ih, size, chosen ? kValue : hot ? kTitle : kText, bold, gp::StringAlignmentNear);
-#ifdef FFX_PAL
-                    if (open.texts) {   // the number of its disc, and whether it is here (choosing one that is not asks for its image)
-                        const int kind = std::min(static_cast<int>(k), kInternational);
-                        const bool here = kind == disc_now() || have_kind(kind);
-                        text(g, ((here ? std::wstring() : std::wstring(T(L"missing: ", L"falta: "))) + kSerials[kind]).c_str(), lx, iy, fw - static_cast<float>(S(14)), ih, static_cast<float>(S(12)), here ? kDim : kDanger, gp::FontStyleRegular, gp::StringAlignmentFar);
-                    }
-#endif
-                    if (r[static_cast<size_t>(g_open)].value == &g_set.icons && k > 0) pad_glyphs(g, lx + fw - static_cast<float>(S(12)), iy + ih / 2, static_cast<float>(S(20)), static_cast<int>(k) - 1);
-                    if (bars)
-                        weight_bars(g, lx + fw - static_cast<float>(S(32)), iy + ih / 2, weight_of(open, static_cast<int>(k)), true);
-                    g_hits.push_back({{static_cast<LONG>(lx), static_cast<LONG>(iy), static_cast<LONG>(lx + fw), static_cast<LONG>(iy + ih)}, 2000 + static_cast<int>(k)});
-                }
-            }
-            // buttons: Default settings (link), Compile again, Play
-            const float by = static_cast<float>(H) - static_cast<float>(S(86)), bh = static_cast<float>(S(52));
-            const float playw = static_cast<float>(S(200)), compw = static_cast<float>(S(220));
-            const float playx = px + pw_all - playw, compx = playx - static_cast<float>(S(14)) - compw;
-            const bool hp = g_hover == 900, hc = g_hover == 901, hd = g_hover == 902;
-            fill_round(g, playx, by, playw, bh, static_cast<float>(S(12)), hp ? rgba(255, 210, 110) : kAccent);
-            text(g, T(L"Play", L"Jogar"), playx, by, playw, bh, static_cast<float>(S(20)), kDark, gp::FontStyleBold, gp::StringAlignmentCenter);
-            fill_round(g, compx, by, compw, bh, static_cast<float>(S(12)), hc ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 14));
-            line_round(g, compx, by, compw, bh, static_cast<float>(S(12)), g_confirm_compile ? kDanger : rgba(255, 255, 255, 60));
-            static Kept<bool> built;
-            const bool compiled = built.get([] { return fully_built(); });
-            text(g, g_confirm_compile ? T(L"Click again to confirm", L"Clica outra vez para confirmar")
-                 : (!compiled && g_skip_compile) ? T(L"Compile now", L"Compilar agora") : T(L"Compile again", L"Compilar de novo"), compx, by, compw, bh,
-                 static_cast<float>(S(g_confirm_compile ? 14 : 15)),
-                 g_confirm_compile ? kDanger : kText, gp::FontStyleRegular, gp::StringAlignmentCenter);
-            const int changed = changed_in_tab();
-            if (changed) {   // two links: every setting, and only this tab's (with how many are not the default)
-                text(g, T(L"Default settings", L"Repor predefinições"), px + static_cast<float>(S(4)), by, static_cast<float>(S(240)), bh / 2, static_cast<float>(S(14)),
-                     hd ? kAccent : kDim, gp::FontStyleUnderline);
-                const std::wstring t = std::wstring(T(L"Reset this tab (", L"Repor esta aba (")) + std::to_wstring(changed) + L")";
-                text(g, t.c_str(), px + static_cast<float>(S(4)), by + bh / 2, static_cast<float>(S(240)), bh / 2, static_cast<float>(S(14)),
-                     g_hover == 907 ? kAccent : kDim, gp::FontStyleUnderline);
-                g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(by + bh / 2), static_cast<LONG>(px + S(150)), static_cast<LONG>(by + bh)}, 907});
-            } else
-                text(g, T(L"Default settings", L"Repor predefinições"), px + static_cast<float>(S(4)), by, static_cast<float>(S(180)), bh, static_cast<float>(S(14)), hd ? kAccent : kDim,
-                     gp::FontStyleUnderline);
-            g_hits.push_back({{static_cast<LONG>(playx), static_cast<LONG>(by), static_cast<LONG>(playx + playw), static_cast<LONG>(by + bh)}, 900});
-            g_hits.push_back({{static_cast<LONG>(compx), static_cast<LONG>(by), static_cast<LONG>(compx + compw), static_cast<LONG>(by + bh)}, 901});
-            g_hits.push_back({{static_cast<LONG>(px), static_cast<LONG>(by), static_cast<LONG>(px + S(150)), static_cast<LONG>(by + (changed ? bh / 2 : bh))}, 902});
-            const int with = compiled ? mods_on() : 0;
-            if (with) text(g, (T(L"Playing with mods: ", L"A jogar com mods: ") + std::to_wstring(with)).c_str(), px, by + bh + static_cast<float>(S(6)), pw_all, static_cast<float>(S(22)), static_cast<float>(S(12)), kAccent, gp::FontStyleBold, gp::StringAlignmentFar);
-            else text(g, compiled ? T(L"The game is built for this PC.", L"O jogo já está compilado para este PC.")
-                 : (g_skip_compile && program_built()) ? T(L"Effects skipped: they are compiled as they first appear (short pauses).",
-                                      L"Efeitos saltados: são compilados quando aparecem pela 1.ª vez (pausas curtas).")
-                        : T(L"The first Play builds the game for this PC from your disc (several minutes, only once).",
-                            L"Ao jogar pela primeira vez, o jogo é compilado para este PC a partir do teu disco (vários minutos, só uma vez)."),
-                 px, by + bh + static_cast<float>(S(6)), pw_all, static_cast<float>(S(22)), static_cast<float>(S(12)), kDim, gp::FontStyleRegular, gp::StringAlignmentFar);
-        } else if (g_mode == kControls) {
-            paint_controls(g, px, py, pw, static_cast<float>(H));
-        }
-        if (g_lang_open && g_mode != kPreparing) {   // the language list, under its field (top right), over everything
-            const float lw = static_cast<float>(S(170)), ih = static_cast<float>(S(34)), pad = static_cast<float>(S(6));
-            const float lx = static_cast<float>(W) - m - lw, ly = static_cast<float>(S(28 + 32 + 4)), lh = ih * kLangCount + 2 * pad;
-            g_hits.push_back({{0, 0, static_cast<LONG>(W), static_cast<LONG>(H)}, 3099});
-            fill_round(g, lx + 2, ly + 4, lw, lh, static_cast<float>(S(10)), rgba(0, 0, 0, 90));
-            fill_round(g, lx, ly, lw, lh, static_cast<float>(S(10)), rgba(30, 34, 46));
-            line_round(g, lx, ly, lw, lh, static_cast<float>(S(10)), rgba(242, 193, 78, 120));
-            for (int l = 0; l < kLangCount; ++l) {
-                const float iy = ly + pad + ih * static_cast<float>(l);
-                const bool hot = g_hover == 3000 + l, on = l == g_lang;
-                if (hot || on) fill_round(g, lx + pad, iy, lw - 2 * pad, ih, static_cast<float>(S(7)), hot ? kAccentSoft : rgba(255, 255, 255, 14));
-                const float fw = static_cast<float>(S(27)), fh = static_cast<float>(S(18));
-                draw_flag(g, l, lx + static_cast<float>(S(12)), iy + (ih - fh) / 2, fw, fh, true, false);
-                text(g, lang_name(l), lx + static_cast<float>(S(48)), iy, lw - static_cast<float>(S(56)), ih, static_cast<float>(S(14)), on ? kValue : hot ? kTitle : kText,
-                     on ? gp::FontStyleBold : gp::FontStyleRegular);
-                g_hits.push_back({{static_cast<LONG>(lx), static_cast<LONG>(iy), static_cast<LONG>(lx + lw), static_cast<LONG>(iy + ih)}, 3000 + l});
-            }
-        }
-        if (g_card_ask && g_mode == kSettings) {   // the question before Play (chosen_card_ok), over everything
-            g_hits.push_back({{0, 0, static_cast<LONG>(W), static_cast<LONG>(H)}, 3299});
-            gp::SolidBrush shade(rgba(0, 0, 0, 150));
-            g.FillRectangle(&shade, 0.0f, 0.0f, static_cast<float>(W), static_cast<float>(H));
-            const float dw = static_cast<float>(S(620)), pad = static_cast<float>(S(26)), cw = dw - 2 * pad;
-            const float bh = static_cast<float>(S(62)), ch = static_cast<float>(S(42)), gap = static_cast<float>(S(10)), titleh = static_cast<float>(S(30));
-            wchar_t body[700], play_on[240], use_it[240];
-            std::swprintf(body, 700,
-                          T(L"You chose %ls (integrated graphics). This PC also has %ls (a dedicated card), usually several times faster.",
-                            L"Escolheste a %ls (gr\u00e1fica integrada). Este PC tamb\u00e9m tem a %ls (placa dedicada), normalmente v\u00e1rias vezes mais r\u00e1pida."),
-                          g_card_weak.c_str(), g_card_strong.c_str());
-            std::swprintf(play_on, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_weak.c_str());
-            std::swprintf(use_it, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_strong.c_str());
-            wchar_t title60[240] = L"", note60[240] = L"";
-            if (g_ask60 >= 0) {
-                const int low = std::max(g_ask60, 1);
-                std::swprintf(title60, 240, T(L"60 FPS at %dx may be too much for this card", L"60 FPS a %dx pode ser de mais para esta placa"), g_ask60_now);
-                if (g_ask60_ms > 0)
-                    std::swprintf(body, 700, T(L"Your %ls takes about %.0f ms a picture at %dx in heavy scenes. For 60 FPS it has to be 10 ms or less.",
-                                               L"A tua %ls leva cerca de %.0f ms por imagem a %dx nas cenas pesadas. Para 60 FPS tem de levar 10 ms ou menos."), g_card_weak.c_str(), g_ask60_ms, g_ask60_now);
-                else
-                    std::swprintf(body, 700, T(L"This is integrated graphics (%ls), and 60 FPS needs about twice the work.", L"Esta \u00e9 uma gr\u00e1fica integrada (%ls), e os 60 FPS pedem cerca do dobro do trabalho."), g_card_weak.c_str());
-                std::swprintf(play_on, 240, T(L"Lower to %dx and turn on", L"Baixar para %dx e ligar"), low);
-                std::swprintf(use_it, 240, T(L"Turn on anyway at %dx", L"Ligar na mesma a %dx"), g_ask60_now);
-                std::swprintf(note60, 240, g_ask60 ? T(L"Recommended: at %dx it should keep up.", L"Recomendado: a %dx deve chegar.") : T(L"The lightest there is, and it may still not be enough.", L"\u00c9 o mais leve que h\u00e1, e mesmo assim pode n\u00e3o chegar."), low);
-            }
-            const bool moved = g_moved.why >= 0;
-            if (moved) {
-                const wchar_t *const was = preset_label(g_moved.from), *const is = preset_label(g_moved.to);
-                std::swprintf(title60, 240, T(L"Preset changed to %ls", L"Predefinição mudada para %ls"), is);
-                std::swprintf(play_on, 240, T(L"Keep %ls", L"Ficar com %ls"), is);
-                std::swprintf(use_it, 240, T(L"Go back to %ls", L"Voltar a %ls"), was);
-                const Card *used = used_card();
-                const std::wstring card = short_card(used ? used->name : L"");
-                if (g_moved.why == 5) {
-                    std::swprintf(title60, 240, T(L"60 FPS turned off", L"60 FPS desligados"));
-                    std::swprintf(play_on, 240, T(L"Keep it off", L"Deixar desligados"));
-                    std::swprintf(use_it, 240, T(L"Turn 60 FPS on again", L"Voltar a ligar os 60 FPS"));
-                    std::swprintf(body, 700, T(L"The last time you played, this PC did not keep up with 60 FPS, and the game stopped it by itself. The rest of %ls stays on.",
-                                               L"Da última vez que jogaste, este PC não acompanhou os 60 FPS, e o jogo parou-os sozinho. O resto da predefinição %ls continua ligado."), is);
-                } else if (g_moved.why == 6) {
-                    std::swprintf(title60, 240, T(L"HD 3D world turned off", L"Mundo 3D em HD desligado"));
-                    std::swprintf(play_on, 240, T(L"OK", L"OK"));
-                    std::swprintf(body, 700, world_too_slow() ? T(L"The game measured your %ls: it is not fast enough for the HD 3D world. The rest of %ls stays on.",
-                                                                  L"O jogo mediu a tua %ls: não é rápida que chegue para o Mundo 3D em HD. O resto da predefinição %ls continua ligado.")
-                                                              : T(L"The game measured your %ls: on it, the textures of the HD 3D world come in little by little, so %ls goes without it. To have it all the same, turn it on in the HD tab, and it stays on.",
-                                                                  L"O jogo mediu a tua %ls: nela, as texturas do Mundo 3D em HD vão aparecendo aos poucos, por isso a predefinição %ls passa sem ele. Se o quiseres na mesma, liga-o no separador HD, e fica ligado."), card.c_str(), is);
-                } else if (g_moved.why == 1)
-                    std::swprintf(body, 700, T(L"The last time you played, your %ls did not keep up with %ls, and the game went down to %dx by itself. %ls is lighter and fits it better.",
-                                               L"Da última vez que jogaste, a tua %ls não acompanhou a predefinição %ls, e o jogo baixou sozinho para %dx. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, kScales[kPresets[g_moved.to].scale], is);
-                else if (g_moved.why == 2)
-                    std::swprintf(body, 700, T(L"The game measured your %ls: it is too slow for everything %ls turns on. %ls is lighter and fits it better.",
-                                               L"O jogo mediu a tua %ls: é lenta demais para tudo o que a predefinição %ls liga. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, is);
-                else if (g_moved.why == 3)
-                    std::swprintf(body, 700, T(L"The screen is another one (%d lines): %ls is the one for it. Before, it was %ls.", L"O ecrã é outro (%d linhas): a predefinição certa para ele é %ls. Antes era %ls."), screen_lines(), is, was);
-                else if (g_moved.why == 4)
-                    std::swprintf(body, 700, T(L"The graphics card is another one (%ls): %ls is the one for it. Before, it was %ls.", L"A placa gráfica é outra (%ls): a predefinição certa para ela é %ls. Antes era %ls."), card.c_str(), is, was);
-                else
-                    std::swprintf(body, 700, T(L"The preset for this PC is now %ls. Before, it was %ls.", L"A predefinição deste PC é agora %ls. Antes era %ls."), is, was);
-            }
-            const bool some = g_ask_all == 2 ? films_made().count > 0 : scenery_made().count > 0, none = g_ask_all == 1 && !scenery_kind();
-            if (g_ask_all == 2) {
-                std::swprintf(title60, 240, T(L"All the HD films at once", L"Preparar todos os filmes em HD"));
-                std::swprintf(body, 700, T(L"The game's films (43 minutes) are read from your disc, cleaned, made four times as large and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.", L"Os filmes do jogo (43 minutos) s\u00e3o lidos do teu disco, limpos, aumentados quatro vezes e guardados neste PC. Ocupam cerca de %ls GB, e n\u00e3o podes jogar enquanto s\u00e3o feitos. Podes parar quando quiseres: o que estiver feito fica, e da pr\u00f3xima vez continua da\u00ed."), L"7");
-                std::swprintf(play_on, 240, films_all_made() ? T(L"Look for what is missing", L"Ver se falta algum") : some ? T(L"Go on", L"Continuar") : T(L"Make them now", L"Fazer agora"));
-                std::swprintf(use_it, 240, T(L"Delete the ones made", L"Apagar os que estão feitos"));
-                std::swprintf(note60, 240, L"%ls", films_time().c_str());
-            } else if (g_ask_all) {
-                std::swprintf(title60, 240, T(L"All the HD backgrounds at once", L"Preparar todos os fundos em HD"));
-                if (none) std::swprintf(body, 700, T(L"The HD scenery needs a resolution of 2x or more. Choose one in Picture first.", L"Os cenários em HD precisam de uma resolução de 2x ou mais. Escolhe primeiro uma em Imagem."));
-                else
-                    std::swprintf(body, 700, T(L"The game's painted backgrounds (about 3,100) are read from your disc, made sharper and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.",
-                                               L"Os fundos pintados do jogo (cerca de 3100) são lidos do teu disco, feitos mais nítidos e guardados neste PC. Ocupam cerca de %ls GB, e não podes jogar enquanto são feitos. Podes parar quando quiseres: o que estiver feito fica, e da próxima vez continua daí."), scenery_kind() == 2 ? L"0.5" : L"2");
-                std::swprintf(play_on, 240, scenery_all_made() ? T(L"Look for what is missing", L"Ver se falta algum") : some ? T(L"Go on", L"Continuar") : T(L"Make them now", L"Fazer agora"));
-                std::swprintf(use_it, 240, T(L"Delete the ones made", L"Apagar os que estão feitos"));
-                std::swprintf(note60, 240, T(L"About a minute with a fast graphics card, up to 15 without a dedicated one.", L"Cerca de um minuto com uma placa rápida, até 15 sem placa dedicada."));
-            }
-            const bool shown3[3] = {!none, (!g_ask_all || (!none && some)) && g_moved.why != 6, !moved};
-            float bodyh = 0;
-            {
-                const gp::Font &font = font_of(face_of(body), static_cast<float>(S(14)), gp::FontStyleRegular);
-                gp::StringFormat fmt;
-                fmt.SetTrimming(gp::StringTrimmingWord);
-                gp::RectF out;
-                g.MeasureString(body, -1, &font, gp::RectF(0, 0, cw, 10000.0f), &fmt, &out);
-                bodyh = out.Height;
-            }
-            const float dh = pad + titleh + static_cast<float>(S(8)) + bodyh + static_cast<float>(S(18)) + static_cast<float>(shown3[0] + shown3[1]) * (bh + gap) + (shown3[2] ? ch : -gap) + pad;
-            const float dx = (static_cast<float>(W) - dw) / 2, dy = std::max(static_cast<float>(S(16)), (static_cast<float>(H) - dh) / 2);
-            fill_round(g, dx + 2, dy + 4, dw, dh, static_cast<float>(S(14)), rgba(0, 0, 0, 110));   // shadow
-            fill_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(30, 34, 46));
-            line_round(g, dx, dy, dw, dh, static_cast<float>(S(14)), rgba(242, 193, 78, 120));
-            float y = dy + pad;
-            text(g, moved || g_ask60 >= 0 || g_ask_all ? title60 : T(L"This is not the recommended graphics card", L"Esta n\u00e3o \u00e9 a placa gr\u00e1fica recomendada"), dx + pad, y, cw, titleh,
-                 static_cast<float>(S(19)), kTitle, gp::FontStyleBold);
-            y += titleh + static_cast<float>(S(8));
-            wrap_text(g, body, dx + pad, y, cw, static_cast<float>(S(14)), kText);
-            y += bodyh + static_cast<float>(S(18));
-            struct Choice { const wchar_t *label, *note; gp::Color note_c; float h; };
-            Choice c3[3] = {
-                {play_on, T(L"Not recommended: integrated graphics, the game may run slowly.", L"N\u00e3o recomendada: gr\u00e1fica integrada, o jogo pode ficar lento."), kDanger, bh},
-                {use_it, T(L"Recommended: dedicated card. Graphics card goes back to Auto.", L"Recomendada: placa dedicada. A Placa gr\u00e1fica volta a Autom\u00e1tica."), kGood, bh},
-                {T(L"Cancel", L"Cancelar"), nullptr, kText, ch}};
-            if (g_ask60 >= 0) {
-                c3[0].note = note60, c3[0].note_c = g_ask60 ? kGood : kValue;
-                c3[1].note = T(L"The game may run slowly. The extra pictures stop by themselves if it does.", L"O jogo pode ficar lento. Se ficar, as imagens extra param sozinhas."), c3[1].note_c = kDanger;
-            }
-            wchar_t made[120] = L"";
-            if (g_ask_all) {
-                if (g_ask_all == 2) std::swprintf(made, 120, L"%ls", gb(static_cast<long long>(films_made().mb)).c_str());
-                else std::swprintf(made, 120, T(L"%d pictures, %ls. The game makes them again when it needs them.", L"%d imagens, %ls. O jogo volta a fazê-las quando precisar."), scenery_made().count, gb(static_cast<long long>(scenery_made().mb)).c_str());
-                c3[0].note = note60, c3[0].note_c = kGood, c3[1].note = made, c3[1].note_c = kValue;
-                if (none) c3[2].label = T(L"Back", L"Voltar");
-            }
-            if (moved) {
-                const bool down = g_moved.to < g_moved.from || g_moved.why == 5;
-                c3[0].note = g_moved.why == 6 ? T(L"HD scenery and HD films stay on.", L"Os cenários e os filmes em HD continuam ligados.") : T(L"Recommended for this PC.", L"Recomendado para este PC."), c3[0].note_c = kGood;
-                c3[1].note = down ? T(L"The game may run slowly. The launcher does not change it again.", L"O jogo pode ficar lento. O launcher não volta a mudar.") : T(L"The launcher does not change it again.", L"O launcher não volta a mudar.");
-                c3[1].note_c = down ? kDanger : kValue;
-            }
-            const int good_one = moved || g_ask60 >= 0 || g_ask_all ? 0 : 1;
-            const bool over = g_hover >= 3200 && g_hover <= 3202;
-            for (int k = 0; k < 3; ++k) {
-                if (!shown3[k]) continue;
-                const Choice &o = c3[k];
-                const bool hot = over ? g_hover == 3200 + k : g_card_pick == k;
-                const float bx = dx + pad;
-                fill_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 12));
-                line_round(g, bx, y, cw, o.h, static_cast<float>(S(10)), hot ? kAccent : k == good_one ? rgba(120, 214, 150, 120) : rgba(255, 255, 255, 46), hot ? 2.0f : 1.0f);
-                if (o.note) {
-                    text(g, o.label, bx + static_cast<float>(S(16)), y + static_cast<float>(S(7)), cw - static_cast<float>(S(32)), static_cast<float>(S(26)),
-                         static_cast<float>(S(16)), kTitle, gp::FontStyleBold);
-                    text(g, o.note, bx + static_cast<float>(S(16)), y + static_cast<float>(S(33)), cw - static_cast<float>(S(32)), static_cast<float>(S(22)),
-                         static_cast<float>(S(13)), o.note_c);
-                } else
-                    text(g, o.label, bx, y, cw, o.h, static_cast<float>(S(15)), kText, gp::FontStyleRegular, gp::StringAlignmentCenter);
-                g_hits.push_back({{static_cast<LONG>(bx), static_cast<LONG>(y), static_cast<LONG>(bx + cw), static_cast<LONG>(y + o.h)}, 3200 + k});
-                y += o.h + gap;
-            }
-        }
-        if (g_mode == kPreparing) {
-            const float ph = static_cast<float>(S(286));
-            fill_round(g, px, py, pw, ph, static_cast<float>(S(14)), kPanel);
-            line_round(g, px, py, pw, ph, static_cast<float>(S(14)), kLine);
-            text(g, g_scenery_run ? g_scenery_run == 2 ? T(L"Making all the HD films", L"A fazer todos os filmes em HD") : T(L"Making all the HD scenery", L"A fazer todos os cenários em HD") : T(L"Preparing the game for this PC", L"A preparar o jogo para este PC"), px + static_cast<float>(S(26)), py + static_cast<float>(S(24)), pw - static_cast<float>(S(52)),
-                 static_cast<float>(S(30)), static_cast<float>(S(20)), kTitle);
-            text(g, g_scenery_run ? g_scenery_run == 2 ? T(L"The films are read from your disc, cleaned and made larger on this PC.", L"Os filmes s\u00e3o lidos do teu disco, limpos e aumentados neste PC.") : T(L"The painted backgrounds are read from your disc and made sharper on this PC.", L"Os fundos pintados são lidos do teu disco e feitos mais nítidos neste PC.") : T(L"The game's code is translated from your disc and compiled for this PC, with its spells and effects.", L"O código do jogo é traduzido do teu disco e compilado para este PC, com as magias e efeitos."), px + static_cast<float>(S(26)),
-                 py + static_cast<float>(S(58)), pw - static_cast<float>(S(52)), static_cast<float>(S(22)), static_cast<float>(S(14)), kText);
-            text(g, g_scenery_run ? T(L"You can stop at any time: what is made stays, and the next time goes on from there.", L"Podes parar quando quiseres: o que estiver feito fica, e da próxima vez continua daí.") : T(L"Only once (and after an update): then nothing makes the game wait while you play.", L"Só uma vez (e depois de uma atualização): depois, o jogo nunca fica à espera enquanto jogas."), px + static_cast<float>(S(26)), py + static_cast<float>(S(80)),
-                 pw - static_cast<float>(S(52)), static_cast<float>(S(22)), static_cast<float>(S(14)), kDim);
-            const float bx = px + static_cast<float>(S(26)), bw = pw - static_cast<float>(S(52)), byy = py + static_cast<float>(S(130)), bhh = static_cast<float>(S(14));
-            fill_round(g, bx, byy, bw, bhh, bhh / 2, rgba(255, 255, 255, 22));
-            const float f = g_total ? static_cast<float>(g_done) / static_cast<float>(g_total) : 0.0f;
-            if (f > 0) fill_round(g, bx, byy, std::max(bhh, bw * f), bhh, bhh / 2, kAccent);
-            const std::wstring line = g_prog_text.empty() ? std::wstring(T(L"Starting...", L"A começar...")) : g_prog_text;
-            text(g, line.c_str(), bx, byy + static_cast<float>(S(24)), bw, static_cast<float>(S(24)), static_cast<float>(S(15)), kValue);
-            const float cw = static_cast<float>(S(140)), ch = static_cast<float>(S(40));
-            const float cx = px + pw - cw - static_cast<float>(S(26)), cy = py + ph - ch - static_cast<float>(S(22));
-            fill_round(g, cx, cy, cw, ch, static_cast<float>(S(10)), g_hover == 903 ? rgba(255, 255, 255, 30) : rgba(255, 255, 255, 14));
-            text(g, T(L"Cancel", L"Cancelar"), cx, cy, cw, ch, static_cast<float>(S(14)), kText, gp::FontStyleRegular, gp::StringAlignmentCenter);
-            g_hits.push_back({{static_cast<LONG>(cx), static_cast<LONG>(cy), static_cast<LONG>(cx + cw), static_cast<LONG>(cy + ch)}, 903});
-            const float sw = static_cast<float>(S(190)), sx = cx - sw - static_cast<float>(S(12));
-            if (program_built() && !g_scenery_run) {
-            fill_round(g, sx, cy, sw, ch, static_cast<float>(S(10)), g_hover == 906 ? rgba(255, 255, 255, 40) : rgba(255, 255, 255, 22));
-            line_round(g, sx, cy, sw, ch, static_cast<float>(S(10)), kAccent);
-            text(g, T(L"Skip and play", L"Saltar e jogar"), sx, cy, sw, ch, static_cast<float>(S(14)), kAccent, gp::FontStyleRegular, gp::StringAlignmentCenter);
-            g_hits.push_back({{static_cast<LONG>(sx), static_cast<LONG>(cy), static_cast<LONG>(sx + sw), static_cast<LONG>(cy + ch)}, 906});
-            text(g, T(L"Skipping: effects are compiled while you play, with short pauses the first time.",
-                      L"Ao saltar, os efeitos são compilados durante o jogo, com pausas curtas na primeira vez."),
-                 bx, byy + static_cast<float>(S(52)), bw, static_cast<float>(S(22)), static_cast<float>(S(12)), kDim);
-            }
-        }
-    }
-    for (const RECT &r : drawn) BitBlt(dc, r.left, r.top, r.right - r.left, r.bottom - r.top, mem, r.left, r.top, SRCCOPY);
-    g_parts.clear();
-}
-
-// FFX_LAUNCHER_SHOT=<path>: the window drawn into <path>_settings.png and <path>_progress.png, then the program ends (to look at it)
-static void save_shot(const std::wstring &path) {
-    RECT rc;
-    GetClientRect(g_win, &rc);
-    HDC screen = GetDC(nullptr);
-    HDC dc = CreateCompatibleDC(screen);
-    HBITMAP bmp = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
-    HGDIOBJ old = SelectObject(dc, bmp);
-    paint(dc);
-    SelectObject(dc, old);
-    UINT n = 0, size = 0;
-    gp::GetImageEncodersSize(&n, &size);
-    std::vector<unsigned char> buffer(size ? size : 1);
-    auto *codecs = reinterpret_cast<gp::ImageCodecInfo *>(buffer.data());
-    gp::GetImageEncoders(n, size, codecs);
-    for (UINT i = 0; i < n; ++i)
-        if (std::wcscmp(codecs[i].MimeType, L"image/png") == 0) {
-            gp::Bitmap picture(bmp, nullptr);
-            picture.Save(path.c_str(), &codecs[i].Clsid, nullptr);
-        }
-    DeleteObject(bmp);
-    DeleteDC(dc);
-    ReleaseDC(nullptr, screen);
-}
-
+// How many pictures a second at most with an unlocked frame rate: what this engine can make. One is no choice, and is only shown
+struct Limit { int most; std::wstring name() const { return std::to_wstring(most) + L" fps"; } };
+static const std::vector<Limit> &frame_limits() { static const std::vector<Limit> l = {{60}}; return l; }
+static int frame_limit() { return 0; }
+static void take_limit(int) {}
+static void reset_display() { g_set.fullscreen = true, g_set.size_w = g_set.size_h = 0, g_set.speed = 0, settle_speed(); }   // (what has no row of its own)
+namespace view { static void take_item(int i); static void tell_user(const std::wstring &title, const std::wstring &text, bool bad, std::vector<std::pair<std::wstring, std::function<void()>>> answers, std::function<void()> back); static void redraw(); }
+static void message(const std::wstring &title, const std::wstring &text, bool bad = true) { view::tell_user(title, text, bad, {}, {}); }   // in the window (a box of Windows' own has none of its look)
+#include "view.inc"          // the window's pages
 // a folder picker for the HD texture pack: the folder must hold the pack's textures_index.tsv
 // A disc image anywhere (any drive or folder): only the version this program was made from is taken.
 #ifdef FFX_PAL
@@ -3251,7 +2354,7 @@ static std::wstring pick_disc(HWND owner, int kind) {   // the image of one disc
     }
     dialog->Release();
     if (!file.empty() && kind_of(file) != kind) {
-        MessageBoxW(owner, (std::wstring(T(L"This image is another disc. The one needed is:\n\n", L"Esta imagem é de outro disco. O que é preciso é:\n\n")) + kDiscNames[kind]).c_str(), L"FFX Recomp", MB_ICONWARNING);
+        message(T(L"Another disc", L"Outro disco"), std::wstring(T(L"This image is another disc. The one needed is:\n\n", L"Esta imagem é de outro disco. O que é preciso é:\n\n")) + kDiscNames[kind]);
         file.clear();
     }
     return file;
@@ -3318,13 +2421,12 @@ static bool choose_iso(HWND owner) {
 #ifdef FFX_PAL
                 } else if (kind_of(file) == kFirstJapanese) {   // (it has the first edition of the game: only its voices are used)
                     g_voices_iso = file;
-                    MessageBoxW(owner, T(L"The first Japanese disc (SLPS-25050) only gives its voices: it was kept for them. The game itself comes from a European disc or from International.", L"O primeiro disco japonês (SLPS-25050) só dá as vozes: ficou guardado para elas. O jogo em si vem de um disco europeu ou do International."), L"FFX Recomp", MB_ICONINFORMATION);
+                    message(T(L"Another disc", L"Outro disco"), T(L"The first Japanese disc (SLPS-25050) only gives its voices: it was kept for them. The game itself comes from a European disc or from International.", L"O primeiro disco japonês (SLPS-25050) só dá as vozes: ficou guardado para elas. O jogo em si vem de um disco europeu ou do International."), false);
 #endif
                 } else
-                    MessageBoxW(owner, (T(L"This is not the disc of ", L"Este não é o disco de ") + std::wstring(kWrongDisc) +
+                    message(T(L"Another disc", L"Outro disco"), T(L"This is not the disc of ", L"Este não é o disco de ") + std::wstring(kWrongDisc) +
                                         T(L".\n\nThis program was made from that version: other versions do not work with it.",
-                                          L".\n\nEste programa foi feito a partir dessa versão e não funciona com outras.")).c_str(),
-                                L"FFX Recomp", MB_ICONWARNING);
+                                          L".\n\nEste programa foi feito a partir dessa versão e não funciona com outras."));
             }
             item->Release();
         }
@@ -3357,10 +2459,8 @@ static void choose_textures() {
                 // this runtime's packs (textures_index.tsv) and PCSX2's (its "replacements" folder, or the .dds / .png files in it)
                 if (exists(folder + L"\\textures_index.tsv") || exists(folder + L"\\replacements") || any(L"\\*.dds") || any(L"\\*.png")) g_textures = folder;
                 else
-                    MessageBoxW(g_win,
-                                T(L"This folder has no texture pack.\n\nChoose a PCSX2 pack's \"replacements\" folder, or a pack with its textures_index.tsv.",
-                                  L"Esta pasta não tem um pack de texturas.\n\nEscolhe a pasta \"replacements\" de um pack do PCSX2, ou um pack com o seu textures_index.tsv."),
-                                L"FFX Recomp", MB_ICONWARNING);
+                    message(T(L"HD textures", L"Texturas HD"), T(L"This folder has no texture pack.\n\nChoose a PCSX2 pack's \"replacements\" folder, or a pack with its textures_index.tsv.",
+                                  L"Esta pasta não tem um pack de texturas.\n\nEscolhe a pasta \"replacements\" de um pack do PCSX2, ou um pack com o seu textures_index.tsv."));
             }
             item->Release();
         }
@@ -3368,34 +2468,27 @@ static void choose_textures() {
     dialog->Release();
 }
 
-// The Frame rate row: 0 the original 50 Hz, 1 60 FPS (pictures in between, the game at its own 50 Hz), 2 60 Hz (the game itself faster)
-static void set_rate(int k) {
-    if (const int now = kScales[scale_index()]; k == 1 && !g_set.fps60 && best_60() < now) {   // it would not keep up: ask first; until the answer nothing changes
+// The Frame rate: the original's, or pictures in between as well (the game itself keeps its speed)
+static void change_rate(bool more) {
+    if (const int now = kScales[scale_index()]; more && !g_set.fps60 && best_60() < now) {   // it would not keep up: ask first; until the answer nothing changes
         const Card *c = used_card();
         g_ask60 = best_60(), g_ask60_now = now, g_ask60_ms = heavy_ms(now);
         g_card_weak = short_card(c ? c->name : L"");
-        g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
+        g_card_ask = true;
         return;
     }
-    if (k == 1) try_60_again();
-    g_set.fps60 = k == 1, g_set.hz60 = k == 2;
+    if (more) try_60_again();
+    g_set.fps60 = more;
+    save_settings();
 }
-static void open_list(int row);
+static void set_speed(int k) {
+    g_set.speed = k, settle_speed();
+    save_settings();
+}
 static void step(int row, int dir) {
     const std::vector<Row> r = rows();
     if (row < 0 || row >= static_cast<int>(r.size())) return;
-    if (r[row].controls) {   // the keyboard page
-        g_mode = kControls;
-        g_capture = -1;
-        g_confirm_keys = false;
-        g_key_msg.clear();
-        InvalidateRect(g_win, nullptr, FALSE);
-        return;
-    }
-    if (r[row].cheats) {
-        open_list(row);
-        return;
-    }
+    if (r[row].controls || r[row].cheats) return;   // (they are on the page themselves)
     if (r[row].mods_folder) {
         open_mods_folder();
         return;
@@ -3403,7 +2496,6 @@ static void step(int row, int dir) {
     if (r[row].copy) {
         if (!voices_whole() && voices_disc().empty()) choose_voices(0);   // (a copy without the films, and its disc is not here any more: asked for)
         start_copying();
-        InvalidateRect(g_win, nullptr, FALSE);
         return;
     }
     if (r[row].texts) {   // (only among the discs there are: the list offers the others)
@@ -3416,19 +2508,16 @@ static void step(int row, int dir) {
         }
 #endif
         save_settings();
-        InvalidateRect(g_win, nullptr, FALSE);
         return;
     }
     if (r[row].scenery) {   // all the HD scenery: ask first
         scenery_made(true);
-        g_ask_all = 1, g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
-        InvalidateRect(g_win, nullptr, FALSE);
+        g_ask_all = 1, g_card_ask = true;
         return;
     }
     if (r[row].films) {   // all the HD films: the same
         films_made(true);
-        g_ask_all = 2, g_card_ask = true, g_card_pick = 0, g_open = -1, g_lang_open = false, g_hover = -1;
-        InvalidateRect(g_win, nullptr, FALSE);
+        g_ask_all = 2, g_card_ask = true;
         return;
     }
     if (r[row].iso) {
@@ -3457,17 +2546,17 @@ static void step(int row, int dir) {
         if (r[row].toggle == &g_set.hd && !g_set.hd) g_set.world_hd = false;   // the 3D world goes through the network of the scenery: the two go together
         if (r[row].toggle == &g_set.world_hd && g_set.world_hd && !g_set.hd && !processor_graphics()) g_set.hd = true, g_set.hd_auto = false;
     } else if (r[row].rate) {
-        const int n = static_cast<int>(r[row].values.size());   // (two with the 60 Hz disc)
-        set_rate((g_set.rate + dir + n) % n);
+        change_rate(!g_set.fps60);
     }
     else {
         const int n = static_cast<int>(r[row].values.size());
         if (r[row].value) *r[row].value = (*r[row].value + dir + n) % n;
         else set_look_index((look_index() + dir + n) % n);
         if (r[row].value == &g_set.letters) g_set.letters_auto = false;
+        if (r[row].value == &g_set.voices) voices_changed();
     }
+    if (r[row].preset || r[row].value == &g_set.res) view::keep_raised(-1);   // (chosen by hand)
     save_settings();
-    InvalidateRect(g_win, nullptr, FALSE);
 }
 
 // ---- building the game (this program with --prepare, no window): its stdout says "progress <0..1> <text>" (build_game.inc)
@@ -3497,7 +2586,7 @@ static DWORD WINAPI read_progress(void *arg) {
 }
 
 static bool start_prepare() {
-    compare::stop();
+    compare::stop(), campsite::stop();
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE read_end = nullptr, write_end = nullptr;
     if (!CreatePipe(&read_end, &write_end, &sa, 0)) return false;
@@ -3525,11 +2614,18 @@ static bool start_prepare() {
     g_cancelled = false;
     g_mode = kPreparing;
     CloseHandle(CreateThread(nullptr, 0, read_progress, new Reader{read_end}, 0, nullptr));
-    InvalidateRect(g_win, nullptr, FALSE);
+    view::redraw();
     return true;
 }
 
 // The game, started with the settings: from the window (play) or for Recomp Launcher (--play). Returns its exit code (or -1: not started).
+static std::wstring g_ended_with;    // the game was over at once, or crashed: what is to be said about it
+static bool g_never_began = false;   // its program could not be started at all
+static std::wstring code_text(DWORD code) {   // a crash has a number that is known by its hexadecimal form (0xC0000005)
+    wchar_t t[16];
+    std::swprintf(t, 16, code >= 0x80000000 ? L"0x%08lX" : L"%lu", code);
+    return t;
+}
 static long run_game(bool wait_and_report, bool only_environment = false) {   // (only_environment: what the game is told, for the test of pc_test.inc)
     compare::stop();   // (the program that makes the comparison pictures must be gone before the game starts)
     save_settings();
@@ -3540,7 +2636,7 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
 #ifdef FFX_PAL
     // always said: a save state keeps the refresh it was made at, and without --pal one made at 60 Hz brought 60 Hz back to a 50 Hz game
     command += g_set.hz60 || ntsc_disc() ? L" --ntsc" : L" --pal";
-    SetEnvironmentVariableW(L"PS2_DISC_HZ", ntsc_disc() ? L"60" : nullptr);   // (the game's own refresh: 60 FPS goes with it)
+    SetEnvironmentVariableW(L"PS2_DISC_HZ", g_set.hz60 || ntsc_disc() ? L"60" : nullptr);   // (60 is the speed that is wanted, not a game made faster by hand: the pictures in between go with it)
     SetEnvironmentVariableW(L"PS2_CONFIRM", ntsc_disc() ? L"circle" : nullptr);   // (as in Japan: the circle confirms, the cross cancels)
     SetEnvironmentVariableW(L"PS2_HOST_FLAG3", ntsc_disc() && !g_set.ja_text ? L"1" : nullptr);   // (a new game's first questions in English, the one about the language too: this disc asks them in Japanese)
     {   // the voices of the first Japanese disc: always said to the game when they are there, the quick menu switches them
@@ -3648,9 +2744,10 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
     STARTUPINFOW si{};
     si.cb = sizeof si;
     PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, g_dir.c_str(), &si, &pi)) return -1;
+    g_never_began = !CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, g_dir.c_str(), &si, &pi);
+    if (g_never_began) return -1;
     CloseHandle(pi.hThread);
-    if (g_win) ShowWindow(g_win, SW_HIDE);
+    if (HANDLE seen = nullptr; g_win && DuplicateHandle(GetCurrentProcess(), pi.hProcess, GetCurrentProcess(), &seen, SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, 0)) PostMessageW(g_win, WM_APP + 12, 0, reinterpret_cast<LPARAM>(seen));   // (the window goes when the game's is there)
 #ifdef FFX_PAL
     g_game_on = true;
 #endif
@@ -3681,16 +2778,15 @@ static long run_game(bool wait_and_report, bool only_environment = false) {   //
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess);
-    if (wait_and_report && code != 0 && GetTickCount64() - began < 15000) {
-        const std::wstring t = T(L"The game ended with code ", L"O jogo terminou com o código ") + std::to_wstring(code) +
-                              T(L".\n\nIts log is in:\n", L".\n\nO registo está em:\n") + saves_dir() + L"\\logs";
-        MessageBoxW(nullptr, t.c_str(), L"FFX Recomp", MB_ICONWARNING);
+    const bool crashed = code >= 0xC0000000 && code != 0xC000013A;   // (that one: Windows was shut down, or the player logged off)
+    if (wait_and_report && code != 0 && (crashed || GetTickCount64() - began < 15000)) {
+        g_ended_with = T(L"The game ended with code ", L"O jogo terminou com o código ") + code_text(code) + T(L".\n\nIts log is in:\n", L".\n\nO registo está em:\n") + saves_dir() + L"\\logs";   // (said in the window: WM_APP + 11)
     }
     return static_cast<long>(code);
 }
 // A card inside the processor chosen by hand in the Graphics card row while this PC has a dedicated one (23/12, a GTX 1050 laptop whose
 // game crawled even at 1x): the launcher asks before the game starts, in its own window over everything (paint; a Windows message box
-// has no colours and only Yes/No, which testers found unclear): play with it anyway (in red: not recommended), play with the dedicated
+// has no colours and only Yes/No, which testers found unclear): play with it anyway (not recommended), play with the dedicated
 // card (in green: recommended; Graphics card goes back to Auto, which takes it), or back to the launcher. Words players know: integrated
 // graphics and dedicated card ("inside the processor" confused a tester).
 static bool chosen_card_ok() {
@@ -3703,26 +2799,17 @@ static bool chosen_card_ok() {
         if (!c.inside && (!faster || c.own_mb > faster->own_mb)) faster = &c;
     if (!faster) return true;
     g_card_weak = short_card(chosen.name), g_card_strong = short_card(faster->name);
-    g_card_ask = true, g_card_pick = 1, g_open = -1, g_lang_open = false, g_hover = -1;
-    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
+    g_card_ask = true;
     return false;
 }
 #include "pc_test.inc"   // the test of a PC that runs by itself, where there is a test.txt
+namespace view { static void leave(); }
 static void launch() {
     if (pc_test::wanted() && pc_test::run()) {
         if (g_win) ShowWindow(g_win, SW_SHOW), SetForegroundWindow(g_win);
         return;
     }
-    if (run_game(true) < 0) {
-        MessageBoxW(g_win, T(L"Could not start the game's program (recompdata\\build\\ps2run.exe).", L"Não foi possível iniciar o programa do jogo (recompdata\\build\\ps2run.exe)."),
-                    L"FFX Recomp", MB_ICONERROR);
-        if (g_win) ShowWindow(g_win, SW_SHOW);
-        return;
-    }
-#ifdef FFX_PAL
-    for (int i = 0; g_copying >= 0 && i < 1200; ++i) Sleep(100);   // (a copy of the voices still going on ends first: two minutes at most)
-#endif
-    DestroyWindow(g_win);
+    view::leave();   // (the picture goes dark first: view_run.inc start_the_game)
 }
 static void play() {
     if (!chosen_card_ok()) return;
@@ -3768,7 +2855,7 @@ static DWORD WINAPI watch_scenery(void *arg) {
     return 0;
 }
 static bool start_making(int what) {   // 1 the scenery, 2 the films
-    compare::stop();
+    compare::stop(), campsite::stop();
     save_settings();
     const std::wstring tmp = scenery_tmp();
     remove_tree(tmp);
@@ -3795,7 +2882,7 @@ static bool start_making(int what) {   // 1 the scenery, 2 the films
     g_scenery_run = what;
     g_mode = kPreparing;
     CloseHandle(CreateThread(nullptr, 0, watch_scenery, p, 0, nullptr));
-    InvalidateRect(g_win, nullptr, FALSE);
+    view::redraw();
     return true;
 }
 static bool start_scenery() { return start_making(1); }
@@ -3810,12 +2897,11 @@ static void films_ended(DWORD code) {
     }
     if (g_scenery_test >= 0) { g_scenery_test = static_cast<int>(code); return; }
     if (g_cancelled || code == 0) return;
-    MessageBoxW(g_win, code == 4 ? T(L"Stopped: less than 2 GB are free on the disk. What was made stays.", L"Parou: há menos de 2 GB livres no disco. O que foi feito fica.")
+    message(T(L"All the HD films at once", L"Preparar todos os filmes em HD"), code == 4 ? T(L"Stopped: less than 2 GB are free on the disk. What was made stays.", L"Parou: há menos de 2 GB livres no disco. O que foi feito fica.")
                      : code == 3 ? T(L"The disc image could not be read to the end. What was made stays.", L"Não foi possível ler a imagem do disco até ao fim. O que foi feito fica.")
                      : code == 6 ? T(L"This graphics card cannot make the films.", L"Esta placa gr\u00e1fica n\u00e3o consegue fazer os filmes.")
                      : code == 8 ? T(L"This Windows could not write the films. The N editions of Windows need Microsoft's Media Feature Pack for that. What was made stays.", L"Este Windows n\u00e3o conseguiu gravar os filmes. As edi\u00e7\u00f5es N do Windows precisam do Media Feature Pack da Microsoft. O que foi feito fica.")
-                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_films.log.", L"N\u00e3o terminou. O registo est\u00e1 em recompdata\\savefiles\\logs\\hd_films.log."),
-                L"FFX Recomp", MB_ICONWARNING);
+                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_films.log.", L"N\u00e3o terminou. O registo est\u00e1 em recompdata\\savefiles\\logs\\hd_films.log."));
 }
 static void delete_films() {   // only the files made here (their names)
     WIN32_FIND_DATAW fd;
@@ -3849,11 +2935,10 @@ static void scenery_ended(DWORD code) {
     if (code == 5) g_focus = 0;   // (its row goes away)
     if (g_scenery_test >= 0) { g_scenery_test = static_cast<int>(code); return; }
     if (g_cancelled || code == 0) return;
-    MessageBoxW(g_win, code == 5 ? T(L"Not needed on this PC: its graphics card makes each background as the room appears.", L"Não é preciso neste PC: a placa gráfica faz cada cenário no momento em que a sala aparece.")
+    message(T(L"All the HD backgrounds at once", L"Preparar todos os fundos em HD"), code == 5 ? T(L"Not needed on this PC: its graphics card makes each background as the room appears.", L"Não é preciso neste PC: a placa gráfica faz cada cenário no momento em que a sala aparece.")
                      : code == 4 ? T(L"Stopped: less than 2 GB are free on the disk. What was made stays.", L"Parou: há menos de 2 GB livres no disco. O que foi feito fica.")
                      : code == 3 ? T(L"The disc image could not be read to the end. What was made stays.", L"Não foi possível ler a imagem do disco até ao fim. O que foi feito fica.")
-                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_scenery.log.", L"Não terminou. O registo está em recompdata\\savefiles\\logs\\hd_scenery.log."),
-                L"FFX Recomp", code == 5 ? MB_ICONINFORMATION : MB_ICONWARNING);
+                                 : T(L"It did not finish. The log is in recompdata\\savefiles\\logs\\hd_scenery.log.", L"Não terminou. O registo está em recompdata\\savefiles\\logs\\hd_scenery.log."), code != 5);
 }
 static void delete_scenery() {   // only the pictures made here (their names), nothing else that may be in the folder
     WIN32_FIND_DATAW fd;
@@ -3872,7 +2957,6 @@ static void delete_scenery() {   // only the pictures made here (their names), n
 }
 static void card_answer(int k) {   // the question before Play: 0 play on the chosen card, 1 Auto (the dedicated card) and play, 2 back
     g_card_ask = false;
-    g_hover = -1;
     if (g_moved.why >= 0) {   // the preset the launcher changed: 1 the one before (by its number: it stays there), else it is fine
         if (k == 1 && g_moved.why == 5) {
             try_60_again(), g_set.fps60 = true;
@@ -3880,58 +2964,35 @@ static void card_answer(int k) {   // the question before Play: 0 play on the ch
         } else if (k == 1 && g_moved.why != 6) take_preset(g_moved.from), g_set.res = kPresets[g_moved.from].scale + 1;
         g_moved = {};
         save_settings();
-        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
         return;
     }
     if (g_ask_all) {   // all the HD scenery, or the films: 0 make it, 1 delete what is made, 2 back
         const int what = g_ask_all;
         g_ask_all = 0;
         if (k == 0 && (what == 2 || scenery_kind())) {
-            if (!program_built()) MessageBoxW(g_win, T(L"The game has to be prepared first: press Play once.", L"Primeiro é preciso preparar o jogo: carrega uma vez em Jogar."), L"FFX Recomp", MB_ICONINFORMATION);
+            if (!program_built()) message(T(L"Not yet", L"Ainda não"), T(L"The game has to be prepared first: press Play once.", L"Primeiro é preciso preparar o jogo: carrega uma vez em Jogar."), false);
             else start_making(what);
         } else if (k == 1 && what == 2 && films_made().count) delete_films();
         else if (k == 1 && what == 1 && scenery_made().count) delete_scenery();
-        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
         return;
     }
     if (g_ask60 >= 0) {   // 60 FPS: 0 at a lower resolution, 1 anyway, 2 no
         if (k == 0) g_set.res = std::max(g_ask60, 1);   // (kScales is 1, 2, 3, 4: the choice of a resolution is its number)
-        if (k == 0 || k == 1) try_60_again(), g_set.fps60 = true, g_set.hz60 = false, save_settings();
+        if (k == 0 || k == 1) try_60_again(), g_set.fps60 = true, save_settings();
         g_ask60 = -1;
-        if (g_win) InvalidateRect(g_win, nullptr, FALSE);
         return;
     }
     if (k == 1) { g_set.gpu = 0; save_settings(); }
-    if (g_win) InvalidateRect(g_win, nullptr, FALSE);
     if (k == 0 || k == 1) launch();
 }
 
 static bool g_play_after = false;   // the preparation was started by Play: the game starts when it ends
 
-static void open_list(int row) {
+// A choice of a row's list was taken
+static void choose_row(int row, int k) {
     const std::vector<Row> r = rows();
-    if (row < 0 || row >= static_cast<int>(r.size())) return;
-    if (!lists(r[static_cast<size_t>(row)])) { step(row, 1); return; }
-    int current = -1;
-    choices(r[static_cast<size_t>(row)], current);
-    g_open = row;
-    g_pick = std::max(current, 0);
-    InvalidateRect(g_win, nullptr, FALSE);
-}
-static void choose(int k) {
-    const std::vector<Row> r = rows();
-    const int row = g_open;
-    g_open = -1;
     if (row < 0 || row >= static_cast<int>(r.size())) return;
     const Row &w = r[static_cast<size_t>(row)];
-    if (w.cheats) {   // a check box: on or off, and the list stays open for the next one
-        if (k >= 0 && k < kCheatCount) g_set.cheats ^= 1 << k;
-        g_open = row;
-        g_pick = k;
-        save_settings();
-        InvalidateRect(g_win, nullptr, FALSE);
-        return;
-    }
     if (w.texts) choose_text(k);
     else if (w.voices_iso) choose_voices(k);
     else if (w.iso) {
@@ -3942,275 +3003,280 @@ static void choose(int k) {
         else g_textures.clear();
     } else if (w.preset) {
         apply_preset(k);   // (Custom: nothing changes)
+        if (k != kPresetCustom) view::keep_raised(-1);
     } else if (w.rate) {
-        set_rate(k);
+        change_rate(k == 1);
     } else if (k >= 0 && k < static_cast<int>(w.values.size())) {
         if (w.value) *w.value = k;
         else set_look_index(k);
+        if (w.value == &g_set.res) view::keep_raised(-1);   // (chosen by hand: it is the player's own)
         if (w.value == &g_set.letters) g_set.letters_auto = false;
         if (w.value == &g_set.voices) voices_changed();
     }
     save_settings();
-    InvalidateRect(g_win, nullptr, FALSE);
 }
-
-static void on_command(int id) {
-    if (g_card_ask) {   // the question before Play: only its buttons (a click beside it = back)
-        if (id >= 3200 && id <= 3202) card_answer(id - 3200);
-        else if (id == 3299) card_answer(2);
-        return;
-    }
-    if (id >= 3000 && id < 3100) {   // the language list: a language, or a click outside it
-        if (id < 3000 + kLangCount) { set_lang(id - 3000); save_language(); }
-        g_lang_open = false;
-        InvalidateRect(g_win, nullptr, FALSE);
-        return;
-    }
-    if (id == 1999) { g_open = -1; InvalidateRect(g_win, nullptr, FALSE); return; }
-    if (id >= 2000) { choose(id - 2000); return; }
-    if (id != 901) g_confirm_compile = false;
-    if (id != 1101) g_confirm_keys = false;
-    if (id >= 1000 && id < 1100) { g_capture = id - 1000; InvalidateRect(g_win, nullptr, FALSE); return; }
-    if (id >= 1200 && id < 1200 + kTabCount) { g_tab = id - 1200; if (g_tab == 7) read_mods(); g_focus = 0; g_open = -1; InvalidateRect(g_win, nullptr, FALSE); return; }
-    if (id == 1100) { g_mode = kSettings; g_capture = -1; InvalidateRect(g_win, nullptr, FALSE); return; }
-    if (id == 1101) {
-        if (!g_confirm_keys) { g_confirm_keys = true; InvalidateRect(g_win, nullptr, FALSE); return; }
-        g_confirm_keys = false;
-        restore_keys();
-        InvalidateRect(g_win, nullptr, FALSE);
-        return;
-    }
-    if (id == 900) {
-        if (!fully_built() && !(g_skip_compile && program_built())) {
-            if (start_prepare()) g_play_after = true;
-            return;
-        }
-        play();
-    } else if (id == 901) {
-        if (g_skip_compile && !fully_built()) {
-            // "Compile now": goes on from where it stopped (what is compiled stays)
-            g_skip_compile = false;
-            save_skip();
-            g_play_after = false;
-            start_prepare();
-            return;
-        }
-        if (!g_confirm_compile) { g_confirm_compile = true; InvalidateRect(g_win, nullptr, FALSE); return; }
-        g_confirm_compile = false;
-        // the build and everything compiled so far go: the game is built again from the disc
-        remove_tree(build_dir());
-        remove_tree(cache_dir() + L"\\ee-live");
-        remove_tree(cache_dir() + L"\\vu1-live");
+static void compile_again() {
+    if (!fully_built() && !(g_skip_compile && program_built())) { g_play_after = false, start_prepare(); return; }   // (nothing there yet)
+    if (g_skip_compile && !fully_built()) {   // "Compile now": goes on from where it stopped (what is compiled stays)
         g_skip_compile = false;
         save_skip();
         g_play_after = false;
         start_prepare();
-    } else if (id == 902) {
-        DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false);   // (Auto forgets what it learnt, as with Default settings in the quick menu)
-        const bool ja = g_set.ja_text;   // (the disc in use stays)
-        g_set = default_settings();
-        g_set.ja_text = ja;
-        save_settings();
-        InvalidateRect(g_win, nullptr, FALSE);
-    } else if (id == 907) {   // this tab's settings back to the default
-        for (const Row &w : rows()) reset_row(w);
-        save_settings();
-        InvalidateRect(g_win, nullptr, FALSE);
-    } else if (id == 908) {
-        check_updates();
-    } else if (id == 909) {
-        ShellExecuteW(nullptr, L"open", (std::wstring(L"https://github.com/") + kRepo + L"/releases/latest").c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-    } else if (id == 904) {   // the language list opens (or closes)
-        g_lang_open = !g_lang_open;
-        g_open = -1;
-        InvalidateRect(g_win, nullptr, FALSE);
-    } else if (id == 903) {
-        g_cancelled = true;
-        if (g_child) TerminateProcess(g_child, 1);
-    } else if (id == 906) {
-        g_skip_compile = true;
-        save_skip();
-        g_skip_now = true;
-        g_cancelled = true;
-        if (g_child) TerminateProcess(g_child, 1);
-    } else if (id >= 100 && id < 900) {
-        const int row = (id - 100) / 4, part = (id - 100) % 4;
-        g_focus = row;
-        if (part == 2) open_list(row);
-        else step(row, part == 0 ? -1 : 1);
+        return;
     }
+    if (!g_confirm_compile) { g_confirm_compile = true; return; }
+    g_confirm_compile = false;
+    campsite::stop(), compare::stop();
+    // the build and everything compiled so far go: the game is built again from the disc
+    remove_tree(build_dir());
+    remove_tree(cache_dir() + L"\\ee-live");
+    remove_tree(cache_dir() + L"\\vu1-live");
+    campsite::forget();   // (and the campsite, also where it could not be made before)
+    g_skip_compile = false;
+    save_skip();
+    g_play_after = false;
+    start_prepare();
+}
+static void all_defaults() {
+    DeleteFileW((saves_dir() + L"\\auto_resolution.txt").c_str()), try_60_again(), keep_60(false);   // (Auto forgets what it learnt, as with Default settings in the quick menu)
+    const bool ja = g_set.ja_text;   // (the disc in use stays)
+    g_set = default_settings();
+    g_set.ja_text = ja;
+    settle_speed();
+    save_settings();
+}
+static void press_play() {
+    if (!fully_built() && !(g_skip_compile && program_built())) {
+        view::beep();
+        if (start_prepare()) g_play_after = true;
+        return;
+    }
+    play();
+    view::redraw();
+}
+static void cancel_busy() {
+    g_cancelled = true;
+    if (g_child) TerminateProcess(g_child, 1);
+}
+static void skip_and_play() {
+    g_skip_compile = true;
+    save_skip();
+    g_skip_now = true;
+    cancel_busy();
+}
+static void disc_chosen() {   // there was none before
+    view::g_disc_missing = g_disc.empty() && g_iso.empty();
+    if (view::g_disc_missing) return;
+    move_to_savefiles(), load_settings(), bring_disc();
 }
 
-// The mouse went from one place to another (ids of g_hits, -1: none): the parts of the window that look different for it
-static std::vector<RECT> parts_of(int was, int id) {
-    std::vector<RECT> r;
-    const auto add = [&](RECT a, int x, int y, int wide = 0) {   // x, y: how much more around it; wide: its text is longer than the place to click
-        if (wide) a.right = std::max(a.right, a.left + static_cast<LONG>(S(static_cast<float>(wide))));
-        r.push_back({std::max(0L, a.left - x), std::max(0L, a.top - y), std::min(static_cast<LONG>(g_back.w), a.right + x), std::min(static_cast<LONG>(g_back.h), a.bottom + y)});
-    };
-    const auto row = [](int i) { return i >= 100 && i < 900 ? (i - 100) / 4 : -1; };
-    for (const Hit &h : g_hits) {
-        const bool list = h.id >= 2000 && h.id < 3000, asked = h.id >= 3200 && h.id <= 3202;
-        if (list || asked) { add(h.r, 3, 3); continue; }   // (an open list or a question: where the mouse is not, the keyboard's choice is lit)
-        if (h.id == 1999 || h.id == 3099 || h.id == 3299) continue;   // (all of the window, around those)
-        if (row(h.id) >= 0 ? row(h.id) == row(was) || row(h.id) == row(id) : h.id == was || h.id == id)
-            add(h.r, 3, row(h.id) >= 0 ? S(10) : 3, h.id == 902 || h.id == 907 ? 250 : h.id == 1101 ? 330 : 0);
-    }
-    const auto lit = [&](int i) { return row(i) >= 0 ? row(i) : g_focus; };
-    if (g_mode == kSettings && lit(was) != lit(id)) add(g_box, 0, 0);   // what the setting does
-    r.erase(std::remove_if(r.begin(), r.end(), [](const RECT &a) { return a.right <= a.left || a.bottom <= a.top; }), r.end());
-    return r;
-}
-static void mouse_over(HWND w, int id) {
-    if (id == g_hover) return;
-    const std::vector<RECT> parts = parts_of(g_hover, id);
-    g_hover = id;
-    for (const RECT &r : parts) InvalidateRect(w, &r, FALSE);
-    UpdateWindow(w);   // (at once, not when the mouse rests)
-}
-static std::vector<RECT> parts_to_draw(HWND w) {   // what Windows wants drawn again
-    std::vector<RECT> r;
-    const HRGN region = CreateRectRgn(0, 0, 0, 0);
-    if (GetUpdateRgn(w, region, FALSE) > NULLREGION) {
-        std::vector<unsigned char> data(GetRegionData(region, 0, nullptr));
-        if (!data.empty() && GetRegionData(region, static_cast<DWORD>(data.size()), reinterpret_cast<RGNDATA *>(data.data()))) {
-            const auto *d = reinterpret_cast<const RGNDATA *>(data.data());
-            const auto *a = reinterpret_cast<const RECT *>(d->Buffer);
-            r.assign(a, a + d->rdh.nCount);
+// What is asked before something is done, or said about a setting that changed by itself: the answers' numbers are those of card_answer
+static view::Question view::question() {
+    Question q;
+    wchar_t title[240] = L"", body[700] = L"", first[240] = L"", second[240] = L"", note[240] = L"";
+    const auto recommended = kFine, warns = kBad, plain = kChosen;
+    if (g_moved.why >= 0) {
+        q.back = 0;   // (it is only said: Escape leaves it as it is now)
+        const wchar_t *const was = preset_label(g_moved.from), *const is = preset_label(g_moved.to);
+        std::swprintf(title, 240, T(L"Preset changed to %ls", L"Predefinição mudada para %ls"), is);
+        std::swprintf(first, 240, T(L"Keep %ls", L"Ficar com %ls"), is);
+        std::swprintf(second, 240, T(L"Go back to %ls", L"Voltar a %ls"), was);
+        const Card *used = used_card();
+        const std::wstring card = short_card(used ? used->name : L"");
+        if (g_moved.why == 5) {
+            std::swprintf(title, 240, T(L"60 FPS turned off", L"60 FPS desligados"));
+            std::swprintf(first, 240, T(L"Keep it off", L"Deixar desligados"));
+            std::swprintf(second, 240, T(L"Turn 60 FPS on again", L"Voltar a ligar os 60 FPS"));
+            std::swprintf(body, 700, T(L"The last time you played, this PC did not keep up with 60 FPS, and the game stopped it by itself. The rest of %ls stays on.",
+                                       L"Da última vez que jogaste, este PC não acompanhou os 60 FPS, e o jogo parou-os sozinho. O resto da predefinição %ls continua ligado."), is);
+        } else if (g_moved.why == 6) {
+            std::swprintf(title, 240, T(L"HD 3D world turned off", L"Mundo 3D em HD desligado"));
+            std::swprintf(first, 240, T(L"OK", L"OK"));
+            std::swprintf(body, 700, world_too_slow() ? T(L"The game measured your %ls: it is not fast enough for the HD 3D world. The rest of %ls stays on.",
+                                                          L"O jogo mediu a tua %ls: não é rápida que chegue para o Mundo 3D em HD. O resto da predefinição %ls continua ligado.")
+                                                      : T(L"The game measured your %ls: on it, the textures of the HD 3D world come in little by little, so %ls goes without it. To have it all the same, turn it on in the HD tab, and it stays on.",
+                                                          L"O jogo mediu a tua %ls: nela, as texturas do Mundo 3D em HD vão aparecendo aos poucos, por isso a predefinição %ls passa sem ele. Se o quiseres na mesma, liga-o no separador HD, e fica ligado."), card.c_str(), is);
+        } else if (g_moved.why == 1)
+            std::swprintf(body, 700, T(L"The last time you played, your %ls did not keep up with %ls, and the game went down to %dx by itself. %ls is lighter and fits it better.",
+                                       L"Da última vez que jogaste, a tua %ls não acompanhou a predefinição %ls, e o jogo baixou sozinho para %dx. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, kScales[kPresets[g_moved.to].scale], is);
+        else if (g_moved.why == 2)
+            std::swprintf(body, 700, T(L"The game measured your %ls: it is too slow for everything %ls turns on. %ls is lighter and fits it better.",
+                                       L"O jogo mediu a tua %ls: é lenta demais para tudo o que a predefinição %ls liga. %ls é mais leve e serve-lhe melhor."), card.c_str(), was, is);
+        else if (g_moved.why == 3)
+            std::swprintf(body, 700, T(L"The screen is another one (%d lines): %ls is the one for it. Before, it was %ls.", L"O ecrã é outro (%d linhas): a predefinição certa para ele é %ls. Antes era %ls."), screen_lines(), is, was);
+        else if (g_moved.why == 4)
+            std::swprintf(body, 700, T(L"The graphics card is another one (%ls): %ls is the one for it. Before, it was %ls.", L"A placa gráfica é outra (%ls): a predefinição certa para ela é %ls. Antes era %ls."), card.c_str(), is, was);
+        else
+            std::swprintf(body, 700, T(L"The preset for this PC is now %ls. Before, it was %ls.", L"A predefinição deste PC é agora %ls. Antes era %ls."), is, was);
+        const bool down = g_moved.to < g_moved.from || g_moved.why == 5;
+        q.answers.push_back({first, g_moved.why == 6 ? T(L"HD scenery and HD films stay on.", L"Os cenários e os filmes em HD continuam ligados.") : T(L"Recommended for this PC.", L"Recomendado para este PC."), recommended, 0});
+        if (g_moved.why != 6)
+            q.answers.push_back({second, down ? T(L"The game may run slowly. The launcher does not change it again.", L"O jogo pode ficar lento. O launcher não volta a mudar.") : T(L"The launcher does not change it again.", L"O launcher não volta a mudar."), down ? warns : plain, 1});
+    } else if (g_ask_all) {
+        const bool films = g_ask_all == 2, some = films ? films_made().count > 0 : scenery_made().count > 0, none = !films && !scenery_kind(), all = films ? films_all_made() : scenery_all_made();
+        std::swprintf(title, 240, films ? T(L"All the HD films at once", L"Preparar todos os filmes em HD") : T(L"All the HD backgrounds at once", L"Preparar todos os fundos em HD"));
+        if (films) std::swprintf(body, 700, T(L"The game's films (43 minutes) are read from your disc, cleaned, made four times as large and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.", L"Os filmes do jogo (43 minutos) s\u00e3o lidos do teu disco, limpos, aumentados quatro vezes e guardados neste PC. Ocupam cerca de %ls GB, e n\u00e3o podes jogar enquanto s\u00e3o feitos. Podes parar quando quiseres: o que estiver feito fica, e da pr\u00f3xima vez continua da\u00ed."), L"7");
+        else if (none) std::swprintf(body, 700, T(L"The HD scenery needs a resolution of 2x or more. Choose one in Picture first.", L"Os cenários em HD precisam de uma resolução de 2x ou mais. Escolhe primeiro uma em Imagem."));
+        else std::swprintf(body, 700, T(L"The game's painted backgrounds (about 3,100) are read from your disc, made sharper and kept on this PC. They take about %ls GB, and the game cannot be played while they are made. You can stop at any time: what is made stays, and the next time goes on from there.",
+                                        L"Os fundos pintados do jogo (cerca de 3100) são lidos do teu disco, feitos mais nítidos e guardados neste PC. Ocupam cerca de %ls GB, e não podes jogar enquanto são feitos. Podes parar quando quiseres: o que estiver feito fica, e da próxima vez continua daí."), scenery_kind() == 2 ? L"0.5" : L"2");
+        if (!none) q.answers.push_back({all ? T(L"Look for what is missing", L"Ver se falta algum") : some ? T(L"Go on", L"Continuar") : T(L"Make them now", L"Fazer agora"),
+                                        films ? films_time() : std::wstring(T(L"About a minute with a fast graphics card, up to 15 without a dedicated one.", L"Cerca de um minuto com uma placa rápida, até 15 sem placa dedicada.")), recommended, 0});
+        if (some && !none) {
+            if (films) std::swprintf(note, 240, L"%ls", gb(static_cast<long long>(films_made().mb)).c_str());
+            else std::swprintf(note, 240, T(L"%d pictures, %ls. The game makes them again when it needs them.", L"%d imagens, %ls. O jogo volta a fazê-las quando precisar."), scenery_made().count, gb(static_cast<long long>(scenery_made().mb)).c_str());
+            q.answers.push_back({T(L"Delete the ones made", L"Apagar os que estão feitos"), note, plain, 1});
         }
+        q.answers.push_back({none ? T(L"Back", L"Voltar") : T(L"Cancel", L"Cancelar"), L"", kQuiet, 2});
+    } else if (g_ask60 >= 0) {
+        const int low = std::max(g_ask60, 1);
+        std::swprintf(title, 240, T(L"60 FPS at %dx may be too much for this card", L"60 FPS a %dx pode ser de mais para esta placa"), g_ask60_now);
+        if (g_ask60_ms > 0) std::swprintf(body, 700, T(L"Your %ls takes about %.0f ms a picture at %dx in heavy scenes. For 60 FPS it has to be 10 ms or less.", L"A tua %ls leva cerca de %.0f ms por imagem a %dx nas cenas pesadas. Para 60 FPS tem de levar 10 ms ou menos."), g_card_weak.c_str(), g_ask60_ms, g_ask60_now);
+        else std::swprintf(body, 700, T(L"This is integrated graphics (%ls), and 60 FPS needs about twice the work.", L"Esta \u00e9 uma gr\u00e1fica integrada (%ls), e os 60 FPS pedem cerca do dobro do trabalho."), g_card_weak.c_str());
+        std::swprintf(first, 240, T(L"Lower to %dx and turn on", L"Baixar para %dx e ligar"), low);
+        std::swprintf(second, 240, T(L"Turn on anyway at %dx", L"Ligar na mesma a %dx"), g_ask60_now);
+        std::swprintf(note, 240, g_ask60 ? T(L"Recommended: at %dx it should keep up.", L"Recomendado: a %dx deve chegar.") : T(L"The lightest there is, and it may still not be enough.", L"\u00c9 o mais leve que h\u00e1, e mesmo assim pode n\u00e3o chegar."), low);
+        q.answers.push_back({first, note, g_ask60 ? recommended : plain, 0});
+        q.answers.push_back({second, T(L"The game may run slowly. The extra pictures stop by themselves if it does.", L"O jogo pode ficar lento. Se ficar, as imagens extra param sozinhas."), warns, 1});
+        q.answers.push_back({T(L"Cancel", L"Cancelar"), L"", kQuiet, 2});
+    } else {   // a card inside the processor was chosen by hand, and there is a dedicated one: that one first
+        std::swprintf(title, 240, L"%ls", T(L"This is not the recommended graphics card", L"Esta n\u00e3o \u00e9 a placa gr\u00e1fica recomendada"));
+        std::swprintf(body, 700, T(L"You chose %ls (integrated graphics). This PC also has %ls (a dedicated card), usually several times faster.", L"Escolheste a %ls (gr\u00e1fica integrada). Este PC tamb\u00e9m tem a %ls (placa dedicada), normalmente v\u00e1rias vezes mais r\u00e1pida."), g_card_weak.c_str(), g_card_strong.c_str());
+        std::swprintf(first, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_strong.c_str());
+        std::swprintf(second, 240, T(L"Play with %ls", L"Jogar com a %ls"), g_card_weak.c_str());
+        q.answers.push_back({first, T(L"Recommended: dedicated card. Graphics card goes back to Auto.", L"Recomendada: placa dedicada. A Placa gr\u00e1fica volta a Autom\u00e1tica."), recommended, 1});
+        q.answers.push_back({second, T(L"Not recommended: integrated graphics, the game may run slowly.", L"N\u00e3o recomendada: gr\u00e1fica integrada, o jogo pode ficar lento."), warns, 0});
+        q.answers.push_back({T(L"Cancel", L"Cancelar"), L"", kQuiet, 2});
     }
-    DeleteObject(region);
-    RECT all;
-    GetClientRect(w, &all);
-    if (r.size() > 40 || (r.size() == 1 && EqualRect(&r[0], &all))) r.clear();   // (all of it)
-    return r;
+    q.title = title, q.text = body;
+    return q;
 }
-static int hit(int x, int y) {
-    for (auto it = g_hits.rbegin(); it != g_hits.rend(); ++it)
-        if (x >= it->r.left && x < it->r.right && y >= it->r.top && y < it->r.bottom) {
-            // a row's arrows win over the row
-            if (it->id >= 100 && it->id < 900 && (it->id - 100) % 4 == 2) {
-                for (const Hit &h : g_hits)
-                    if (h.id / 4 == it->id / 4 && h.id != it->id && x >= h.r.left && x < h.r.right && y >= h.r.top && y < h.r.bottom) return h.id;
-            }
-            return it->id;
-        }
-    return -1;
+// The line under a row's value
+static std::wstring view::under_of(const Row &r) {
+    if (r.toggle && r.toggle == &g_set.film_skip) return T(L"Tutorials can always be skipped, regardless of this option", L"Podes sempre saltar os tutoriais, com ou sem esta opção");   // (the user's request, 25/12)
+    if (r.scenery) return !g_set.hd ? T(L"Only used with HD scenery on", L"Só servem com os Cenários em HD ligados") : scenery_all_made() ? L"" : T(L"Backgrounds only. For slower cards: a fast one makes them as you play", L"Só os fundos. Para placas mais lentas: uma rápida fá-los enquanto jogas");
+    if (r.films) return !g_set.film_hd ? T(L"Only used with HD films on", L"S\u00f3 servem com os Filmes em HD ligados") : films_all_made() ? L"" : T(L"Made once, they play in HD with almost no work for the card", L"Feitos uma vez, passam em HD quase sem trabalho para a placa");
+#ifdef FFX_PAL
+    if (r.value == &g_set.voices && g_set.voices && voices_source().empty()) return T(L"Its disc is missing: choose it below", L"Falta o disco: escolhe-o em baixo");
+    if (r.toggle == &g_set.bonus_en) return g_set.voices ? T(L"The Dark Aeons only speak English; off, there are only subtitles", L"Os Dark Aeons só falam inglês; desligado, ficam só as legendas") : T(L"Only with the Japanese voices on", L"Só com as vozes japonesas ligadas");
+    if (r.copy && !voices_whole()) return voices_copied() ? T(L"Your copy has no films yet: copy once more, with their disc", L"A tua cópia ainda não tem os filmes: copia outra vez, com o disco delas") : T(L"About 1.1 GB. After that, their disc is not needed any more", L"Cerca de 1,1 GB. Depois disso, o disco delas já não é preciso");
+    if (r.iso && disc_now() >= 0) return kDiscNames[disc_now()];
+    if (r.voices_iso) return kDiscNames[kFirstJapanese];
+#endif
+    if (r.toggle == &g_set.mods) return mods_under();
+    if (r.toggle == &g_set.no_battles) return T(L"R3 (right stick) turns it on and off while you play", L"O R3 (analógico direito) liga e desliga durante o jogo");   // (the user's request, 27/12)
+    if (r.mod) return mod_under(g_mods[static_cast<size_t>(r.mod - 1)]);
+    return {};
 }
-
+#include "view_run.inc"      // the window as it lives
 static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
+    const auto unit = [](int v) { return v / view::g_unit; };
     switch (msg) {
-    case WM_PAINT: {
-        const std::vector<RECT> parts = parts_to_draw(w);
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(w, &ps);
-        paint(dc, parts);
-        EndPaint(w, &ps);
+    case WM_PAINT:
+        if (view::g_plain) {
+            PAINTSTRUCT ps;
+            const HDC dc = BeginPaint(w, &ps);
+            view::paint_plain(dc);
+            EndPaint(w, &ps);
+        } else ValidateRect(w, nullptr), view::g_dirty = true;
         return 0;
-    }
-    case WM_ERASEBKGND: return 1;
-    case WM_TIMER:   // once a second: the Picture tab's comparison shows the next choice (compare.inc)
+    case WM_ERASEBKGND:
+        if (view::g_first_ms >= 0 && !view::g_game_started) return 1;
+        break;   // (dark until the first picture is there, and behind the last one)
+    case WM_ENTERSIZEMOVE: SetTimer(w, 8, 12, nullptr); return 0;   // (Windows keeps the loop of messages to itself while the window is moved: the picture goes on by this)
+    case WM_EXITSIZEMOVE: KillTimer(w, 8); return 0;
+    case WM_SIZE:
+        if (wp != SIZE_MINIMIZED) {
+            view::fit_window(LOWORD(lp), HIWORD(lp));
+            if (view::g_plain) InvalidateRect(w, nullptr, FALSE);
+        }
+        return 0;
+    case WM_SYSCOMMAND:
+        if ((wp & 0xFFF0) == SC_MAXIMIZE) return 0;   // (there is no large one)
+        break;
+    case WM_DPICHANGED: view::place_window(reinterpret_cast<const RECT *>(lp)); return 0;   // (moved to a screen with another scaling)
+    case WM_DISPLAYCHANGE:   // a screen has another resolution now: it may be too large, or could be larger
+        if (RECT r; g_win && !IsIconic(w) && GetWindowRect(w, &r)) view::place_window(&r);
+        break;
+    case WM_TIMER:
+        if (wp == 8) { view::turn(); return 0; }
 #ifdef FFX_PAL
         {   // the copy of the voices goes on
             static bool was = false;
             static int seconds = 0;
-            if (g_mode == kSettings && g_tab == 6 && ++seconds % 5 == 0) {
+            const bool here = view::shown() == view::kSettings_ && g_tab == 6;
+            if (here && ++seconds % 5 == 0) {
                 const size_t had = have_discs().size();
-                if (have_discs(true).size() != had) InvalidateRect(w, nullptr, FALSE);
+                if (have_discs(true).size() != had) view::redraw();
             }
             const bool now = g_copying >= 0;
-            if ((now || was) && g_mode == kSettings && g_tab == 6) InvalidateRect(w, nullptr, FALSE);
+            if ((now || was) && here) view::redraw(view::kSetL);
             was = now;
-            if (const int why = now ? 0 : g_copy_failed.exchange(0)) MessageBoxW(w, why == 1 ? T(L"There is not enough free space on this drive for the voices (about 1.1 GB).", L"Não há espaço livre suficiente neste disco para as vozes (cerca de 1,1 GB).") : T(L"The voices could not be copied from that disc image.", L"Não foi possível copiar as vozes dessa imagem de disco."), L"FFX Recomp", MB_ICONWARNING);
+            if (const int why = now ? 0 : g_copy_failed.exchange(0)) message(T(L"Copy the Japanese voices to this PC", L"Copiar as vozes japonesas para este PC"), why == 1 ? T(L"There is not enough free space on this drive for the voices (about 1.1 GB).", L"Não há espaço livre suficiente neste disco para as vozes (cerca de 1,1 GB).") : T(L"The voices could not be copied from that disc image.", L"Não foi possível copiar as vozes dessa imagem de disco."));
         }
 #endif
-        if (static int beat = 0; g_mode == kSettings && g_tab == 7 && !g_card_ask && ++beat % (g_mods_heavy ? 15 : 3) == 0 && read_mods()) g_focus = std::min(g_focus, static_cast<int>(rows().size()) - 1), InvalidateRect(w, nullptr, FALSE);   // (a folder put there while the tab is open)
-        if (wp == 7 && g_mode == kSettings && (g_tab == 1 || g_tab == 2 || g_tab == 5) && !g_card_ask) {
+        if (static int beat = 0; view::shown() == view::kSettings_ && g_tab == 7 && ++beat % (g_mods_heavy ? 15 : 3) == 0 && read_mods()) view::redraw();   // (a folder put there while the page is open)
+        if (view::g_tip.open && view::g_tip.compare >= 0) {   // the comparison in the help text shows the next choice
             compare::start();
-            if (compare::tick()) InvalidateRect(w, g_open < 0 && !g_lang_open ? &g_box : nullptr, FALSE);
+            if (compare::tick()) view::redraw(view::kPopL);
         }
+        if (!view::g_screen.world && view::shown() == view::kHome && view::to_play() && view::g_play_at < 0 && !compare::g_busy && view::g_screen.is_open() && !view::g_screen.card.by_processor) campsite::start();   // (the campsite, where the build did not make it)
         return 0;
-    case WM_APP + 9: InvalidateRect(w, g_mode == kSettings && g_open < 0 && !g_lang_open && !g_card_ask ? &g_box : nullptr, FALSE); return 0;   // a comparison is ready
-    case WM_MOUSEMOVE: {
-        const int h = hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        mouse_over(w, h);
-        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w, 0};
-        TrackMouseEvent(&t);
-        SetCursor(LoadCursorW(nullptr, h >= 0 && h != 1999 && h != 3299 ? IDC_HAND : IDC_ARROW));
+    case WM_APP + 21: view::pad(static_cast<int>(wp), static_cast<int>(lp)); return 0;   // a button of a controller
+    case WM_APP + 22: pads::g_pretend = static_cast<unsigned>(wp); return 0;              // (tests: FFX_PAD_TEST)
+    case WM_APP + 20:   // (tests, with FFX_LAUNCHER_LOG) the window as it is now into <log>_<wp>.png
+        if (wchar_t to[MAX_PATH]; GetEnvironmentVariableW(L"FFX_LAUNCHER_LOG", to, MAX_PATH)) view::photo(std::wstring(to) + L"_" + std::to_wstring(wp) + L".png");
+        return 0;
+    case WM_APP + 9: view::redraw(view::kPopL); return 0;    // a comparison is ready
+    case WM_APP + 10: ++g_files, view::g_dirty = true; return 0;   // the campsite is further, or there
+    case WM_APP + 12: view::mark("the game's program runs"), view::g_game = reinterpret_cast<HANDLE>(lp), view::g_game_since = GetTickCount64(); return 0;   // the game has started
+    case WM_APP + 11: {                                      // ... or has ended, or did not start
+        const long code = static_cast<long>(wp);
+        view::mark("the game ended, " + std::to_string(code));
+        if (view::g_game) CloseHandle(view::g_game), view::g_game = nullptr;
+        const bool never = g_never_began;   // (a crash has a number below zero too: it is no sign of that)
+        if (!never && g_ended_with.empty()) {
+#ifdef FFX_PAL
+            for (int i = 0; g_copying >= 0 && i < 1200; ++i) Sleep(100);   // (a copy of the voices still going on ends first: two minutes at most)
+#endif
+            DestroyWindow(w);
+            return 0;
+        }
+        view::come_back();
+        message(T(L"The game", L"O jogo"), never ? std::wstring(T(L"Could not start the game's program (recompdata\\build\\ps2run.exe).", L"Não foi possível iniciar o programa do jogo (recompdata\\build\\ps2run.exe).")) : g_ended_with);
+        g_ended_with.clear();
         return 0;
     }
-    case WM_MOUSELEAVE: mouse_over(w, -1); return 0;
-    case WM_MOUSEWHEEL:
-        if (g_mode == kSettings && g_tab == 7 && g_open < 0 && !g_card_ask && scroll_mods(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1)) InvalidateRect(w, nullptr, FALSE);
+    case WM_MOUSEMOVE: {
+        view::point(unit(GET_X_LPARAM(lp)), unit(GET_Y_LPARAM(lp)), true);
+        TRACKMOUSEEVENT t{sizeof t, TME_LEAVE, w, 0};
+        TrackMouseEvent(&t);
         return 0;
+    }
+    case WM_MOUSELEAVE: view::point(0, 0, false); return 0;
     case WM_SETCURSOR:
-        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, g_hover >= 0 && g_hover != 1999 && g_hover != 3299 ? IDC_HAND : IDC_ARROW)); return TRUE; }
+        if (LOWORD(lp) == HTCLIENT) { SetCursor(LoadCursorW(nullptr, view::g_hover_id >= 0 && view::g_hover_id != 298 ? IDC_HAND : IDC_ARROW)); return TRUE; }
         break;
-    case WM_LBUTTONDOWN: {
-        const int h = hit(GET_X_LPARAM(lp), GET_Y_LPARAM(lp));
-        if (h >= 0) on_command(h);
+    case WM_LBUTTONDOWN: view::press(unit(GET_X_LPARAM(lp)), unit(GET_Y_LPARAM(lp))); return 0;
+    case WM_LBUTTONUP: view::release(); ReleaseCapture(); return 0;
+    case WM_MOUSEWHEEL: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(w, &p);
+        view::wheel(unit(p.x), unit(p.y), GET_WHEEL_DELTA_WPARAM(wp) / 120.0);
         return 0;
     }
     case WM_SYSKEYDOWN:   // Alt and F10 come this way
-        if (g_mode != kControls || g_capture < 0) break;
+        if (g_capture < 0) break;
         [[fallthrough]];
     case WM_KEYDOWN:
-        if (g_mode == kControls) {
-            if (g_capture >= 0) {
-                if (wp == VK_ESCAPE) g_capture = -1;
-                else if (const int sc = sdl_scancode(lp)) { assign_key(g_capture, sc); g_capture = -1; }
-            } else if (wp == VK_ESCAPE || wp == VK_BACK) g_mode = kSettings;
-            InvalidateRect(w, nullptr, FALSE);
-            return 0;
-        }
-        if (g_mode != kSettings) return 0;
-        if (g_card_ask) {   // the question before Play: up / down / Tab choose, Enter / space take, Esc goes back
-            const auto there = [](int k) { return g_moved.why >= 0 ? k < (g_moved.why == 6 ? 1 : 2) : !g_ask_all || k == 2 || (g_ask_all == 2 ? k == 0 || films_made().count > 0 : scenery_kind() && (k == 0 || scenery_made().count > 0)); };
-            if (wp == VK_UP) { do g_card_pick = (g_card_pick + 2) % 3; while (!there(g_card_pick)); }
-            else if (wp == VK_DOWN || wp == VK_TAB) { do g_card_pick = (g_card_pick + 1) % 3; while (!there(g_card_pick)); }
-            else if (wp == VK_RETURN || wp == VK_SPACE) { card_answer(there(g_card_pick) ? g_card_pick : 2); return 0; }
-            else if (wp == VK_ESCAPE || wp == VK_BACK) { card_answer(2); return 0; }
-            g_hover = -1;
-            InvalidateRect(w, nullptr, FALSE);
-            return 0;
-        }
-        if (g_lang_open) {   // the language list: up / down choose, Enter takes, Esc closes
-            if (wp == VK_UP || wp == VK_DOWN) { set_lang(g_lang + (wp == VK_UP ? -1 : 1)); save_language(); }
-            else if (wp == VK_RETURN || wp == VK_SPACE || wp == VK_ESCAPE || wp == VK_BACK) g_lang_open = false;
-            InvalidateRect(w, nullptr, FALSE);
-            return 0;
-        }
-        if (g_open >= 0) {   // an open list: up / down choose, Enter / space take, Esc closes
-            int current = -1;
-            const std::vector<Row> r = rows();
-            const int n = g_open < static_cast<int>(r.size()) ? static_cast<int>(choices(r[static_cast<size_t>(g_open)], current).size()) : 0;
-            if (wp == VK_UP && n) g_pick = (g_pick + n - 1) % n;
-            else if (wp == VK_DOWN && n) g_pick = (g_pick + 1) % n;
-            else if (wp == VK_RETURN || wp == VK_SPACE) { choose(g_pick); return 0; }
-            else if (wp == VK_ESCAPE || wp == VK_BACK || wp == VK_LEFT || wp == VK_RIGHT) g_open = -1;
-            g_hover = -1;
-            InvalidateRect(w, nullptr, FALSE);
-            return 0;
-        }
-        if (wp == VK_SPACE) { open_list(g_focus); return 0; }
-        if (wp == VK_TAB || wp == VK_PRIOR || wp == VK_NEXT) {   // the next tab (Shift+Tab, Page Up: the one before)
-            const bool back = wp == VK_PRIOR || (wp == VK_TAB && (GetKeyState(VK_SHIFT) & 0x8000));
-            on_command(1200 + tab_beside(g_tab, back ? -1 : 1));
-            return 0;
-        }
-        if (g_tab == 7 && ((wp == VK_UP && g_focus == 1 && scroll_mods(-1)) || (wp == VK_DOWN && g_focus == kModRows && scroll_mods(1)))) { InvalidateRect(w, nullptr, FALSE); return 0; }   // (more mods than the window has room for)
-        if (wp == VK_UP) { g_focus = (g_focus + static_cast<int>(rows().size()) - 1) % static_cast<int>(rows().size()); InvalidateRect(w, nullptr, FALSE); }
-        else if (wp == VK_DOWN) { g_focus = (g_focus + 1) % static_cast<int>(rows().size()); InvalidateRect(w, nullptr, FALSE); }
-        else if (wp == VK_LEFT) step(g_focus, -1);
-        else if (wp == VK_RIGHT) step(g_focus, 1);
-        else if (wp == VK_RETURN) on_command(900);
-        else if (wp == VK_ESCAPE) DestroyWindow(w);
-        return 0;
+        if (view::from_pad(wp, lp, view::injected())) return 0;
+        view::no_pad();
+        if (view::key(wp, lp)) return 0;
+        break;
     case WM_APP: {
         std::wstring *t = reinterpret_cast<std::wstring *>(lp);
         g_done = static_cast<unsigned>(wp), g_total = 1000;
         if (t) { g_prog_text = *t; delete t; }
-        InvalidateRect(w, nullptr, FALSE);
+        view::redraw(view::kAskL);
         return 0;
     }
     case WM_APP + 2: {
@@ -4230,23 +3296,27 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             l = ini_set(l, "update_day", "update_day = " + std::to_string(today()));
             write_text(launcher_ini(), l);
         }
-        InvalidateRect(w, nullptr, FALSE);
+        view::redraw();
         return 0;
     }
     case WM_APP + 1: {   // the preparation ended
         ++g_files;
+        view::redraw();
         if (g_scenery_run) {   // (or all the HD scenery)
             DWORD code = 1;
             if (g_child) { WaitForSingleObject(g_child, 10000); GetExitCodeProcess(g_child, &code); CloseHandle(g_child); g_child = nullptr; }
             g_mode = kSettings;
-            InvalidateRect(w, nullptr, FALSE);
             g_scenery_run == 2 ? films_ended(code) : scenery_ended(code);
             return 0;
         }
         if (g_child) { WaitForSingleObject(g_child, 10000); CloseHandle(g_child); g_child = nullptr; }
         g_mode = kSettings;
-        InvalidateRect(w, nullptr, FALSE);
+        if (campsite::there()) view::g_no_world = false;   // (made with it, in its own process)
         const bool done = fully_built() || (g_skip_compile && program_built());
+        const auto go_on = [done] {
+            if (g_skip_now) { g_skip_now = false; g_play_after = false; if (program_built()) play(); return; }
+            if (g_play_after) { g_play_after = false; if (!g_cancelled && (done || program_built())) play(); }
+        };
         if (!done && !g_cancelled) {
             std::wstring t = program_built()
                 ? T(L"Compiling the effects from the disc did not finish. The game still runs: what it needs is compiled while you play.",
@@ -4254,24 +3324,27 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 : T(L"Building the game did not finish.", L"A compilação do jogo não terminou.");
             if (!g_prog_error.empty()) t += L"\n\n" + g_prog_error;
             t += T(L"\n\nThe log is in recompdata\\build\\build.log.", L"\n\nO registo está em recompdata\\build\\build.log.");
-            MessageBoxW(w, t.c_str(), L"FFX Recomp", MB_ICONWARNING);
+            view::tell_user(T(L"Preparing the game", L"A preparação do jogo"), t, true, {{T(L"OK", L"OK"), go_on}, {T(L"Open its folder", L"Abrir a pasta dele"), [go_on] { ShellExecuteW(g_win, L"open", build_dir().c_str(), nullptr, nullptr, SW_SHOWNORMAL); go_on(); }}},
+                            [] { g_skip_now = g_play_after = false; });   // (Escape: nothing opens, and the game does not start)
+            return 0;
         }
-        if (g_skip_now) { g_skip_now = false; g_play_after = false; if (program_built()) play(); return 0; }
-        if (g_play_after) { g_play_after = false; if (!g_cancelled && (done || program_built())) play(); }
+        go_on();
         return 0;
     }
     case WM_CLOSE:
+        if (view::g_game_started) return 0;   // (the game is on its way: the window goes with it)
         if (g_child) { g_cancelled = true; TerminateProcess(g_child, 1); }
         DestroyWindow(w);
         return 0;
     case WM_DESTROY:
-        compare::stop();
+        view::mark("closing");
+        compare::stop(), campsite::stop();
+        view::mark("nothing runs behind it any more");
         PostQuitMessage(0);
         return 0;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
-
 #ifdef LAUNCHER_TEST
 int wmain(int argc, wchar_t **argv) {
     g_dir = argc > 1 ? argv[1] : folder_of_this();
@@ -4298,6 +3371,8 @@ static std::wstring windows_path(std::wstring p) {
         if (c == L'/') c = L'\\';
     return L"Z:" + p;
 }
+
+#include "view_test.inc"     // (tests) the window's pages as pictures, and every control pressed once
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -4341,14 +3416,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         g_voices_iso = voices_arg, g_voices_new = !(ini_get_raw(read_text(launcher_ini()), "voices_given", raw) && from_utf8(raw) == voices_arg);
     }
 #endif
-    if (!exists(g_dir + L"\\sdk\\build_id")) {
-        if (!do_prepare && !do_play)
-            MessageBoxW(nullptr, (T(L"A file of the game is missing:\n\n", L"Falta um ficheiro do jogo:\n\n") + g_dir + L"\\sdk\\build_id\n\n" +
-                              T(L"FFX Recomp.exe has to stay in the FFX Recomp folder, next to bin, sdk and compiler.",
-                                L"O FFX Recomp.exe tem de ficar na pasta FFX Recomp, ao lado das pastas bin, sdk e compiler.")).c_str(),
-                        L"FFX Recomp", MB_ICONERROR);
-        return kBuildMissing;
-    }
+    const bool incomplete = !exists(g_dir + L"\\sdk\\build_id");   // (said in the window)
+    if (incomplete && (do_prepare || do_play)) return kBuildMissing;
     if (do_prepare) {  // no window: Recomp Launcher's setup step, or the launcher window reading the lines
         g_out = GetStdHandle(STD_OUTPUT_HANDLE);
         std::wstring others;
@@ -4395,27 +3464,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         }
         if (pc_test::wanted() && pc_test::run()) return 0;
         const long code = run_game(false);
-        return code < 0 ? kBuildNotBuilt : static_cast<int>(code);
+        return g_never_began ? kBuildNotBuilt : static_cast<int>(code);
     }
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     std::wstring others;
     g_disc = find_disc(others);
     if (!game_arg.empty()) take_game(game_arg);   // the copy Recomp Launcher passes (--play --game=...)
     else load_iso();
-    if (g_disc.empty() && g_iso.empty()) {
-        std::wstring ask = T(L"The disc of ", L"O disco de ") + std::wstring(kWrongDisc) + T(L" is not in:\n", L" não está em:\n") + g_dir + L"\\games\\ffx\n\n" +
-                           T(L"Do you want to choose where its .iso image is?", L"Queres escolher onde está a imagem .iso?");
-        if (!others.empty()) ask += T(L"\n\nImages found that are not that version:", L"\n\nImagens encontradas que não são essa versão:") + others;
-        if (MessageBoxW(nullptr, ask.c_str(), L"FFX Recomp", MB_ICONQUESTION | MB_YESNO) == IDYES && choose_iso(nullptr)) others.clear();
-    }
-    if (g_disc.empty() && g_iso.empty()) {
-        std::wstring t = T(L"The disc of ", L"O disco de ") + std::wstring(kWrongDisc) + T(L" is not in:\n", L" não está em:\n") + g_dir + L"\\games\\ffx\n\n" +
-                         T(L"Put the game's .iso image there (any name). This program was made from that version: other versions do not work with it.",
-                           L"Coloca aí a imagem .iso do jogo (com qualquer nome). Este programa foi feito a partir dessa versão e não funciona com outras.");
-        if (!others.empty()) t += T(L"\n\nImages found that are not that version:", L"\n\nImagens encontradas que não são essa versão:") + others;
-        MessageBoxW(nullptr, t.c_str(), L"FFX Recomp", MB_ICONERROR);
-        return 1;
-    }
+    view::g_disc_missing = g_disc.empty() && g_iso.empty(), view::g_other_discs = others;   // (the window asks for it: view.inc draw_ask)
     move_to_savefiles();
     load_settings();
     bring_disc();
@@ -4432,54 +3488,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         write_text(said, t);
         return 0;
     }
-    gp::GdiplusStartupInput gsi;
-    gp::GdiplusStartup(&g_gdiplus, &gsi, nullptr);
-
+    if (!paint::open()) {   // (Direct2D and DirectWrite: every Windows this runs on has them)
+        MessageBoxW(nullptr, L"Windows' Direct2D or DirectWrite is missing.", L"FFX Recomp", MB_ICONERROR);
+        return 1;
+    }
     WNDCLASSW wc{};
     wc.lpfnWndProc = proc;
     wc.hInstance = inst;
     wc.lpszClassName = L"FFXRecompLauncher";
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    wc.hbrBackground = CreateSolidBrush(RGB(14, 10, 8));
     RegisterClassW(&wc);
-    const UINT dpi = GetDpiForSystem();
-    g_scale = static_cast<float>(dpi) / 96.0f;
-    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    RECT r{0, 0, S(kW), S(window_height())};
-    AdjustWindowRectExForDpi(&r, style, FALSE, 0, dpi);
-    const int ww = r.right - r.left, wh = r.bottom - r.top;
-    g_win = CreateWindowExW(0, wc.lpszClassName, L"FFX Recomp", style, (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2, ww, wh,
-                            nullptr, nullptr, inst, nullptr);
+    const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;   // (one good size for the screen: view_run.inc place_window)
+    g_win = CreateWindowExW(0, wc.lpszClassName, L"FFX Recomp", style, 0, 0, 640, 360, nullptr, nullptr, inst, nullptr);
+    if (g_win) view::place_window(nullptr);
     if (!g_win) return 1;
-    // dark title bar (Windows 10 20H1 and later)
+    // dark title bar (Windows 10 20H1 and later), in the colour of the night (Windows 11)
     BOOL dark = TRUE;
     using DwmSet = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
     if (HMODULE dwm = LoadLibraryW(L"dwmapi.dll"))
-        if (auto set = reinterpret_cast<DwmSet>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) set(g_win, 20, &dark, sizeof dark);
-    wchar_t shot[MAX_PATH];
-    if (GetEnvironmentVariableW(L"FFX_COMPARE_SHOT", shot, MAX_PATH)) {   // (tests) every comparison, made and drawn into <path>_<option>_<choice>.png
-        g_tab = 1;
-        compare::start();
-        for (int i = 0; i < 6000 && compare::g_busy; ++i) Sleep(100);
-        for (int lang = 0; lang < 2 * kLangCount; ++lang) {   // (the Picture tab, then the HD one)
-            set_lang(lang % kLangCount), g_tab = lang < kLangCount ? 1 : 5;
-            const std::vector<Row> pr = rows();
-            for (size_t i = 0; i < pr.size(); ++i) {
-                const int s = compare::set_of_row(pr[i]);
-                if (s < 0) continue;
-                g_focus = static_cast<int>(i);
-                g_hover = -1;
-                compare::g_shown = -1;
-                save_shot(std::wstring(shot) + L"_" + from_utf8(lang_code(lang % kLangCount)) + L"_" + from_utf8(compare::set_of(s).name) + L"_0.png");
-                for (size_t k = 1; lang % kLangCount == 1 && k < compare::set_of(s).shots.size(); ++k) {
-                    compare::tick();
-                    save_shot(std::wstring(shot) + L"_pt_" + from_utf8(compare::set_of(s).name) + L"_" + std::to_wstring(k) + L".png");
-                }
-            }
+        if (auto set = reinterpret_cast<DwmSet>(reinterpret_cast<void *>(GetProcAddress(dwm, "DwmSetWindowAttribute")))) {
+            const COLORREF bar = RGB(20, 15, 12);
+            set(g_win, 20, &dark, sizeof dark), set(g_win, 35, &bar, sizeof bar);
         }
-        compare::stop();
-        return 0;
-    }
+    BOOL moves = TRUE;
+    view::g_still = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves;
+    view::read_sound();
+    wchar_t shot[MAX_PATH];
 #ifdef FFX_PAL
     if (GetEnvironmentVariableW(L"FFX_VOICES_TEST", shot, MAX_PATH)) {   // (tests) the copy of the voices, from that image; and how it ended beside it
         const int r = copy_voices(shot, voices_copy());
@@ -4496,7 +3532,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
             told += std::string(what) + ": " + std::to_string(m.count) + " pictures " + std::to_string(m.kind) + "x, " + std::to_string(static_cast<int>(m.mb)) + " MB; scenery_all=" + all + " scenery_fast=" + fast + " row=" + to_utf8(scenery_not_needed() ? L"not needed" : scenery_all_made() ? L"all made" : L"make") + " tmp=" + (exists(scenery_tmp()) ? "there" : "gone") + "\n";
             write_text(std::wstring(shot) + L"_said.txt", told);
         };
-        g_tab = 5, g_scenery_test = 0;
+        g_scenery_test = 0, view::open_screen();
         tell("before");
         for (int round = 0; round < 2; ++round) {
             const ULONGLONG began = GetTickCount64();
@@ -4507,10 +3543,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
                 if (msg.message == WM_APP && n < 3 && GetTickCount64() - began > 5000u * (n + 1)) {
-                    save_shot(std::wstring(shot) + L"_" + std::to_wstring(round) + L"_" + std::to_wstring(n++) + L".png");
+                    view_test::shot(std::wstring(shot) + L"_" + std::to_wstring(round) + L"_" + std::to_wstring(n++) + L".png");
                     told += "  " + std::to_string(GetTickCount64() - began) + " ms: " + std::to_string(g_done) + " " + to_utf8(g_prog_text) + "\n";
                 }
-                if (!round && n == 2 && !g_cancelled) on_command(903);   // Cancel
+                if (!round && n == 2 && !g_cancelled) cancel_busy();
             }
             told += "  ended with " + std::to_string(g_scenery_test) + " after " + std::to_string(GetTickCount64() - began) + " ms\n";
             tell(round ? "gone on with" : "stopped");
@@ -4519,300 +3555,40 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         tell("deleted");
         return 0;
     }
-    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CHECK", shot, MAX_PATH)) {   // (tests) every way of the mouse, drawn in parts, against the whole window drawn; and what each took
-        std::string told;
-        HDC screen = GetDC(nullptr);
-        LARGE_INTEGER f;
-        QueryPerformanceFrequency(&f);
-        const auto now = [&] { LARGE_INTEGER l; QueryPerformanceCounter(&l); return 1000.0 * static_cast<double>(l.QuadPart) / static_cast<double>(f.QuadPart); };
-        const auto look = [&](HDC dc, HBITMAP b, int W, int H) {
-            std::vector<unsigned> px(static_cast<size_t>(W) * static_cast<size_t>(H));
-            BITMAPINFO bi{};
-            bi.bmiHeader.biSize = sizeof bi.bmiHeader, bi.bmiHeader.biWidth = W, bi.bmiHeader.biHeight = -H, bi.bmiHeader.biPlanes = 1, bi.bmiHeader.biBitCount = 32;
-            GdiFlush();
-            GetDIBits(dc, b, 0, static_cast<UINT>(H), px.data(), &bi, DIB_RGB_COLORS);
-            for (unsigned &p : px) p &= 0xFFFFFF;
-            return px;
-        };
-        unsigned seed = 1;
-        long long tried = 0, wrong = 0;
-        for (const float scale : {1.0f, 1.25f, 1.5f, 2.0f}) {
-            g_scale = scale;
-            SetWindowPos(g_win, nullptr, 0, 0, S(kW) + 60, S(window_height()) + 90, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-            RECT rc;
-            GetClientRect(g_win, &rc);
-            HDC a = CreateCompatibleDC(screen), b = CreateCompatibleDC(screen);
-            HBITMAP ba = CreateCompatibleBitmap(screen, rc.right, rc.bottom), bb = CreateCompatibleBitmap(screen, rc.right, rc.bottom);
-            SelectObject(a, ba), SelectObject(b, bb);
-            double part = 0, whole = 0, worst = 0;
-            long long n = 0;
-            for (int lang = 0; lang < (scale == 1.0f ? kLangCount : 2); ++lang)
-                for (int state = 0; state < kTabCount + 5; ++state) {
-                    set_lang(lang), g_mode = kSettings, g_open = -1, g_lang_open = g_card_ask = false, g_ask_all = 0, g_ask60 = -1, g_hover = -1, g_focus = 0, g_pick = 0, g_tab = std::min(state, kTabCount - 1);
-                    if (state == kTabCount) g_tab = 1, g_open = 0;
-                    else if (state == kTabCount + 1) g_tab = 0, g_open = static_cast<int>(rows().size()) - 1;
-                    else if (state == kTabCount + 2) g_lang_open = true;
-                    else if (state == kTabCount + 3) g_tab = 1, g_card_ask = true, g_card_pick = 1, g_card_weak = L"Radeon(TM) Graphics", g_card_strong = L"RTX 4090";
-                    else if (state == kTabCount + 4) g_mode = kControls;
-                    paint(a);
-                    for (int turn = 0; turn < 60; ++turn) {
-                        const size_t k = (seed = seed * 1103515245u + 12345u) / 65536u % (g_hits.size() + 1);
-                        const int id = k < g_hits.size() ? g_hits[k].id : -1;
-                        if (id == g_hover) continue;
-                        const std::vector<RECT> parts = parts_of(g_hover, id);
-                        const double t0 = now();
-                        g_hover = id;
-                        if (!parts.empty()) paint(a, parts);
-                        const double t1 = now();
-                        paint(b);
-                        const double t2 = now();
-                        part += t1 - t0, whole += t2 - t1, worst = std::max(worst, t1 - t0), ++n, ++tried;
-                        const auto pa = look(a, ba, rc.right, rc.bottom), pb = look(b, bb, rc.right, rc.bottom);
-                        if (pa == pb) continue;
-                        ++wrong;
-                        size_t d = pa.size(), many = 0;
-                        int most = 0;
-                        for (size_t q = 0; q < pa.size(); ++q) {
-                            if (pa[q] == pb[q]) continue;
-                            d = std::min(d, q), ++many;
-                            for (int c = 0; c < 24; c += 8) most = std::max(most, std::abs(static_cast<int>(pa[q] >> c & 255) - static_cast<int>(pb[q] >> c & 255)));
-                        }
-                        if (wrong < 40) told += "scale " + std::to_string(scale) + " language " + std::to_string(lang) + " state " + std::to_string(state) + " turn " + std::to_string(turn) + " to " + std::to_string(id) + ": " + std::to_string(many) + " pixels, at most " + std::to_string(most) + " of 255, first at " + std::to_string(d % static_cast<size_t>(rc.right)) + " " + std::to_string(d / static_cast<size_t>(rc.right)) + "\n";
-                        BitBlt(a, 0, 0, rc.right, rc.bottom, b, 0, 0, SRCCOPY);
-                    }
-                }
-            char line[200];
-            std::snprintf(line, 200, "%.2f (%ld x %ld): %lld moves, %.2f ms each, worst %.2f; the whole window %.2f ms\n", static_cast<double>(scale), rc.right, rc.bottom, n, part / static_cast<double>(n), worst, whole / static_cast<double>(n));
-            told += line;
-        }
-        told += std::to_string(tried) + " moves, " + std::to_string(wrong) + " different from the whole window drawn\n";
-        write_text(shot, told);
-        return wrong ? 1 : 0;
-    }
-    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SHOT", shot, MAX_PATH)) {
-        wchar_t ut[64];
-        if (GetEnvironmentVariableW(L"FFX_UPDATE_TEST", ut, 64)) check_updates();   // (no network in the shots)
-        if (g_moved.why >= 0) {   // the launcher as it opens after a preset changed by itself
-            g_tab = 1, g_card_ask = true, g_card_pick = 0;
-            for (int l = 0; l < kLangCount; ++l) set_lang(l), save_shot(std::wstring(shot) + L"_opened_" + from_utf8(lang_code(l)) + L".png");
-            g_tab = 0, g_card_ask = false, g_moved = {};
-        }
-        set_lang(0);
-        save_shot(std::wstring(shot) + L"_settings_en.png");
-        set_lang(1);
-        save_shot(std::wstring(shot) + L"_settings_pt.png");
-        for (int l = 2; l < kLangCount; ++l) {   // French, Spanish, German, Italian: the Picture tab with the Resolution in focus
-            set_lang(l);
-            g_tab = 1;
-            const std::vector<Row> pr = rows();
-            for (size_t i = 0; i < pr.size(); ++i)
-                if (pr[i].value == &g_set.res) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_tab1_" + from_utf8(lang_code(l)) + L".png");
-            g_tab = 5, g_focus = 0;
-            save_shot(std::wstring(shot) + L"_tab5_" + from_utf8(lang_code(l)) + L".png");
-            for (const int t : {2, 3, 4, 6, 7}) {
-                g_tab = t, g_focus = 0;
-                save_shot(std::wstring(shot) + L"_tab" + std::to_wstring(t) + L"_" + from_utf8(lang_code(l)) + L".png");
-            }
-            g_tab = 0;
-        }
-        set_lang(1);
-        g_lang_open = true;   // the language list open
-        save_shot(std::wstring(shot) + L"_lang_pt.png");
-        g_lang_open = false;
-        for (int t = 1; t < kTabCount; ++t) {   // the other tabs, in Portuguese and in English
-            g_tab = t;
-            save_shot(std::wstring(shot) + L"_tab" + std::to_wstring(t) + L"_pt.png");
-            set_lang(0);
-            save_shot(std::wstring(shot) + L"_tab" + std::to_wstring(t) + L"_en.png");
-            set_lang(1);
-        }
-        for (int l = 0; l < 2; ++l) {   // the question before 60 FPS: a card inside the processor at 2x (its time as measured here: a battle, 28.8 ms)
-            set_lang(l), g_tab = 2;
-            g_card_weak = L"Radeon(TM) Graphics", g_ask60 = 1, g_ask60_now = 2, g_ask60_ms = 28.8, g_card_ask = true, g_card_pick = 0, g_hover = -1;
-            save_shot(std::wstring(shot) + (l ? L"_ask60_pt.png" : L"_ask60_en.png"));
-            g_card_ask = false, g_ask60 = -1;
-        }
-        for (int l = 0; l < kLangCount; ++l) {   // the question about all the HD scenery, and its row in focus
-            set_lang(l), g_tab = 5;
-            const std::vector<Row> fr = rows();
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].scenery) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_scenery_" + from_utf8(lang_code(l)) + L".png");
-            g_ask_all = 1, g_card_ask = true, g_card_pick = 0, g_hover = -1;
-            save_shot(std::wstring(shot) + L"_sceneryask_" + from_utf8(lang_code(l)) + L".png");
-            g_ask_all = 0, g_card_ask = false, g_focus = 0;
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].films) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_films_" + from_utf8(lang_code(l)) + L".png");
-            g_ask_all = 2, g_card_ask = true, g_card_pick = 0, g_hover = -1;
-            save_shot(std::wstring(shot) + L"_filmsask_" + from_utf8(lang_code(l)) + L".png");
-            g_ask_all = 0, g_card_ask = false, g_tab = 3;
-            const std::vector<Row> cr = rows();
-            for (size_t i = 0; i < cr.size(); ++i)
-                if (cr[i].value == &g_set.icons) g_focus = static_cast<int>(i);
-            const int icons_kept = g_set.icons;
-            g_set.icons = 4;
-            save_shot(std::wstring(shot) + L"_icons_" + from_utf8(lang_code(l)) + L".png");
-            g_set.icons = icons_kept, g_tab = 1, g_focus = 0;
-        }
-        for (int l = 0; l < kLangCount; ++l) {   // the Game tab with Skip films in focus, in every language
-            set_lang(l), g_tab = 0;
-            const std::vector<Row> fr = rows();
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].toggle == &g_set.film_skip) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_tab0_" + from_utf8(lang_code(l)) + L".png");
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].toggle == &g_set.no_battles) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_r3_" + from_utf8(lang_code(l)) + L".png");
-        }
-        for (int l = 0; l < kLangCount; ++l) {   // 60 Hz chosen (its warning), the list open, in every language
-            const bool f = g_set.fps60, h = g_set.hz60;
-            set_lang(l), g_tab = 2, g_focus = 0, g_set.fps60 = false, g_set.hz60 = true;
-            save_shot(std::wstring(shot) + L"_60hz_" + from_utf8(lang_code(l)) + L".png");
-            g_open = 0, g_pick = 2;
-            save_shot(std::wstring(shot) + L"_rates_" + from_utf8(lang_code(l)) + L".png");
-            g_open = -1, g_set.fps60 = f, g_set.hz60 = h;
-        }
-        set_lang(0);
-        for (int t = 0; t < kTabCount; ++t) {   // every list open: each has to fit in the window
-            g_tab = t;
-            const std::vector<Row> lr = rows();
-            for (size_t i = 0; i < lr.size(); ++i)
-                if (lists(lr[i])) {
-                    int current = -1;
-                    choices(lr[i], current);
-                    g_open = g_focus = static_cast<int>(i), g_pick = std::max(current, 0);
-                    save_shot(std::wstring(shot) + L"_list_" + std::to_wstring(t) + L"_" + std::to_wstring(i) + L".png");
-                }
-            g_open = -1, g_focus = 0;
-        }
-        for (int l = 0; l < kLangCount; ++l) {   // the HD 3D world row in focus
-            set_lang(l), g_tab = 5;
-            const std::vector<Row> fr = rows();
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].toggle == &g_set.world_hd) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_world_" + from_utf8(lang_code(l)) + L".png");
-        }
-        for (int l = 0; l < 2; ++l) {   // the HD films row in focus
-            set_lang(l), g_tab = 5;
-            const std::vector<Row> fr = rows();
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].toggle == &g_set.film_hd) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + (l ? L"_filmhd_pt.png" : L"_filmhd_en.png"));
-        }
-        for (int l = 0; l < 2; ++l) {   // the 60 FPS row in focus
-            set_lang(l), g_tab = 2;
-            const std::vector<Row> fr = rows();
-            for (size_t i = 0; i < fr.size(); ++i)
-                if (fr[i].rate) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + (l ? L"_60fps_pt.png" : L"_60fps_en.png"));
-        }
-        {   // the Advanced tab with the Graphics card row in focus (21/12)
-            set_lang(1);
-            g_tab = 4;
-            const std::vector<Row> ar = rows();
-            for (size_t i = 0; i < ar.size(); ++i)
-                if (ar[i].value == &g_set.gpu) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_gpu_pt.png");
-            set_lang(0);
-            save_shot(std::wstring(shot) + L"_gpu_en.png");
-            set_lang(1);
-        }
-        {   // the question before Play (a card inside the processor chosen by hand, 23/12), in every language, and the mouse on the first
-            g_card_ask = true, g_card_pick = 1, g_hover = -1;
-            g_card_weak = L"Radeon(TM) Graphics", g_card_strong = L"RTX 4090";
-            for (int l = 0; l < kLangCount; ++l) {
-                set_lang(l);
-                save_shot(std::wstring(shot) + L"_cardask_" + from_utf8(lang_code(l)) + L".png");
-            }
-            set_lang(1);
-            g_hover = 3200;
-            save_shot(std::wstring(shot) + L"_cardask_mouse_pt.png");
-            g_hover = -1, g_card_ask = false;
-        }
-        g_tab = 1, g_card_ask = true, g_card_pick = 0, g_hover = -1;
-        for (int l = 0; l < kLangCount; ++l) {   // the preset that changed by itself: said when the launcher opens
-            set_lang(l);
-            for (const Moved &m : {Moved{2, 1, 1}, Moved{2, 1, 2}, Moved{2, 1, 3}, Moved{1, 2, 4}, Moved{2, 2, 5}, Moved{2, 2, 6}}) {
-                g_moved = m;
-                save_shot(std::wstring(shot) + L"_moved" + std::to_wstring(m.why) + L"_" + from_utf8(lang_code(l)) + L".png");
-            }
-        }
-        g_moved = {}, g_card_ask = false;
-        set_lang(1);
-        {   // the Picture tab with the Resolution row in focus: its cost and the advice for the card (gpu_profile.txt)
-            g_tab = 1;
-            const std::vector<Row> pr = rows();
-            for (size_t i = 0; i < pr.size(); ++i)
-                if (pr[i].value == &g_set.res) g_focus = static_cast<int>(i);
-            save_shot(std::wstring(shot) + L"_resolution_pt.png");
-            set_lang(0);
-            save_shot(std::wstring(shot) + L"_resolution_en.png");
-            set_lang(1);
-            {   // the same with the integrated graphics chosen by hand: the VRAM box and the advice are that card's (24/12)
-                const int chosen = g_set.gpu;
-                for (size_t i = 0; i < cards().size(); ++i)
-                    if (cards()[i].inside) g_set.gpu = static_cast<int>(i) + 1;
-                save_shot(std::wstring(shot) + L"_resolution_integrated_pt.png");
-                set_lang(0);
-                save_shot(std::wstring(shot) + L"_resolution_integrated_en.png");
-                set_lang(1);
-                g_set.gpu = chosen;
-            }
-            g_focus = 0;
-            g_open = 0;   // the Preset list open
-            int current = 0;
-            choices(rows()[0], current);
-            g_pick = std::max(current, 0);
-            save_shot(std::wstring(shot) + L"_preset_pt.png");
-            g_open = -1;
-            const Settings keep = g_set;   // two settings changed: the dots and "Reset this tab (2)"
-            g_set.aa = 0;
-            g_set.fps = true;
-            save_shot(std::wstring(shot) + L"_changed_pt.png");
-            set_lang(0);
-            save_shot(std::wstring(shot) + L"_changed_en.png");
-            set_lang(1);
-            g_set = keep;
-        }
-        g_tab = 0;
-        {   // the cheats list open, two of them on
-            const int keep = g_set.cheats;
-            g_set.cheats = 0x5;
-            g_open = static_cast<int>(rows().size()) - 1;
-            g_pick = 0;
-            save_shot(std::wstring(shot) + L"_cheats_pt.png");
-            set_lang(0);
-            save_shot(std::wstring(shot) + L"_cheats_en.png");
-            set_lang(1);
-            g_open = -1;
-            g_set.cheats = keep;
-        }
-        g_mode = kPreparing, g_done = 123, g_total = 526;
-        save_shot(std::wstring(shot) + L"_progress_pt.png");
-        set_lang(0);
-        save_shot(std::wstring(shot) + L"_progress_en.png");
-        set_lang(1);
-        g_scenery_run = 2, g_done = 238, g_total = 1000, g_prog_text = L"Filme 12 de 49  \u00b7  faltam cerca de 19 minutos";
-        save_shot(std::wstring(shot) + L"_filmsrun_pt.png");
-        g_scenery_run = 1, g_done = 412, g_total = 1000, g_prog_text = L"Imagem 1289 de 3119  \u00b7  faltam cerca de 4 minutos";
-        save_shot(std::wstring(shot) + L"_sceneryrun_pt.png");
-        gp::GdiplusShutdown(g_gdiplus);
-        return 0;
-    }
-    if (g_moved.why >= 0) g_tab = 1, g_card_ask = true, g_card_pick = 0;   // (the preset goes with the PC, and it changed: said once)
-    SetTimer(g_win, 7, 1000, nullptr);   // the Picture tab's comparisons (WM_TIMER)
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CRASH", nullptr, 0)) SetUnhandledExceptionFilter(view_test::crashed);
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_STAGE", shot, MAX_PATH)) return view_test::stage_file(shot);   // (tests) the campsite made again from the disc, and nothing else; what was found into that file
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CHECK", shot, MAX_PATH)) return view_test::check(shot);   // (tests) every control once, as if it was pressed; what was right and wrong into that file
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SHOT", shot, MAX_PATH)) return view_test::all_shots(shot);   // (tests) every page and state into <path>_*.png
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_MOTES", shot, MAX_PATH)) return view_test::strips(shot);   // (tests) the pyreflies at Play over time
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SOUND", shot, MAX_PATH)) return view_test::sound_file(shot);   // (tests) what is heard, as a file
+    if (incomplete)
+        view::tell_user(T(L"A file of the game is missing", L"Falta um ficheiro do jogo"), g_dir + L"\\sdk\\build_id\n\n" + T(L"FFX Recomp.exe has to stay in the FFX Recomp folder, next to bin, sdk and compiler.", L"O FFX Recomp.exe tem de ficar na pasta FFX Recomp, ao lado das pastas bin, sdk e compiler."), true, {{T(L"Close", L"Fechar"), [] { DestroyWindow(g_win); }}});
+    view::read_raised();
+    if (g_moved.why >= 0) g_card_ask = true;   // (the preset goes with the PC, and it changed: said once)
+    SetTimer(g_win, 7, 1000, nullptr);   // what goes on by itself (WM_TIMER)
     ShowWindow(g_win, show == SW_HIDE ? SW_SHOWNORMAL : show);
     UpdateWindow(g_win);
+    campsite::another_start();
+    view::open_screen();
+    sound_out::start();
+    pads::start(g_win);
     update_at_start();
-    MSG msg;
-    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    for (bool on = true; on;) {
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) { on = false; break; }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        if (on) view::turn();
     }
+    pads::stop(), sound_out::stop();
+    view::mark("the sound has ended");
+    if (view::g_loading.thread.joinable()) view::g_loading.thread.join();
+    view_test::write_log();
+    view::close_screen();
+    view::mark("the end");
     if (g_child) { TerminateProcess(g_child, 1); CloseHandle(g_child); }
-    gp::GdiplusShutdown(g_gdiplus);
     return 0;
 }
 #endif

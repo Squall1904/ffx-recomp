@@ -515,7 +515,7 @@
       "id": "fps60",
       "label": "60 FPS",
       "group": "Picture",
-      "help": "New pictures in between the game's own. Good: smoother motion, with the same speed, sound and dialogues. Bad: about twice the work for the graphics card, so it is for a dedicated one. Almost complete: small glitches may still appear. Not the same as 60 Hz, and not together with it.",
+      "help": "New pictures in between the game's own. Good: smoother motion, with the same speed, sound and dialogues. Bad: about twice the work for the graphics card, so it is for a dedicated one. Almost complete: small glitches may still appear.",
       "choices": [
         {
           "label": "Off",
@@ -535,34 +535,44 @@
       }
     },
     {
-      "id": "refresh",
-      "label": "Refresh rate",
+      "id": "speed",
+      "label": "Game speed",
       "group": "Picture",
       "in": "launcher",
-      "help": "Not for the Japanese International disc, which always runs at its own 60 Hz. 50 Hz is the European original. 60 Hz runs the whole game 20% faster, like the USA version. Good: even motion on a 60 Hz screen, light on the graphics card. Bad: the dialogues can get out of sync. For smoother motion at the same speed, use 60 FPS.",
+      "help": "Only for the European discs. Final Fantasy X was made in Japan for 60 Hz televisions (NTSC); European ones ran at 50 Hz (PAL), so the European version plays about 17% slower. Auto uses NTSC, the intended speed; some spoken lines may drift out of step with the picture. PAL plays as it did in Europe.",
       "choices": [
         {
-          "label": "50 Hz (original PAL)",
+          "label": "Auto",
           "set": {
+            "speed": "auto",
+            "refresh": "60"
+          }
+        },
+        {
+          "label": "PAL (50 Hz)",
+          "set": {
+            "speed": "pal",
             "refresh": "50"
           }
         },
         {
-          "label": "60 Hz (game 20% faster)",
+          "label": "NTSC (60 Hz)",
           "set": {
+            "speed": "ntsc",
             "refresh": "60"
           }
         }
       ],
       "defaults": {
-        "refresh": "50"
+        "speed": "auto",
+        "refresh": "60"
       }
     },
     {
       "id": "mods",
       "label": "Mods",
       "group": "Picture",
-      "help": "Pictures made by players in the place of the game's own, from the folders in \"mods\" (each mod is a folder; texture packs made for PCSX2 work). Only what is drawn changes. The game's launcher has a Mods tab to switch each one.",
+      "help": "Pictures made by players in the place of the game's own, from the folders in \"mods\" (each mod is a folder; texture packs made for PCSX2 work). Only what is drawn changes. The game's launcher has a switch for each one (Mods).",
       "choices": [
         {
           "label": "Off",

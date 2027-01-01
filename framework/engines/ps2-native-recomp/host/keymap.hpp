@@ -61,6 +61,7 @@ struct Config {
     int vram = -1;             // the video memory line in the corner (under the speed box when it is on): 1 on, 0 off, -1 no line (off)
     int vsync = -1;            // whole pictures only on the screen: 2 always, 1 auto, 0 off, -1 no line (auto)
     int fullscreen = -1;       // full screen at the start (F11 and the quick menu write it): 1 on, 0 off, -1 when the file has no line (on)
+    int window_w = 0, window_h = 0;   // the size of the window (the launcher's Resolution); 0: the usual one
     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
     int shape = -1;            // the picture shape (F3): 0 4:3, 1 16:9, 2 stretch to the window, 3 16:10; -1 no line
     int language = -1;         // the language of the quick menu and the key card: 0 en, 1 pt, 2 fr, 3 es, 4 de; -1 when the file has no line (PS2_LANG)

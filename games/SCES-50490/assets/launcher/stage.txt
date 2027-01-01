@@ -1,0 +1,117 @@
+# The launcher's campsite: where the first shot of the game's own demo (room 349, the event loopdemo, after the logos with no button pressed) has what the launcher draws, and how it is taken from there.
+# The launcher has the player's own build of the game draw it once, unseen and silent (launcher/stage_run.inc), and keeps the result in recompdata\cache\launcher. Nothing of the game is in this file:
+# places, sizes, checksums and the numbers that are changed.
+# How it was found: the event's script (its commands are read by the game from 0x00B90300 on, the whole file as it is on the disc), and the shapes the game sends to the graphics chip in that shot
+# (PS2_MID_KEEP). The checksums are CRC-32.
+
+# ---- running the game
+# start <vblank>: a save state there. The event is in the memory and has not yet begun to move its camera (tried again <step> later, <times> times, when it is not there yet)
+start 1500 100 6
+# script <bytes> <crc>: how the file of the event begins; the offsets below count from there
+script 64 627740fe
+# set <runs: a the held shot, b the seated people> <offset> <bytes> <crc of what is there> <the new bytes>: a few numbers of the script, in the copy of the save state only
+# the wait after which the next shot comes: 240 pictures -> 12000
+set ab 1bc3 2 5565f342 e02e
+# the six long camera moves of the shot: there at once
+set ab bf7 7 78ac9e11 0100ae0200ae01
+set ab c06 7 78ac9e11 0100ae0200ae01
+set ab f77 7 78ac9e11 0100ae0200ae01
+set ab f86 7 78ac9e11 0100ae0200ae01
+set ab 1103 7 78ac9e11 0100ae0200ae01
+set ab 1112 7 78ac9e11 0100ae0200ae01
+# Yuna is there but hidden in this shot (one of the others sits in her light): shown
+set b 1217 1 a505df1b 00
+# Rikku's place in the script starts Yuna's detailed model instead (the disc has it for the close-ups that follow), Tidus' goes on into his own, and the two begin their motion at its beginning
+set b 1b68 1 a505df1b 02
+set b 1b6b 1 4c667a2e 02
+set b 1b6e 1 dcd967bf 0a
+set b a96 26 203ecaa0 0000000000000000000000000000000000000000000000000000
+set b 127b 2 da62b0a0 0000
+set b aed 2 182d9d27 0000
+# floats <offset> <count> <crc>: the script's numbers with a fraction, which the next two change
+floats 780 32 b357fac9
+# look b <where it looks, x and z> <the turn at the beginning> <the depth at the beginning> <up or down> <how far> <the turn> <the depth>: places in that list. The second run looks from the same place 15 degrees
+# further to the right, at a depth of 560
+look b 16 17 21 23 25 26 27 28
+# the wind of the shot, a quarter of it for the people: they sit behind the hill (the game turns it off as soon as it comes nearer)
+number b 12 0.1
+# record <run> <first vblank> <last>: a picture is two of them
+record a 3600 5240
+record b 2306 3850
+
+# ---- the camera of the shot
+# camera <width> <height: how large> <its axes, 9> <its place, 3>: a corner in the console's picture (512 x 416) = 256 + x * width / away, 208 + y * height / away
+camera 435.508 629.067  -0.993734 0.00653519 0.11158  0 0.998289 -0.0584691  -0.111772 -0.0581027 -0.992034  46.3963 13.2451 66.357
+# second <degrees to the right> <how large, as part of the first>: 560 / 674
+second 15 0.830861
+# depth <a> <b>: away = a / (the chip's depth + b)
+depth 16770300 254.894
+# ring <x> <z> <turn>: the clouds near the horizon go round about this axis, so many radians in a picture (once in about 18 minutes)
+ring 40 70 0.000195052
+# pictures <how many of the held shot> <the one that what stands still is taken from>
+pictures 801 60
+
+# ---- who sits there: person <name> <first picture> <last> <every how many-th is kept> <the shortest round> <1 seen, 0 only the shadow>. Tidus gets up and goes away after about 20 seconds
+person yuna 0 740 2 330 1
+person tidus 312 520 2 130 1
+person auron 0 740 8 330 0
+person kimahri 280 740 8 330 0
+# actors <first and last texture block> <first and last palette block>: where the people's own textures are sent, one after the other
+actors 15360 16128 12000 12020
+
+# ---- the textures: part <what> <width> <height> <x> <y> <width> <height> <crc ...>, for one whose picture moves: the part of it that stays, by its checksum; place <what> <texture block> <palette block>, or texture <what> <its number: made of its colours> for those that are sent to another place now and then
+place ring0 3072 11788
+place ring1 4096 11792
+place ring2 2048 11784
+place water 12032 8324
+place glitter 13824 14464
+place slow_a 14080 14488
+place slow_b 14016 14484
+place land 15360 8380
+place land 15616 8388
+place land 9472 8420
+place land 13440 8364
+place light0 14272 15236
+place light1 14304 15240
+place light2 15456 16360
+place light3 14496 15244
+place light4 14528 14492
+place light5 14592 15232
+# (the red ribbon on Tidus' sword, whose blade is moving water; in two lights)
+part cloth 256 64 92 40 90 22 6c0ba3c1 a7577ffb
+# (the glare of the camp fire itself, outside the picture, and the letters of the credits)
+place none 13888 14468
+place none 14144 14476
+place none 14336 14480
+place none 6656 6912
+
+# the people, by the numbers of their textures (made of what is in them: gpu.cpp name_texture). The last words: hair is drawn with soft edges, eyes last. A texture that is not here belongs to the one
+# who was drawn before it (eyes that blink); other: Wakka and Rikku, who are not taken along
+texture yuna e3e26c51 a8e96ad9 8c89ae41 9a260e19 7771f833 fb2e55e1 100765d3 5a7eda51
+texture yuna:hair e978436d ab75ac09
+texture yuna:eyes ff6413a5
+texture tidus 19f5da2d a42b0c23 e2136723 63a14f19 4253dd39 8eaa0659 e1a8137d
+texture tidus:hair a61cf295 74d22989
+texture auron cad4938d c165a9bb c04a4461 d1295571
+texture kimahri 9a34d497 649196df 785cc033 9541546f
+texture other 77668b83 fc37d4f7 316ed15f af68c5e7
+
+# ---- the sounds, in the sound chip's own memory: sample <name> <where> <blocks of 16 bytes> <the block it goes back to> <crc> <crc of the second block, to find it elsewhere>
+sample wind_low  2e410 1028    7 b8000e31 c5394e97
+sample wind_high 30430 1028    7 60b48024 111a1bfe
+sample air_left  23fc8 1650   22 99de4073 e33c4dbd
+sample air_right 27358 1650   22 1f042942 0e7f0faf
+sample gust      1f880 1887 1425 eed1734c cfbe3dfa
+sample fire      1b018  459    5 18e7ed94 f6918c86
+sample roar      06a10  400  188 f181956c d868262e
+sample crackle   32450 2091    0 934f39ae 98e81e80
+sample beep      145d8    3    2 b854bf4f e31f290c
+sample cry_high  09890  141    6 92e16406 e43a203d
+sample cry_deep  16d18  253   52 79bf120c e1a3b69b
+sample cry_wide  15ef0  204    4 4fcb1d76 7ffb5cbd
+# voice <sample> <1: the gust, which comes and goes>: the map's own wind, whose loudness and pitch the launcher takes from the run (PS2_TRACE_SPU2=voices)
+voice wind_low 0
+voice wind_high 0
+voice air_left 0
+voice air_right 0
+voice gust 1
