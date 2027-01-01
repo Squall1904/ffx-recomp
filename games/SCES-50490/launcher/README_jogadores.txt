@@ -47,7 +47,7 @@ the temples, is shown with its subtitles only. The scenes with the Dark Aeons ca
 How to play
 -----------
 Double-click "FFX Recomp.exe" (you can make a shortcut to it on the desktop). Its window has eight tabs: Game (volume,
-Skip films, Al Bhed subtitles, No random battles, cheats), Discs (the voices, the language of the texts, and the disc image: the .iso in games\ffx, or click
+Skip films, Skip scenes, Al Bhed subtitles, No random battles, cheats), Discs (the voices, the language of the texts, and the disc image: the .iso in games\ffx, or click
 it to choose one in another folder), Picture (preset, resolution, picture look, anti-aliasing, text and menus, texture detail, distant
 textures), HD (HD scenery (and, on slower cards, a button to make it all at once), HD 3D world, HD films (and a button to make them
 all at once), HD letters, HD textures), Mods (the ones in the folder "mods"), Display (frame rate, full screen, picture shape, V-Sync, Show FPS, Show VRAM), Controls (keys, button icons) and Advanced (graphics
@@ -92,6 +92,9 @@ During the game
   page (not in Zanarkand and not in battles).
 - Films (FMV): with "Skip films" on (launcher, Game tab, or F1 > Game options; off by default), Triangle / Y twice ends the film.
   Nothing shows when a film starts; the first press shows "Press [button] again to skip" for 5 seconds. Off: films play to the end.
+- Scenes: with "Skip scenes" on (the same places; off by default), Triangle / Y twice while a scene plays skips it: the screen goes black for a moment, and the game goes
+  on where you can move again, or at a choice, a battle or a menu. Everything the scene gives and changes still happens. Three small dots show that a long scene takes a
+  little longer; Triangle / Y meanwhile brings the scene back at the moment it has come to. Films in a scene are skipped only with "Skip films" on.
 
 Cheats (launcher, and F1 › Game options while you play; off by default): Double AP, AP for the whole party (every character who has joined gets
 the AP of the battle, fighting or not) and Double gil. The screen after a battle shows what you really get. And three for the hardest side quests:

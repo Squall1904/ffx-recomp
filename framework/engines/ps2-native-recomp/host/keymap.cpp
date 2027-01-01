@@ -647,6 +647,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
         if (name == "albhedsubtitles") continue;   // the launchers' Al Bhed option (they pass it to the game, PS2_HOST_FLAG1)
         if (name == "japanesevoices") continue;    // the launchers' Voices (they pass it to the game, PS2_VOICES)
         if (name == "filmskip") continue;          // and Skip films (PS2_HOST_FLAG2)
+        if (name == "sceneskip") continue;         // and Skip scenes (PS2_SCENE_SKIP)
         if (name == "mousespeed") {
             char *tail = nullptr;
             const double v = std::strtod(value.c_str(), &tail);

@@ -1,0 +1,151 @@
+# The scene skip (Triangle / Y twice while a scripted scene plays; engine runtime/src/scene.cpp, PS2_SCENE_FILE), Final Fantasy X (SCES-50490 to 50494). The data addresses are the same in the
+# five European programs, and so is the code up to 0x1CEAE8; after it the German and Spanish programs are 8 bytes on (recomp/de-es.shift): the one place there has both its addresses.
+#
+# A skip looks like a cut: the screen is black until the player has control. But it jumps over nothing: the scene's own scripts run to their end, only faster, and the windows count as read. The game's main loop can run the world (player, battle, scripts, windows,
+# effects, camera, field, figures) several times for one picture: a debug control of the developers, a count that is 1 in the program (s8 at 0x3038EC, kept between 0 and 99 by its setter at
+# 0x116030). Nothing in the scripts' order or their counts of frames changes.
+# No button is pressed for the player: scripts read the buttons in the middle of scenes, and one counts them (map 283: every press of the button that confirms while Yojimbo bargains makes him
+# less patient). The skip answers only where the game itself asks whether a window has been read ("line" and "page").
+# (Found by reading the program beside the PC version's, 2026-12-30.)
+
+# hook tick: the top of the loop over that count (0x11B3D0: jal the count's reader; then slt v0,s2,v0; bnez back). s2: how many times the world has run for this
+# picture. The count is read again each time, so the skip can end after any of them.
+tick 0x11B3D0 s2 0x3038EC
+
+# hook line: a script waits for a window to be read (0x12A7E0, where all such waits end). The window shows its whole text, and v0 is the bit of the control record that says that the confirm button
+# was pressed for it (0x12A86C: andi v0,v0,4; then beqz v0). Closing the window is the game's own from there on. A choice waits in another function (0x12A5D8).
+line 0x12A870 v0
+
+# hook page: a window whose text goes on after what it shows waits for the button in a function of its own, which only turns the page (0x207AA0 in the English, French and Italian programs,
+# 0x207AA8 in the German and Spanish). It reads the word of the choices' cursor, so the answer is given there and not in that word (v0: is the button pressed).
+page 0x207AAC 0x207AB4 v0
+
+# hook native: a script calls one of the game's functions (0x14BA30; a0: its number).
+native 0x14BA30 a0
+
+# hook result: the end of that call, where the game has looked up the part of its function that gives the result (v0; s2 the function's number) and takes 0 for one without it.
+# A spoken line met in a skip is left out there, whole: 0xD5 reads it from the disc and 0xD6 starts it, each in that part. The rest of the line's script then finds, as it is, that no voice
+# plays. With the voices, every line cost a wait of some 1.6 s for the sound side to have stopped. For a line that was being spoken when the skip began, the first question whether a voice plays
+# (0xD8) is answered by the part of 0xD7, the scripts' own way to stop a voice, which gives 0.
+result 0x14B998 s2 v0
+voice 0xD5 0xD6 0xD8 0x12CE18
+
+# The event's control record (0x58D450; the array of them by 0x13A588, 0x238 bytes each, the event's is the first): bit 0 in use, bit 1 the player has control
+# (set by 0x1452B8, cleared by 0x1451B0). player: the figure the player moves (0x115E70 writes it), 0 for none.
+event u32 0x58D450 1
+control u32 0x58D450 2
+player u32 0x57F650
+
+# The windows of the event (0x58E630, 8 of 0x2C bytes, 0x13AB68): +0x14 the state (u16: 1 opening, 2 up), +0x1D the bit 0x20 of a window with a choice (set
+# by 0x12A4E8, where every kind of choice begins). Its bit 0x02 is a line that the script closes itself: the spoken ones.
+windows 0x58E630 8 0x2C
+window_state 0x14 1 2
+window_choice 0x1D 0x20
+
+# No skip while one of these is not 0: a battle (as in film.txt), the game's menu (film.txt too).
+not u8 0x3151B0
+not u8 0x323950
+# A menu or the pause that was asked for (0x11B0A8 notes which one; scripts reach it too, with a reward that does not simply fit): the main loop opens it before the next picture (0x11B2FC), in a loop
+# of its own, and until then it is here; -1 for none.
+rest u32 0x5808B8 0xFFFFFFFF
+
+# The functions of the scripts that end a skip before they run: the player has to do something, or a battle begins. A place that keeps calling one (blitzball, the
+# lightning, the trials' puzzles, a race) cannot be skipped at all.
+# the pad read for anything but the next line: held, repeated, pressed, analog
+stop 0x44 0x45 0x47 0x48 0x49 0x4A 0x4B 0x4C 0x4D 0x4E 0x4F 0x50 0x51 0x52 0x53 0x121 0x122 0x22D 0x24F 0x250 0x251 0x252
+# ... though not for a button that only does more when it is pressed, while the scene goes on without it: 0x4C (held) and 0x4D (pressed) with 7 (Square), 8 (Select: the scene at the fire,
+# where the game begins, has a way of its own past it) or 11 (Start). a3: the script's stack (a count, then the values).
+stack a3 4
+shortcut 0x4C 7 8 11
+shortcut 0x4D 7 8 11
+# 0x46 (was a button just pressed) is left out on purpose. The script of every spoken line asks it at every step, so that the player can go on to the next line early, and a skip would be over at the
+# first line of nearly every scene. A script that waits for a press with it (a few prompts do) gets none from the skip: it waits for the player, and the skip ends when they stop it or after five
+# minutes of the game with nothing going on.
+# a choice in a window
+stop 0x7D 0x139 0x13A 0x13B 0x13C 0x267
+# the game's menu: a shop, the save sphere, a name, the Sphere Grid
+stop 0x401D
+# a battle, or an event of one
+stop 0x7002 0x703C 0x703F
+
+# Behind the black screen nothing is drawn. The main loop asks for each kind of drawing whether it is on (the developers' switches, bytes at 0x580829 and 0x58082A), and gets a no at each of
+# these places: the room (0x173250, 0x173278) and the figures (0x10CA88), in both orders there are. In the scene at the beginning of the game that was 7 of 13 seconds.
+unseen 0x11B5C0 v1
+unseen 0x11B5F8 v0
+unseen 0x11B61C v0
+unseen 0x11B650 v0
+unseen 0x11B67C v0
+
+# The figures' bones (0x10AB48, 1 ms a picture; the switch at 0x580827) go on, for scripts ask where a hand or a head is (a scene in Luca puts the player there).
+seldom 0x11B428 v1
+
+# The effects of a room (0x269410: flames, water, embers, light, dust; in a loop of their own at 0x11B738, after the one of the world, with as many turns as it had steps) go on as well: scripts start them and wait for them, and one that is over by the end of a scene must
+# not play after it. Each is a list of operations on its particles (0x268080: 0x268140, 0x268234, 0x268264 and 0x2682F4 call them). Only those that make the polygons are called seldom: what each
+# of the 75 operations costs was measured in 187 scenes, and what the expensive ones write, by comparing the memory before and after. These thirteen were three quarters of the time, and write to nothing but the packets for the
+# drawing and the phase of their own colours and textures. 0x1041C0 does nothing.
+turn 0x11B7B0
+call 0x268140 0x268148 v1 0x1041C0
+call 0x268234 0x26823C a3 0x1041C0
+call 0x268264 0x26826C s7 0x1041C0
+call 0x2682F4 0x2682FC s7 0x1041C0
+sparse 0x26D3A8/0x26D3B0 0x26D670/0x26D678 0x26DA30/0x26DA38 0x272A28/0x272A30 0x278CB8/0x278CC0 0x279770/0x279778 0x27BCB8/0x27BCC0 0x289160/0x289168 0x289B68/0x289B70 0x28DEE8/0x28DEF0 0x28E6B0/0x28E6B8 0x28EBB0/0x28EBB8 0x28F408/0x28F410
+# Three more (0x2715A8, 0x27C6A8 and 0x27DC40) remember a place at each step, let the places grow old, and draw a trail through them, the last in a function of its own: this asks first for the number
+# of the trail's texture, 0xFFFF for none, and is left then.
+leave 0x2719CC 0x2719D4 a1 0xFFFF
+leave 0x27CAF4 0x27CAFC a1 0xFFFF
+leave 0x27E0C4 0x27E0CC a1 0xFFFF
+
+# hook poll: a script asks whether the function that it waits for is done (0x14B9E0; a0: its number).
+poll 0x14B9E0 a0
+# What does not come sooner with more steps of the world: loading (a sound, an effect, music, a figure, its movements, a voice), the way to another map, and the screen's fades (0x400D), which go on
+# once for each picture. With 32 steps a picture a fade of 30 pictures took 900 steps of waiting.
+time 0xD9 0xDB 0xDC 0x102 0x105 0x13D 0x203 0x5001 0x5010 0x5068 0x7064 0x7068 0x8006 0x400D
+# A script waits for one of those effects.
+effect 0x8004 0x8005
+
+# hook brief: the game sends the sound side the time that a song's change of volume (0x252360, a1), its fade out (0x252388, a1) or the change of a sound effect's (0x2529D8, a2) is to take, in 1/60 s. In a
+# skip it takes 1. The scripts leave a fade the time it needs before they load the next song. In a skip that song came 28 refreshes after a fade of 240 had begun, and nothing was heard of it (Luca,
+# after the scene at the sphere pool): the sound side plays no song that is loaded while the one before still fades. One that has begun before the skip is waited for.
+brief 0x252360 0x252368 a1
+brief 0x252388 0x252390 a1
+brief 0x2529D8 0x2529E0 a2
+# 0x102 loads a song. In a skip the one before (its number: 0x78BAD8) is stopped then, with the command 0x12 at the end of the list for the sound side (0x32702C, it begins where 0x327028 says). The
+# function waits while 0x78BA1C is not 0 (0x2D67A8), which the sending of the list, once a picture, clears: so it has stopped when the next one is loaded. (With a fade out, 0x24, a song that fades in after it is never heard: map 78.) A short
+# piece ends by itself, and the scripts count on that: they load the next song long after it. In a skip it still went on, the memory of the sound chip was full, and the sound side refused the next
+# song ("NOT HAVE SPU FREE AREA", then "Wave-Data was not entry": map 277).
+song 0x102 0x78BAD8 0x32702C 0x327028 0x12 0x78BA1C
+
+# The fade of the screen (0x4004 to 0x4007 start it, 0x117DB0) takes one step for each picture, and not every script waits for it: one from white went on for 2.7 s after a skip, with the player in
+# control (map 309). Here is how many pictures it still takes; one that is under way when the scene ends for the player ends behind the black.
+fade u16 0x58041C
+
+# The functions of the program that all of this counts on: where each begins (and where in the German and Spanish programs, when that is another place; 0: the same), its words and their sum
+# (scripts/scene_places.py writes and checks these lines). The engine looks at them in memory before it does anything: a program that differs in one of them is left alone.
+code 0x11B2C0 0 453 9332AD70CA4DA525                # the main loop (the count of times)
+code 0x116030 0 9 BE541AF7AD25F271                  # the setter of the count
+code 0x14BA30 0 32 14B1C1DC0495723A                 # a call begins
+code 0x268080 0x268088 286 1A2EA10C3E3A4801       # the operations of an effect
+code 0x271988 0x271990 200 CB5D4145235256AB       # an effect's trail is drawn
+code 0x27CAB0 0x27CAB8 200 E47846EA489765AB       # an effect's trail is drawn
+code 0x27E080 0x27E088 200 74B5432C89813BC0       # an effect's trail is drawn
+code 0x1041C0 0 2 589026CFBEC22F44                   # nothing
+code 0x14B9E0 0 20 C9644DC1BB903DAD                          # a script asks if a call is done
+code 0x14B920 0 48 49BB8508D55A70EC                 # a call ends
+code 0x207AA0 0x207AA8 9 7136FB033C287A26           # a window's page
+code 0x13A588 0 6 EF614FE6D91FB5B8                  # the event's control record
+code 0x1452B8 0 82 CD1C905BD9F9EABA                 # the player gets control
+code 0x1451B0 0 66 563898C7AAF25A6A                 # the player loses it
+code 0x115E70 0 11 3ABC1A9EA960255B                 # the figure of the player
+code 0x13AB68 0 24 D35F3E34F88FD2CF                 # the windows of the event
+code 0x144CD0 0 30 E28D23AC7AFA03B2                 # which of them is up
+code 0x12A4E8 0 59 C15DAFDC2CC1AA2F                 # a choice begins
+code 0x12AFD0 0 34 730E001D9D3866C6                 # is a window ready
+code 0x12A7E0 0 56 06565877B211F809                 # the wait for a window to be read
+code 0x12CE18 0 8 90A824BC0D982DEC                  # the voice stops
+code 0x252360 0x252368 10 4713AF8690408ECD               # a song's volume changes
+code 0x252388 0x252390 9 89549DCD136F801C                # a song fades out
+code 0x2529D8 0x2529E0 11 2FBCD13C1EFB20B6               # a sound effect's volume changes
+code 0x251360 0x251368 121 410EC6BB4AF19F61                   # a command for the sound side
+code 0x2D67A8 0x2D67B0 4 2ABEA58ABD2FA44F                     # is the list for it still to be sent
+code 0x12DB60 0 21 66FA325677D6F804                           # may a song be loaded
+code 0x117DB0 0 22 97523144EAE109B3                           # a fade of the screen begins

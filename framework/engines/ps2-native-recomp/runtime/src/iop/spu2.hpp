@@ -25,6 +25,8 @@ void dump_voices();
 // The sound lines of the F9 problem report: voices started, sound data loaded, the stream, volumes, loudness, and a
 // one-line reading. Safe to call from any thread; it only reads counters the emulation thread keeps (not part of a save state).
 std::string summary();
+// The chip goes on without making a sound (nobody would hear it): its voices move through their data, end, and tell so as always, but nothing is worked out of what they sound like.
+void set_unheard(bool on);
 void set_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
 // (twin) What the chip lets out, for a game whose sound program is known (twin.cpp): everything, only the music, or everything but the music.
 // `voices`: where the program keeps its table of the chip's 48 voices, in the memory of the IOP. `at_once`: no fading (nobody hears this side now).

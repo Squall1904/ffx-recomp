@@ -115,3 +115,29 @@
 002D72E0 hook
 00163180 hook
 00253860 hook
+# The scene skip (assets/scene/scene.txt, runtime/src/scene.cpp): the top of the main loop's count of times the world runs for a picture, a script's wait for a window that has
+# been read, a script's call of one of the game's functions, and the end of such a call. Nothing of the program changes there; without PS2_SCENE_FILE the runtime does nothing.
+0011B3D0 hook
+0012A870 hook
+0014BA30 hook
+0014B998 hook
+00207AAC hook   # (and a window's page: is its button pressed)
+0014B9E0 hook   # (a script asks if a call it waits for is done)
+# ... and where the main loop asks whether it is to draw the room and the figures, or to work out the bones, and where an effect's operations are called: what only the picture needs
+0011B5C0 hook
+0011B5F8 hook
+0011B61C hook
+0011B650 hook
+0011B67C hook
+0011B428 hook
+0011B7B0 hook
+00268140 hook
+00268234 hook
+00268264 hook
+002682F4 hook
+002719CC hook
+0027CAF4 hook
+0027E0C4 hook
+00252360 hook   # (the time of a song's change of volume, of its fade out, of an effect's)
+00252388 hook
+002529D8 hook

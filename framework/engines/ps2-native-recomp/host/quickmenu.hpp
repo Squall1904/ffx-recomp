@@ -140,6 +140,8 @@ public:
     void draw(int window_width, int window_height, const Values &values, Picture &out);
     // A small panel with one line of text at the top of the window (for a few seconds after the menu is closed: "Saved", "Loaded")
     static void draw_note(int window_width, int window_height, const std::string &text, Picture &out);
+    // Three small dots in the bottom right corner that light up one after the other: something takes a while (seconds: since they came)
+    static void draw_dots(int window_width, int window_height, float seconds, Picture &out);
     // The game speed while it is above 1x ("2x"...): large yellow letters with a dark outline, in the bottom left corner of the window.
     static void draw_badge(int window_width, int window_height, const std::string &text, Picture &out);
     // a small line of status in the bottom right corner, white with a dark outline ("Compiling effects 120/563")

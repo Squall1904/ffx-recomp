@@ -2,6 +2,7 @@
 #include "big_stack_thread.hpp"
 #include "stick_map.hpp"
 
+#include "ps2/scene.hpp"
 #include "ps2/system.hpp"
 #include "ps2/twin.hpp"
 
@@ -213,6 +214,14 @@ std::atomic<int> g_volume{100};
 // game at that many frames a second (pace), the presents leave as they come (gpu set_fast) and the sound is muted (it would be dropped
 // in pieces). F6 (and L3 alone on a controller) goes round 1x, 2x, 4x (2026-12-19, the user).
 std::atomic<int> g_speed{1};
+// A scripted scene that is skipped (ps2::scene) is a cut for the player: black and silence until it is over (scene_dark, curtain_tick). True from the skip's first frame until the game has made fresh
+// pictures and one of them is on the screen. g_hurry, the first part of it: the emulation runs as fast as the machine goes and hands over no picture and no sound; it ends with the frame g_fresh_from,
+// from which on the pictures are those of the place where the player is now.
+std::atomic<bool> g_dark{false}, g_hurry{false};
+std::atomic<std::uint64_t> g_fresh_from{0};
+std::atomic<std::uint64_t> g_copied{0};   // the pictures SDL's own drawing has shown
+Uint32 g_skip_asked = 0;   // SDL ticks the skip of a scene was asked for at: a third press right after it is the same hand, not a wish to see the scene
+constexpr Uint32 kThirdPressMs = 500;
 // The quick menu's Quick load: which quick save Enter loads, counted back from the newest (left and right choose; F8 is the newest)
 int g_load_pick = 0;
 std::string load_choice_text() {
@@ -254,10 +263,11 @@ std::string g_key_note;  // the keys page's message line: what the last change d
 // the launcher): a file of the game's (PS2_GAME_OPTIONS, the launchers set it), one option a line, the same as the launchers show:
 //   cheat <name> <keys.ini name> | <English> | <Portuguese> [| <note in English> | <note in Portuguese>]   a Cheat (system.cpp cheats::)
 //   flag <n> <keys.ini name> | <English> | <Portuguese> [| ...]                                           host flag n (patches .toggles)
+//   scene <keys.ini name> | ...   the scripted scenes can be skipped (scene.cpp); only where the game's file for it is there (PS2_SCENE_FILE)
 //   bonus <keys.ini name> | ...   the voices of this disc in the scenes the other one does not have (voices.cpp); it waits, dimmed, while the lines are this disc's
 // Switched at once (ps2::set_cheat, ps2::set_host_flag) and written to keys.ini under its name, which the launchers read. After the keys.ini name: R3, that button alone switches it too, while playing (button_option); normal, a cheat that leaves the achievements as they are (cheats.txt says it too).
 struct GameOption {
-    bool cheat = false, voices = false, bonus = false;   // (voices: the spoken lines of another edition's disc, voices.cpp; bonus: this one's where that one has none)
+    bool cheat = false, voices = false, bonus = false, scene = false;   // (voices: the spoken lines of another edition's disc, voices.cpp; bonus: this one's where that one has none)
     bool r3 = false, casual = false;      // R3 alone switches it; on, it makes the achievements of the run casual
     int flag = 0;
     std::string name, key, en, pt, note_en, note_pt;
@@ -305,8 +315,10 @@ void load_game_options() {
         else if (got >= 3 && std::string(kind) == "flag") o.flag = std::atoi(first), o.key = second;
         else if (got >= 2 && std::string(kind) == "voices") o.voices = true, o.key = first;
         else if (got >= 2 && std::string(kind) == "bonus") o.bonus = true, o.key = first;
+        else if (got >= 2 && std::string(kind) == "scene") o.scene = true, o.key = first;
         if ((o.voices || o.bonus) && !ps2::voices::offered()) continue;   // (no disc to take them from)
-        if ((!o.cheat && !o.voices && !o.bonus && (o.flag < 1 || o.flag > 3)) || parts.size() < 3) {
+        if (o.scene && !ps2::scene::offered()) continue;   // (a disc whose places are not known)
+        if ((!o.cheat && !o.voices && !o.bonus && !o.scene && (o.flag < 1 || o.flag > 3)) || parts.size() < 3) {
             std::fprintf(stderr, "[options] line not understood: %s\n", line.c_str());
             continue;
         }
@@ -317,11 +329,15 @@ void load_game_options() {
     }
     std::fprintf(stderr, "[options] %zu game options for the quick menu (%s)\n", g_options_list.size(), path.c_str());
 }
-bool option_on(const GameOption &o) { return o.voices ? ps2::voices::on() : o.bonus ? ps2::voices::bonus() : o.cheat ? ps2::cheat_on(o.name) : ps2::host_flag(o.flag); }
+bool option_on(const GameOption &o) { return o.scene ? ps2::scene::wanted() : o.voices ? ps2::voices::on() : o.bonus ? ps2::voices::bonus() : o.cheat ? ps2::cheat_on(o.name) : ps2::host_flag(o.flag); }
 bool films_skip() {
     for (const GameOption &o : g_options_list)
         if (o.key == "film_skip") return option_on(o);
     return true;
+}
+// what Triangle would skip now: a film, a tutorial, or a scripted scene (or it stops the skip of one)
+bool skip_offered() {
+    return ps2::iop::kernel::film_streaming() && !ps2::scene::skipping() ? films_skip() : ps2::tutorial_session() || ps2::scene::skipping() || (ps2::scene::wanted() && ps2::scene::can_skip());
 }
 bool g_menu_redraw = false;  // show the picture again: the panel changed while the game sends none
 quickmenu::Picture g_menu_picture;
@@ -1174,7 +1190,7 @@ constexpr std::uint64_t kSkipFastMax = 60000;   // 20 min of the game's time: th
 void skip_fast_start() {
     static const bool off = ps2::os::env("PS2_FILM_FAST") == "0";
     const std::uint64_t until = ps2::iop::kernel::film_skip_until();
-    if (off || !until || g_speed.load() > 1) return;
+    if (g_dark.load(std::memory_order_relaxed) || off || !until || g_speed.load() > 1) return;
     g_skip_fast_from = ps2::frames_run();
     g_skip_fast_until = std::min(until, g_skip_fast_from + kSkipFastMax);
     g_skip_fast_serial = ps2::iop::kernel::film_serial();
@@ -1207,6 +1223,11 @@ bool g_tutorial_fast_on = false;          // ... and it does now (skip_fast_end 
 constexpr std::uint64_t kTutorialSkipMost = 9000;   // 3 min of the game's time at most
 void skip_press() {
     const Uint32 now = SDL_GetTicks();
+    if (g_skip_asked && now - g_skip_asked < kThirdPressMs) return;
+    if (ps2::scene::skipping()) {   // once more while a scene goes by: the player wants to see the rest
+        ps2::scene::stop();
+        return;
+    }
     if (g_skip_until && g_skip_again && now < g_skip_until) {
         if (ps2::iop::kernel::film_streaming()) {
             ps2::iop::kernel::skip_film();
@@ -1216,6 +1237,9 @@ void skip_press() {
             std::fprintf(stderr, "[tutorial] skip at frame %llu\n", static_cast<unsigned long long>(ps2::frames_run()));
             static const bool slow = ps2::os::env("PS2_FILM_FAST") == "0";
             g_tutorial_fast = !slow && g_speed.load() == 1 && !g_skip_fast_until;   // fast while the tutorial is busy (poll_port)
+        } else {
+            ps2::scene::skip();
+            g_skip_asked = std::max<Uint32>(1, now);
         }
         g_skip_until = 0;
         g_skip_again = false;
@@ -1224,6 +1248,17 @@ void skip_press() {
         g_skip_again = true;
     }
     menu_paint();
+}
+// The skip's button. Where the option Skip scenes is on and the game's program is one its rules do not know, the button could do nothing for a scene: that is said once, on the picture
+void skip_button() {
+    if (skip_offered()) return skip_press();
+    static bool told = false;
+    if (told || !ps2::scene::wanted() || ps2::scene::offered()) return;
+    told = true;
+    g_note_text = keymap::tr("Skip scenes does not work with this version of the game", "Saltar cenas n\xC3\xA3o funciona com esta vers\xC3\xA3o do jogo");
+    g_note_until = SDL_GetTicks() + 6000;
+    std::fprintf(stderr, "[scene] the button at frame %llu: said on the picture that no scene can be skipped\n", static_cast<unsigned long long>(ps2::frames_run()));
+    menu_paint(false);
 }
 void set_speed(int speed);
 void menu_command(quickmenu::Command c, int step);
@@ -1256,8 +1291,98 @@ void speed_script_tick() {
     static std::size_t next = 0;
     if (next < steps.size() && ps2::frames_run() >= steps[next].first) set_speed(steps[next++].second);
 }
+// The black itself (the window's thread, each time round): down in kFadeMs over the last picture, and up again over the first fresh ones. Behind it a small sign after kSignMs, so that a long scene does
+// not look like a game that hangs.
+constexpr Uint32 kFadeMs = 200, kSignMs = 1000;
+std::atomic<float> g_black{0.0f};   // how much of it
+void curtain_tick();
+void poll();
+// Each frame of the emulation (its thread): is the scene being skipped, or are the game's pictures still those of the skip? Then the frame is not paced. True: its picture is not handed over either.
+bool scene_dark(bool own_window) {   // own_window: this thread is the window's too
+    if (ps2::scene::hidden()) {
+        if (!g_hurry.load(std::memory_order_relaxed)) g_fresh_from = 0, g_hurry = true, g_dark = true, ps2::scene::black(true, false);
+        return !ps2::scene::picture(g_black >= 1.0f && ps2::quick_picture_wanted());   // (one for a quick save: it stays behind the black)
+    }
+    if (!g_hurry.load(std::memory_order_relaxed)) return false;
+    // The place where the player is now is not seen before the black is whole: a skip can be shorter than its fall. The game waits for it.
+    for (const Uint32 since = SDL_GetTicks(); g_black < 1.0f && SDL_GetTicks() - since < 2 * kFadeMs;) {
+        if (own_window) poll(), curtain_tick();
+        SDL_Delay(own_window ? 5 : 1);
+    }
+    if (g_pipe) g_pipe->flush();
+    g_last = 0;   // (the pace counts from now on)
+#ifdef PS2_GPU
+    if (g_gpu_present) ps2::gs::gpu::cut(ps2::frames_run());
+#endif
+    g_fresh_from = ps2::frames_run();
+    g_hurry = false;
+    return false;
+}
+// The first of those pictures is on the screen (the window's thread)? Between the emulation and the screen some more can be on their way, and the pictures in between (60 FPS) are shown later than they are made.
+constexpr Uint32 kFreshMs = 500;   // (a window that is minimized shows none)
+bool fresh_shown(Uint32 now) {
+    static std::uint64_t from = 0, copied = 0;
+    static Uint32 since = 0;
+    const std::uint64_t f = g_fresh_from.load();
+    if (g_hurry.load() || !f) return false;
+    if (f != from) from = f, since = now, copied = g_copied;
+    if (now - since >= kFreshMs) return true;
+#ifdef PS2_GPU
+    if (g_gpu_present) return ps2::gs::gpu::cut_shown();
+#endif
+    return g_copied - copied >= 4;   // (read back from the chip a picture or two later)
+}
+Uint32 g_black_since = 0;   // SDL ticks it began to fall at, 0: it is up
+void menu_show_again();
+void curtain_tick() {
+    static Uint32 last = 0, shown = 0;
+    static std::uint64_t from = 0;
+    const Uint32 now = SDL_GetTicks();
+    if (g_dark.load(std::memory_order_relaxed) && g_black >= 1.0f && fresh_shown(now)) {
+        g_dark = false;
+        ps2::scene::black(false, false);
+        if (g_hurry.load()) g_dark = true, ps2::scene::black(true, true);   // (another skip began this moment)
+    }
+    const bool dark = g_dark.load(std::memory_order_relaxed);
+    if (dark && !g_black_since) g_black_since = std::max<Uint32>(1, now), from = ps2::frames_run();
+    if (!dark && g_black <= 0.0f) {
+        last = now;
+        return;
+    }
+    const float was = g_black, step = static_cast<float>(now - last) / static_cast<float>(kFadeMs);
+    last = now;
+    g_black = std::clamp(was + (dark ? step : -step), 0.0f, 1.0f);
+    if (dark && g_black >= 1.0f) ps2::scene::black(true, true);
+    const bool sign = dark && now - g_black_since >= kSignMs;
+#ifdef PS2_GPU
+    if (g_gpu_present) ps2::gs::gpu::set_curtain(g_black);
+#endif
+    if (dark && (g_black != was || (sign && now - shown >= 60))) {   // (the game hands over no pictures now: the last one again)
+        shown = now;
+        if (sign) menu_paint(false);
+        menu_show_again();
+    }
+    if (!dark && g_black_since) {
+        std::fprintf(stderr, "[scene] black for %.2f s (frame %llu to %llu)\n", (now - g_black_since) / 1000.0, static_cast<unsigned long long>(from), static_cast<unsigned long long>(ps2::frames_run()));
+        g_black_since = 0;
+        menu_paint(false);   // (the sign goes)
+    }
+}
+// PS2_SKIP_PRESS_AT=<frame>,... (tests): the skip's button pressed at those frames, as the player would (only where it does something)
+void scene_tick() {
+    static const std::string presses = ps2::os::env("PS2_SKIP_PRESS_AT");
+    static std::size_t at = 0;
+    if (at < presses.size() && ps2::frames_run() >= std::strtoull(presses.c_str() + at, nullptr, 10)) {
+        const std::size_t end = presses.find(',', at);
+        at = end == std::string::npos ? presses.size() : end + 1;
+        std::fprintf(stderr, "[skip] the button at frame %llu: %s\n", static_cast<unsigned long long>(ps2::frames_run()), skip_offered() ? "pressed" : "nothing to skip here");
+        skip_button();
+    }
+    ps2::scene::with_films(films_skip());
+}
 // each vblank: the prompt goes away after its time, or when the film ends
 void skip_tick() {
+    scene_tick();
     speed_script_tick();
     shape_script_tick();
     button_script_tick();
@@ -1266,7 +1391,7 @@ void skip_tick() {
     static std::uint32_t tutorials = 0;   // from 0, as the count: a tutorial already up in a loaded save state gets its hint too
     if (const std::uint32_t now = ps2::tutorial_serial(); now != tutorials) {
         tutorials = now;   // a tutorial window comes up: the same hint as for a film
-        if (ps2::tutorial_shown() && !g_tutorial_skip_from) {
+        if (ps2::tutorial_shown() && !g_tutorial_skip_from && !ps2::scene::skipping()) {
             std::fprintf(stderr, "[tutorial] the skip hint is up (frame %llu)\n", static_cast<unsigned long long>(ps2::frames_run()));
             // PS2_TUTORIAL_TEST (tests): "save" makes a quick save here (as F5), "skip" presses the skip twice, as the player would
             static const std::string test = ps2::os::env("PS2_TUTORIAL_TEST");
@@ -1289,7 +1414,7 @@ void skip_tick() {
         std::fprintf(stderr, "[film] a film starts, it %s be skipped (frame %llu)\n", films_skip() ? "can" : "cannot", static_cast<unsigned long long>(ps2::frames_run()));
     }
     if (!g_skip_until) return;
-    if (SDL_GetTicks() < g_skip_until && (ps2::iop::kernel::film_streaming() ? films_skip() : ps2::tutorial_session())) return;
+    if (SDL_GetTicks() < g_skip_until && skip_offered()) return;
     g_skip_until = 0;
     g_skip_again = false;
     menu_paint();
@@ -1332,7 +1457,7 @@ void poll_port(int port) {
     {   // the film skip (g_skip_until)
         static bool held[2] = {};
         const bool now_held = (pressed & kTriangle) != 0;
-        if (now_held && !held[port] && (ps2::iop::kernel::film_streaming() ? films_skip() : ps2::tutorial_session())) skip_press();
+        if (now_held && !held[port]) skip_button();
         held[port] = now_held;
     }
     if (ps2::tutorial_shown() || g_tutorial_skip_from) pressed &= static_cast<std::uint16_t>(~kTriangle);   // the skip's button, not the game's, on a tutorial page
@@ -1513,9 +1638,10 @@ void menu_paint(bool show_again) {
     if (show_again) g_menu_redraw = true;
     const bool badge = g_speed.load(std::memory_order_relaxed) > 1 && !g_skip_fast_until;   // the game speed in the bottom left corner while above 1x (not while a skipped film's time goes by)
     const bool skip = g_skip_until != 0;                                // the film skip prompt in the bottom right corner
-    const bool compiling = !g_compile_text.empty() && !skip && g_wait != 2;   // (that screen says it itself)
+    const bool sign = g_black_since && g_dark.load(std::memory_order_relaxed) && SDL_GetTicks() - g_black_since >= kSignMs;   // a scene that takes a while to skip (curtain_tick)
+    const bool compiling = !g_compile_text.empty() && !skip && !sign && g_wait != 2;   // (that screen says it itself)
                // the effects compiled beside the game (same corner, under the prompt)
-    g_overlay_on = g_menu.is_open() || g_wait == 2 || !g_note_text.empty() || (g_fps_on && g_ft_count > 1) || (g_vram_on && !g_vram_text.empty()) || badge || skip || compiling;
+    g_overlay_on = g_menu.is_open() || g_wait == 2 || !g_note_text.empty() || (g_fps_on && g_ft_count > 1) || (g_vram_on && !g_vram_text.empty()) || badge || skip || sign || compiling;
     if (!g_overlay_on) {
 #ifdef PS2_GPU
         if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
@@ -1698,6 +1824,11 @@ void menu_paint(bool show_again) {
         quickmenu::Menu::draw_skip(w, h, pad_icons(), g_skip_again, key, b);
         lay_in(std::move(b));
     }
+    if (sign && !g_menu.is_open()) {
+        quickmenu::Picture b;
+        quickmenu::Menu::draw_dots(w, h, static_cast<float>(SDL_GetTicks() - g_black_since - kSignMs) / 1000.0f, b);
+        lay_in(std::move(b));
+    }
     if (compiling && !g_menu.is_open()) {
         quickmenu::Picture b;
         quickmenu::Menu::draw_status(w, h, g_compile_text, b);
@@ -1725,10 +1856,21 @@ void menu_paint(bool show_again) {
 
 // the SDL renderer: the panel on top of the game's picture, in window pixels (the game's picture is drawn with a logical size)
 void draw_menu_sdl() {
-    if (!g_overlay_on || !g_menu_texture) return;
+    const bool panel = g_overlay_on && g_menu_texture;
+    if (!panel && g_black <= 0.0f) return;
     int lw = 0, lh = 0;
     SDL_RenderGetLogicalSize(g_renderer, &lw, &lh);
     SDL_RenderSetLogicalSize(g_renderer, 0, 0);
+    if (g_black > 0.0f) {   // the black of a skipped scene, under the panel
+        SDL_SetRenderDrawBlendMode(g_renderer, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, static_cast<Uint8>(std::lround(g_black * 255.0f)));
+        SDL_RenderFillRect(g_renderer, nullptr);
+        SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
+    }
+    if (!panel) {
+        if (lw && lh) SDL_RenderSetLogicalSize(g_renderer, lw, lh);
+        return;
+    }
     const SDL_Rect place{g_menu_picture.x, g_menu_picture.y, g_menu_picture.width, g_menu_picture.height};
     SDL_RenderCopy(g_renderer, g_menu_texture, nullptr, &place);
     if (lw && lh) SDL_RenderSetLogicalSize(g_renderer, lw, lh);
@@ -1758,6 +1900,7 @@ void open_menu(const char *why) {
     g_key_note.clear();
     g_menu.open();
     g_menu.set_key_rows(keymap::kChangeableCount);
+    std::erase_if(g_options_list, [](const GameOption &o) { return o.scene && !ps2::scene::offered(); });   // (the program turned out to be another one)
     g_menu.set_option_rows(static_cast<int>(g_options_list.size()));
     g_option_note.clear();
     g_menu_hold.store(true, std::memory_order_release);
@@ -1797,7 +1940,8 @@ void set_notice(const std::string &text) {
 std::string switch_option(const GameOption &o, const char *who) {
     if (o.bonus && !ps2::voices::on()) return keymap::tr("Only with the Japanese voices on", "S\xC3\xB3 com as vozes japonesas ligadas");
     const bool on = !option_on(o);
-    if (o.voices) ps2::voices::set(on);
+    if (o.scene) ps2::scene::want(on);
+    else if (o.voices) ps2::voices::set(on);
     else if (o.bonus) ps2::voices::set_bonus(on);
     else if (o.cheat) ps2::set_cheat(o.name, on);
     else ps2::set_host_flag(o.flag, on);
@@ -2949,7 +3093,7 @@ void poll() {
 
 // Between two passes of poll(), while this thread waits for the turn of a picture: only the game's own buttons. What else a button can do (the menus, the skips) waits for poll()
 void poll_buttons() {
-    if (g_menu.is_open() || g_block_input[0] || g_block_input[1] || g_tutorial_skip_from || g_skip_until || ps2::tutorial_shown() || ps2::tutorial_session() || ps2::iop::kernel::film_streaming()) return;
+    if (g_menu.is_open() || g_block_input[0] || g_block_input[1] || g_tutorial_skip_from || g_skip_until || (ps2::scene::wanted() && (ps2::scene::can_skip() || ps2::scene::skipping())) || ps2::tutorial_shown() || ps2::tutorial_session() || ps2::iop::kernel::film_streaming()) return;
     SDL_PumpEvents();
     poll_port(0);
     poll_port(1);
@@ -2968,6 +3112,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
     SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
     draw_menu_sdl();
     SDL_RenderPresent(g_renderer);
+    ++g_copied;
 }
 
 void present() {
@@ -3026,7 +3171,7 @@ void wait_until(std::uint64_t target) {
 }
 
 void pace() {
-    if (no_limit()) return;
+    if (no_limit() || g_hurry.load(std::memory_order_relaxed)) return;
     if (g_skip_fast_until) return;   // a skipped film's time: as fast as the machine goes (skip_fast_start)
     if (const int speed = g_speed.load(std::memory_order_relaxed); speed > 1) {
         const std::uint64_t frequency = SDL_GetPerformanceFrequency();
@@ -3494,7 +3639,7 @@ void auto_lower(double pictures_per_s, double busy_pct, bool measured) {
         measured = true;
     }
     const double rate = static_cast<double>(ps2::refresh_rate());
-    if (g_scale_locked || !measured || g_speed.load() != 1 || g_menu.is_open() || g_skip_fast_until ||
+    if (g_scale_locked || !measured || g_speed.load() != 1 || g_menu.is_open() || g_skip_fast_until || g_dark.load(std::memory_order_relaxed) ||
         pictures_per_s >= 0.92 * rate || busy_pct < 90.0) {
         bad = 0;
         return;
@@ -3661,7 +3806,7 @@ void show_speed() {
             ++sec_frames;
             if (static_cast<double>(now - sec_start) / freq >= 1.0) {
                 const double gpu_now = ps2::gpu_busy_ms(), ms = (gpu_now - sec_gpu) / static_cast<double>(sec_frames);
-                if (ms >= 0.05 && g_speed.load() == 1 && !g_menu.is_open() && !g_skip_fast_until && !g_tutorial_skip_from) {
+                if (ms >= 0.05 && g_speed.load() == 1 && !g_menu.is_open() && !g_skip_fast_until && !g_dark.load(std::memory_order_relaxed) && !g_tutorial_skip_from) {
                     static Uint32 vram_at = 0;
                     long long game_vram = -1, card_vram = -1;
                     if (SDL_GetTicks() >= vram_at) {
@@ -3908,9 +4053,14 @@ bool menu_step() {
 }
 
 void on_vblank() {
-    show_speed();
+    static Uint32 seen = 0;
+    const bool hidden = scene_dark(true);
+    if (hidden && SDL_GetTicks() - seen < 15 && !g_menu.is_open()) return;   // (nothing to show: the window is looked after 60 times a second, whatever the game's pace)
+    seen = SDL_GetTicks();
+    if (!hidden) show_speed();
     poll();
-    present();
+    curtain_tick();
+    if (!hidden) present();
     pace();
     if (g_frame_log.file) g_frame_log.frame(0.0, 0.0, queued_ms());
     if (g_menu.is_open()) {  // the quick menu: this thread is the window's too, so it answers the window while the game waits
@@ -4047,6 +4197,7 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
 // The sound chip's batches of 32 frames arrive here on the emulation thread.
 void queue_audio(const std::int16_t *samples, std::size_t frames) {
     const double now = audio_seconds();
+    if (g_hurry.load(std::memory_order_relaxed)) return;   // (a scene that is skipped: nothing of it is heard)
     g_pushlog.add(0, static_cast<int>(frames), now);
     g_pipe->allow_more(ps2::twin::ahead_ms());
     g_pipe->push(samples, frames, now);
@@ -4066,6 +4217,14 @@ void audio_callback(void *, Uint8 *stream, int length) {
         std::int16_t *s = reinterpret_cast<std::int16_t *>(stream);
         const int n = length / 2;
         for (int i = 0; i < n; ++i) s[i] = static_cast<std::int16_t>(s[i] * volume / 100);
+    }
+    static float heard = 1.0f;   // a skipped scene: the sound goes in 50 ms, and comes back in 200 with the picture
+    if (const bool dark = g_dark.load(std::memory_order_relaxed); dark || heard < 1.0f) {
+        std::int16_t *s = reinterpret_cast<std::int16_t *>(stream);
+        for (int i = 0; i < length / 4; ++i) {
+            heard = std::clamp(heard + (dark ? -1.0f / 2400.0f : 1.0f / 9600.0f), 0.0f, 1.0f);
+            for (int ch = 0; ch < 2; ++ch) s[i * 2 + ch] = static_cast<std::int16_t>(static_cast<float>(s[i * 2 + ch]) * heard);
+        }
     }
 }
 
@@ -4554,8 +4713,9 @@ int run_window(const std::function<int()> &emulate) {
     }
     ps2::g_options.on_vblank = [] {
         stall::beat();
+        const bool hidden = scene_dark(false);
         const auto t0 = WaitLog::Clock::now();
-        ps2::post_present();
+        if (!hidden) ps2::post_present();
         const auto t1 = WaitLog::Clock::now();
 #ifdef PS2_GPU
         ps2::gs::gpu::note_emulation_wait(std::chrono::duration<double, std::milli>(t1 - t0).count());
@@ -4618,6 +4778,7 @@ int run_window(const std::function<int()> &emulate) {
         } else {
             poll();
         }
+        curtain_tick();
         window_stage("drawing the pictures of the emulation (render_pending)");
         if (!g_waits.on) {
             if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) {

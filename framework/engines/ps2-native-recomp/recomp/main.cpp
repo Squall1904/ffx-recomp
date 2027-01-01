@@ -348,7 +348,7 @@ int main(int argc, char **argv) {
             options.output = out;
             if (!probes_path.empty())
                 for (std::uint32_t a : read_entries(probes_path).main) options.probes.insert(a);
-            if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path, options.probes);
+            if (!toggles_path.empty()) options.toggles = read_toggles(toggles_path, options.hooks), options.probes.insert(options.hooks.begin(), options.hooks.end());
             generate(translations, options);
         }
     } catch (const std::exception &error) {

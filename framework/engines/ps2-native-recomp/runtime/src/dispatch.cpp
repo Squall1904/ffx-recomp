@@ -1,6 +1,7 @@
 #include "ps2/ee_live.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/os.hpp"
+#include "ps2/scene.hpp"
 #include "ps2/system.hpp"
 #include "dispatch_cache.hpp"
 
@@ -471,8 +472,11 @@ void stop(Cpu &c, std::uint32_t pc, const char *what) {
     c.pc = pc | kUnwind;
 }
 
+// a "hook" of the game's toggles.txt: whichever part of the runtime it is for (its rules file may be missing: then it is nothing)
+void hook(Cpu &c, std::uint32_t pc) { (void)(scene::at(c, pc) || fixes::at(c, pc) || voices::at(c, pc)); }
+
+// a research probe (eerecomp --probes)
 void probe(Cpu &c, std::uint32_t pc) {
-    if (fixes::at(c, pc) || voices::at(c, pc)) return;   // a "hook" of the game's toggles.txt; the rest are research probes (eerecomp --probes)
     std::fprintf(stderr, "[probe] 0x%08X a0 %08X a1 %08X a2 %08X a3 %08X ra %08X v0 %08X\n", pc, c.r[4].w[0], c.r[5].w[0], c.r[6].w[0],
                  c.r[7].w[0], c.r[31].w[0], c.r[2].w[0]);
 }

@@ -97,6 +97,10 @@
       "to": "assets/film"
     },
     {
+      "from": "games/SCES-50490/assets/scene",
+      "to": "assets/scene"
+    },
+    {
       "from": "games/SCES-50490/assets/saves",
       "to": "assets/saves"
     },

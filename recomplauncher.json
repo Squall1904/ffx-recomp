@@ -759,6 +759,29 @@
       }
     },
     {
+      "id": "scene_skip",
+      "label": "Skip scenes",
+      "group": "Game",
+      "help": "While a scene plays, press Triangle (Y) twice to skip it: the screen goes black for a moment, and the game goes on where you can play again or have something to do. What the scene gives and changes happens as if you had watched. Films in a scene are skipped only with Skip films on.",
+      "choices": [
+        {
+          "label": "Off",
+          "set": {
+            "scene_skip": "off"
+          }
+        },
+        {
+          "label": "On",
+          "set": {
+            "scene_skip": "on"
+          }
+        }
+      ],
+      "defaults": {
+        "scene_skip": "off"
+      }
+    },
+    {
       "id": "voices",
       "label": "Voices",
       "group": "Game",

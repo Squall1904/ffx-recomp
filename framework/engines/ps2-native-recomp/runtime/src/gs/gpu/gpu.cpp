@@ -177,6 +177,13 @@ struct Overlay {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
     bool on = false;
 } g_overlay;
+// The curtain (overlay.hpp set_curtain): black over the game's picture, by the blend constant
+WGPURenderPipeline g_curtain_pipeline = nullptr;
+float g_curtain = 0.0f;
+// The cut (overlay.hpp): the frame it is at until the drawing has come to it, then it waits for the first picture that is shown after it
+std::atomic<std::uint64_t> g_cut_from{0};
+bool g_cut_waits = false;
+std::atomic<bool> g_cut_shown{false};
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 std::uint32_t g_picture_epoch = 0;  // counts what changes the picture without the game drawing: the quick menu's panel, a loaded state, a new swap chain
 bool g_have_previous = false;
@@ -9840,6 +9847,12 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
     wgpuRenderPassEncoderSetPipeline(rp, pipeline ? pipeline : g_blit);
     wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
     wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    if (!pipeline && g_curtain > 0.0f && g_curtain_pipeline) {   // (the bars beside the picture are black already)
+        const WGPUColor keep{1.0 - g_curtain, 1.0 - g_curtain, 1.0 - g_curtain, 1.0};
+        wgpuRenderPassEncoderSetPipeline(rp, g_curtain_pipeline);
+        wgpuRenderPassEncoderSetBlendConstant(rp, &keep);
+        wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+    }
     if (!pipeline && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
         // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
         const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -18412,6 +18425,10 @@ bool present(const DisplaySource &given) {
             return true;
         } else shown = now;
     }
+    if (const std::uint64_t from = g_cut_from.load(); from && !mid::g_in_tick && g_seen_frame.load(std::memory_order_relaxed) >= from) {
+        g_cut_from = 0, g_cut_waits = true;
+        mid::forget(), g_same.valid = false, g_have_previous = false;   // (what is kept of the pictures before)
+    }
     if (mid_switch()) g_same.valid = false;
     bool between = false;   // what is shown now is the picture between the last one and this one (mid)
     if (mid::g_on && !mid::g_in_tick) {
@@ -18546,6 +18563,7 @@ bool present(const DisplaySource &given) {
     submit(target);
     post::g_present_texture = nullptr;
     mid::g_shown = between;
+    if (g_cut_waits) g_cut_waits = false, g_cut_shown = true;
     present_shot();
     if (between) mid::put_back(), g_same.valid = false;   // (the picture itself at the next refresh)
     if (log.on) log.lap(log.submit);
@@ -18664,7 +18682,62 @@ bool make_overlay_pipeline() {
     return g_overlay.pipeline != nullptr;
 }
 
+// Black that keeps as much of what is there as the blend constant says
+constexpr const char *kCurtainShader = R"(
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment
+fn fs() -> @location(0) vec4<f32> { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+)";
+
+void make_curtain_pipeline() {
+    WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = view(kCurtainShader);
+    WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    md.nextInChain = &source.chain;
+    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
+    WGPUPipelineLayoutDescriptor pld = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    WGPUPipelineLayout pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
+    WGPUBlendState blend = WGPU_BLEND_STATE_INIT;
+    blend.color.operation = WGPUBlendOperation_Add;
+    blend.color.srcFactor = WGPUBlendFactor_Zero;
+    blend.color.dstFactor = WGPUBlendFactor_Constant;
+    blend.alpha.operation = WGPUBlendOperation_Add;
+    blend.alpha.srcFactor = WGPUBlendFactor_One;
+    blend.alpha.dstFactor = WGPUBlendFactor_Zero;
+    WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
+    color.format = g_surface_format;
+    color.blend = &blend;
+    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
+    fragment.module = module;
+    fragment.entryPoint = view("fs");
+    fragment.targetCount = 1;
+    fragment.targets = &color;
+    WGPURenderPipelineDescriptor rd = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rd.layout = pipeline_layout;
+    rd.vertex.module = module;
+    rd.vertex.entryPoint = view("vs");
+    rd.fragment = &fragment;
+    g_curtain_pipeline = wgpuDeviceCreateRenderPipeline(g_device, &rd);
+    wgpuShaderModuleRelease(module);
+    wgpuPipelineLayoutRelease(pipeline_layout);
+    if (!g_curtain_pipeline) std::fprintf(stderr, "[gpu] cannot make the curtain's pipeline: a skipped scene is not hidden\n");
+}
+
 }  // namespace
+
+void cut(std::uint64_t from) { g_cut_shown = false, g_cut_from = from; }
+bool cut_shown() { return g_cut_shown; }
+void set_curtain(float black) {
+    if (black == g_curtain || !g_surface) return;
+    post::drain();
+    if (static bool tried = false; !tried) tried = true, make_curtain_pipeline();
+    g_curtain = black;
+    ++g_picture_epoch;
+}
 
 void set_key_icons(std::vector<std::uint32_t> hd, std::vector<std::uint32_t> lo, const std::uint8_t *r1, const std::uint8_t *r2) { take_key_icons(std::move(hd), std::move(lo), r1, r2); }
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y) {
@@ -18710,6 +18783,7 @@ bool present_again() {
     post::drain();
     apply_pending_scale();
     if (!g_have_previous) return false;
+    emit_all();   // the game can be in the middle of its drawing (a skipped scene behind the black, a hint that comes up): the uploads that wait read what submit() clears
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
     // window's size and the picture look of now
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);

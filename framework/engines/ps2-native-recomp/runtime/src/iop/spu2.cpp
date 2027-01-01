@@ -493,6 +493,52 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     else render_voice_batch<false>(v, 1u << voice, route, dry, wet, raw, noise);
 }
 
+// The envelope `count` samples on, as step_envelope one by one: where nothing changes for some samples they are passed over at once.
+void pass_envelope(const Voice &v, Phase &phase, Envelope &e, unsigned count) {
+    Phase of = kOff;
+    EnvRate rate;
+    while (count && phase != kOff) {
+        if (phase != of) of = phase, rate = phase_rate(v, phase);
+        step_envelope(phase, e, v.adsr1, rate);
+        --count;
+        if (phase != of) continue;
+        const int cycles = rate.slow_top && e.level > 0x6000 ? rate.cycles * 4 : rate.cycles;
+        const unsigned still = std::min(count, static_cast<unsigned>(std::max(0, cycles - 1 - e.counter)));
+        e.counter += static_cast<int>(still), count -= still;
+    }
+}
+
+// One voice's 32 samples that nobody hears (set_unheard): as render_voice_batch moves it on, from the end of one block of its data to the next
+void pass_voice(Voice &v) {
+    if (v.key_on) key_on(v);
+    const std::uint32_t step = std::min<std::uint32_t>(v.pitch, 0x3FFFu), end = 28u << 12;
+    for (unsigned n = 0; n < kBatch;) {
+        const bool stopped = v.phase == kOff;
+        if (stopped && step == 0) break;
+        const unsigned to_end = step ? (end - v.position + step - 1) / step : kBatch, count = stopped ? kBatch - n : std::min(to_end, kBatch - n);
+        if (!stopped) pass_envelope(v, v.phase, v.env, count - 1);
+        v.position += step * count;
+        while (v.position >= end) {
+            v.position -= end;
+            const bool sounds = v.phase != kOff;
+            if (sounds) std::memmove(v.buffer, v.buffer + 28, 28 * sizeof(std::int16_t));
+            if (block_end(v)[0]) {
+                v.end = true;
+                if (sounds && !((g_ram[v.block[0] & kRamMask] >> 8) & 2u)) v.phase = kRelease, v.env.level = 0;
+            }
+            v.block[0] = v.block[1];
+            block_end(v)[0] = block_end(v)[1];
+            check_irq(v.block[0], 8);
+            decode_block(v, v.buffer + 28, sounds);
+        }
+        if (!stopped) pass_envelope(v, v.phase, v.env, 1);
+        for (const int side : {0, 1})
+            if (const std::uint16_t reg = side ? v.volr : v.voll; reg & 0x8000u)
+                for (unsigned i = 0; i < count; ++i) volume(reg, v.vol[side]);
+        n += count;
+    }
+}
+
 void feed_input(int core) {
     Core &k = g_cores[core];
     while (!k.transfers.empty() && k.input_count + 256 <= kInputFrames) {
@@ -739,8 +785,26 @@ bool is_music(int core, int i) {
     return track - effects >= 24 * 0x13Cu;
 }
 
+bool g_unheard = false;
+void next_tick();
+void tick_unheard() {
+    for (int c = 0; c < 2; ++c) {
+        Core &k = g_cores[c];
+        for (Voice &v : k.voices)
+            if (v.key_on || v.phase != kOff || v.pitch) pass_voice(v);
+        if (const unsigned taken = std::min<unsigned>(k.input_count, kBatch)) {
+            check_irq(kInputBase[c] + k.input_read, taken);
+            k.input_read = (k.input_read + taken) % kInputFrames, k.input_count -= taken;
+        }
+        const auto pos = static_cast<std::uint32_t>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
+        for (std::uint32_t r = 0; r < 8; ++r) check_irq((r < 4 ? 0u : 0x1000u) + static_cast<std::uint32_t>(c) * 0x800u + (r & 3u) * kRingWords + pos, kBatch);   // (write_rings)
+    }
+    next_tick();
+}
+
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
+    if (g_unheard) return tick_unheard();
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
@@ -824,6 +888,10 @@ void tick() {
     g_chip_wav.write(out, kBatch);
     g_out_wav.write(out, kBatch);
     if (g_sink) g_sink(out, kBatch);
+    next_tick();
+}
+
+void next_tick() {
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;
@@ -1187,6 +1255,7 @@ void dma_stop(int core) {
     stamp(g_totals.last_stop[core]);
 }
 
+void set_unheard(bool on) { g_unheard = on; }
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
 
 void dump_voices() {
