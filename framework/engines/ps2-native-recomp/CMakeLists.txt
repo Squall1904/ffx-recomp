@@ -93,6 +93,7 @@ else()
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
         runtime/src/gs/gif.cpp
+        runtime/src/gs/mesh.cpp
         runtime/src/gs/queue.cpp
         runtime/src/gs/raster.cpp
         runtime/src/iop/cpu.cpp
@@ -217,6 +218,24 @@ if(NOT EMSCRIPTEN)
     # the picture pace's hold (runtime/include/ps2/pace.hpp) with made-up games, no game and no runtime needed: ninja ps2pacetest
     add_executable(ps2pacetest EXCLUDE_FROM_ALL tests/pace.cpp)
     target_include_directories(ps2pacetest PRIVATE runtime/include)
+    # the game's camera between two pictures (the pictures in between), with a made-up scene, no game and no runtime needed: ninja ps2scenecameratest
+    add_executable(ps2scenecameratest EXCLUDE_FROM_ALL tests/scene_camera.cpp)
+    target_include_directories(ps2scenecameratest PRIVATE runtime/src)
+    # who is who in two pictures, with made-up bodies: ninja ps2bodiestest
+    add_executable(ps2bodiestest EXCLUDE_FROM_ALL tests/bodies.cpp)
+    target_include_directories(ps2bodiestest PRIVATE runtime/src)
+    # the even way of a body, with made-up movements: ninja ps2eventest
+    add_executable(ps2eventest EXCLUDE_FROM_ALL tests/even.cpp)
+    target_include_directories(ps2eventest PRIVATE runtime/src)
+    # which light of a swarm is which in two pictures, with made-up swarms: ninja ps2swarmtest
+    add_executable(ps2swarmtest EXCLUDE_FROM_ALL tests/swarm.cpp)
+    target_include_directories(ps2swarmtest PRIVATE runtime/src)
+    # the clock of the pictures in between, with made-up vblanks: ninja ps2pulsetest
+    add_executable(ps2pulsetest EXCLUDE_FROM_ALL tests/pulse.cpp)
+    target_include_directories(ps2pulsetest PRIVATE runtime/src)
+    # how many pictures in between a PC can make, with made-up PCs: ninja ps2allowancetest
+    add_executable(ps2allowancetest EXCLUDE_FROM_ALL tests/allowance.cpp)
+    target_include_directories(ps2allowancetest PRIVATE runtime/src)
     # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
     add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
     target_include_directories(ps2displaylinestest PRIVATE runtime/src)

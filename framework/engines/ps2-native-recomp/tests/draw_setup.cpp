@@ -197,6 +197,29 @@ template <bool kVector>
     return ns;
 }
 
+// triangle_scalar with `parts`: corners moved by parts of a pixel. By nothing: the record stays, bit for bit; by whole sixteenths: as if the corners themselves had been there.
+void finer_cases() {
+    const std::uint32_t full = 0x03FF0000u;
+    for (int n = 0; n < 400000; ++n) {
+        Vertex v[3], moved[3];
+        float parts[6] = {}, none[6] = {};
+        for (int i = 0; i < 3; ++i) {
+            attrs(v[i]);
+            v[i].x = 0x8000 + rnd(8192), v[i].y = 0x8000 + rnd(6656), v[i].z = rnd(1 << 20), moved[i] = v[i];
+            const int dx = static_cast<int>(rnd(17)) - 8, dy = static_cast<int>(rnd(17)) - 8;
+            moved[i].x = static_cast<std::uint32_t>(static_cast<int>(v[i].x) + dx), moved[i].y = static_cast<std::uint32_t>(static_cast<int>(v[i].y) + dy);
+            parts[i * 2] = static_cast<float>(dx) / 16, parts[i * 2 + 1] = static_cast<float>(dy) / 16;
+        }
+        const float samples = static_cast<float>(1 + rnd(4));
+        std::uint32_t a[28] = {}, b[28] = {}, c[28] = {}, d[28] = {};
+        int ba[4] = {}, bb[4] = {}, bc[4] = {}, bd[4] = {};
+        const bool ra = ps::triangle_scalar(a, ba, moved, 0x8000, 0x8000, samples, full, full, false, true), rb = ps::triangle(b, bb, v, 0x8000, 0x8000, samples, full, full, false, true, parts);
+        const bool rc = ps::triangle(c, bc, v, 0x8000, 0x8000, samples, full, full, false, true), rd = ps::triangle_scalar(d, bd, v, 0x8000, 0x8000, samples, full, full, false, true, none);
+        ++g_cases, g_drawn += ra;
+        if (ra != rb || rc != rd || (ra && (std::memcmp(a, b, sizeof a) || std::memcmp(ba, bb, sizeof ba))) || (rc && (std::memcmp(c, d, sizeof c) || std::memcmp(bc, bd, sizeof bc)))) if (++g_failures < 5) std::printf("finer: case %d differs\n", n);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && std::strcmp(argv[1], "bench") == 0) {
         for (int round = 0; round < 3; ++round)
@@ -206,6 +229,7 @@ int main(int argc, char **argv) {
     for (int n = 0; n < 4000000; ++n) random_case(n & 3);
     grid_cases();
     high_cases();
+    finer_cases();
     std::printf("draw set-up: %ld triangles (%ld with area), %d differ\n", g_cases, g_drawn, g_failures);
     std::printf(g_failures ? "FAIL\n" : "PASS\n");
     return g_failures ? 1 : 0;

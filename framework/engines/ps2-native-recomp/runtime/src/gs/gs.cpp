@@ -1,4 +1,5 @@
 #include "gs.hpp"
+#include "mesh.hpp"
 
 #include "gif.hpp"
 #include "queue.hpp"
@@ -1447,6 +1448,9 @@ void wide_corner(int in, int down) { g_corner_in.store(in, std::memory_order_rel
     std::memcpy(&v.t, &tbits, 4);
     v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
     v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
+#ifdef PS2_GPU
+    if (mesh::g_name.key && g_draw_path == 1) [[unlikely]] gpu::mid_corner(v);
+#endif
     kick(draw);
 }
 
@@ -2484,7 +2488,18 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #ifdef PS2_GPU
     if (gpu_on()) gpu::state_copy_poll();
 #endif
+#ifdef PS2_GPU
+    struct Drew {   // how long this took for the game, however it ends
+        std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+        double other = gpu::mid_refreshing();
+        bool any = false;
+        ~Drew() { if (any) gpu::mid_drew(std::max(0.0, std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count() - (gpu::mid_refreshing() - other))); }
+    } drew;
+#endif
     for (std::uint32_t n = 1; queue::render().peek(h, payload); ++n) {
+#ifdef PS2_GPU
+        drew.any = true;
+#endif
         trip::serve_all();  // a thread that touched a depth download's memory waits for its bytes
 #ifdef PS2_GPU
         if (gpu_on()) gpu::mid_tick();
@@ -2501,6 +2516,12 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         switch (h.type) {
         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
         case queue::kGifReset: gif::render_reset(); break;
+        case queue::kMesh: {
+            mesh::Name name;
+            std::memcpy(&name, payload, sizeof name);
+            mesh::arrived(name);
+            break;
+        }
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
@@ -2527,6 +2548,9 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);
             g_downloads.fetch_add(1);
             queue::notify(g_downloads);
+#ifdef PS2_GPU
+            if (gpu_on()) gpu::mid_hold();
+#endif
             break;
         }
         case queue::kDownloadTrip: {

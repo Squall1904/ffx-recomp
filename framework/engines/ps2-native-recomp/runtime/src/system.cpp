@@ -2070,6 +2070,16 @@ unsigned long __stdcall GetCurrentProcessorNumber(void);
 }
 #endif
 
+// Windows takes the exact timers away from a program whose window is minimised or covered: a wait of a millisecond is then one of 15.6. With pictures in between a full screen window that was left with Alt+Tab ran at 40
+// of its 50 vblanks a second with next to nothing to do (Vulkan, 2026-12-31); with the timers kept, at 49.5.
+void keep_timers() {
+#ifdef _WIN32
+    struct Throttling { unsigned long version, control, state; } t{1, 4, 0};   // IGNORE_TIMER_RESOLUTION: never
+    static const bool done = SetProcessInformation(GetCurrentProcess(), 4, &t, sizeof t) != 0;   // ProcessPowerThrottling (before Windows 11 there is nothing to ask for)
+    (void)done;
+#endif
+}
+
 namespace {
 
 enum class Who { Emulation = 0, Vu = 1, Render = 2 };

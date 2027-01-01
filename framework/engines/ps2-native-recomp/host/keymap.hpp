@@ -66,7 +66,7 @@ struct Config {
     int language = -1;         // the language of the quick menu and the key card: 0 en, 1 pt, 2 fr, 3 es, 4 de; -1 when the file has no line (PS2_LANG)
     int detail = -1;           // texture detail (the last step sharpens the textures' own detail, blit.wgsl detail_look): 1 on, 0 off, -1 no line (on, since 22/12)
     int hd_scenery = -1;       // the painted scenery made HD on this PC (at the next start): 1 on, 0 off, -1 auto (on unless integrated graphics)
-    int fps60 = -1;            // pictures in between the game's own, up to 60 a second (used at once): 1 on, 0 off, -1 no line (off)
+    int fps60 = -1;            // pictures in between the game's own (used at once): 0 off, kFpsScreen, kFpsUnlimited, or how many a second (30 to 1000); -1 no line (off)
     int hd_world = -1;         // the textures of the 3D world made HD on this PC while playing (at the next start): 1 on, 0 off, -1 no line (off)
     int film_hd = -1;          // the films made HD on this PC while they play (at the next start): 1 on, 0 off, -1 no line (off)
     int mods = -1;             // the mods the player switched on in the launcher (PS2_MODS), shown at once: 1 on, 0 off, -1 nothing said (off: the launcher starts the game without them)
@@ -104,7 +104,10 @@ std::string with_detail(const std::string &file_text, bool on);
 std::string with_nintendo(const std::string &file_text, bool on);  // the 'nintendo_layout' line
 std::string with_distant(const std::string &file_text, bool smooth);
 std::string with_hd_scenery(const std::string &file_text, int pick);
-std::string with_fps60(const std::string &file_text, bool on);     // the 'fps60' line (60 FPS, used at once)
+inline constexpr int kFpsScreen = 1, kFpsUnlimited = 2;
+std::string with_fps60(const std::string &file_text, int fps);     // the 'fps60' line (FPS, used at once)
+int fps_of(const std::string &value);        // what it says: "on" is 60, as it always was; -2: nothing of the kind
+std::string fps_text(int fps);
 std::string with_hd_world(const std::string &file_text, bool on);  // the 'hd_world' line (HD 3D world, used at the next start)
 std::string with_film_hd(const std::string &file_text, bool on);   // the 'film_hd' line (HD films, used at the next start)
 std::string with_mods(const std::string &file_text, bool on);   // the 'mods' line (the pictures of the mods shown, used at once)

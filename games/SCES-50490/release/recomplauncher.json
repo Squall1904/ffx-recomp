@@ -513,9 +513,9 @@
     },
     {
       "id": "fps60",
-      "label": "60 FPS",
+      "label": "Frames per second",
       "group": "Picture",
-      "help": "New pictures in between the game's own. Good: smoother motion, with the same speed, sound and dialogues. Bad: about twice the work for the graphics card, so it is for a dedicated one. Almost complete: small glitches may still appear. Not the same as 60 Hz, and not together with it.",
+      "help": "New pictures in between the game's own. Good: smoother motion, with the same speed, sound and dialogues. Bad: about twice the work for the graphics card at 60, and more above, so it is for a dedicated one. Not the same as 60 Hz, and not together with it.",
       "choices": [
         {
           "label": "Off",
@@ -524,9 +524,21 @@
           }
         },
         {
-          "label": "On",
+          "label": "60 FPS",
           "set": {
             "fps60": "on"
+          }
+        },
+        {
+          "label": "The screen's own",
+          "set": {
+            "fps60": "screen"
+          }
+        },
+        {
+          "label": "Unlimited",
+          "set": {
+            "fps60": "unlimited"
           }
         }
       ],
