@@ -18783,6 +18783,7 @@ bool present_again() {
     post::drain();
     apply_pending_scale();
     if (!g_have_previous) return false;
+    emit_all();   // the game can be in the middle of its drawing (a skipped scene behind the black, a hint that comes up): the uploads that wait read what submit() clears
     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
     // window's size and the picture look of now
     const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
