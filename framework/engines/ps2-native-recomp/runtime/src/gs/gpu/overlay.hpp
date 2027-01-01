@@ -11,6 +11,12 @@ namespace ps2::gs::gpu {
 
 // rgba: straight alpha, red in the low byte, `width` x `height`, its top left corner at x, y in window pixels. nullptr takes it away.
 void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t height, std::uint32_t x, std::uint32_t y);
+// Black over the game's picture and under the overlay: 0 none, 1 nothing of the picture is seen (a scene that is skipped). From the next present on.
+void set_curtain(float black);
+// The pictures from the emulation's frame `from` on have nothing to do with those before (a skipped scene is over): none of the old ones is shown any more, or mixed into a new one. Any thread; and
+// whether one of the new ones is on the screen.
+void cut(std::uint64_t from);
+bool cut_shown();
 // The last picture of the game once more, with the picture look of now and the overlay: for a game that waits (the menu is open) and
 // sends no new pictures. False when there is no window surface or no picture yet.
 bool present_again();

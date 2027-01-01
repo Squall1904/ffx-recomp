@@ -1178,6 +1178,20 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
     entry_h_ = row_h;
 }
 
+void Menu::draw_dots(int window_width, int window_height, float seconds, Picture &out) {
+    const Scale u = scale_for(window_width, window_height);
+    const int size = u(7), gap = u(9), edge = u(34);
+    out.width = 3 * size + 2 * gap, out.height = size;
+    out.x = std::max(0, window_width - edge - out.width), out.y = std::max(0, window_height - edge - out.height);
+    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0u);
+    Canvas c{out};
+    const float in = std::clamp(seconds / 0.4f, 0.0f, 1.0f);
+    for (int i = 0; i < 3; ++i) {
+        const float light = 0.5f + 0.5f * std::sin(seconds * 4.0f - static_cast<float>(i) * 0.9f);
+        const auto alpha = static_cast<std::uint32_t>(std::lround(in * (50.0f + 110.0f * light)));
+        c.round_rect(static_cast<float>(i * (size + gap)), 0.0f, static_cast<float>(size), static_cast<float>(size), static_cast<float>(size) * 0.5f, alpha << 24 | 0xDDDDDDu);
+    }
+}
 void Menu::draw_badge(int window_width, int window_height, const std::string &badge, Picture &out) {
     const Scale u = scale_for(window_width, window_height);
     Text &t = text();
