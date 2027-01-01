@@ -6,6 +6,7 @@
 //   3  the translator (bin\eerecomp.exe, bin\vurecomp.exe)       -> <data>\build\gen (C++)
 //   4  the C++ compiler that comes with the game (compiler\)     -> <data>\build\obj, then <data>\build\ps2run.exe with sdk\lib + sdk\obj
 //   5  the programs the game loads from the disc (spells, summons...) compiled beforehand by that ps2run (PS2_EE_LIVE_PRETRANSLATE)
+//      and before that the launcher's campsite, from the same disc (stage_run.inc): the game does not need it, so nothing stops when it cannot be made
 // <data>\build\program.ok (after 4) and <data>\build\ok (after 5) hold the build's stamp: the same release, the same disc program and the
 // same processor give the same stamp, and a run that finds it prints "progress 1 Already built". Each marker is removed before its
 // step starts and written when it ends, so a build cut short never looks finished. Exit codes: kBuild* below.
@@ -170,7 +171,7 @@ static bool start_proc(Proc &p, const std::wstring &exe, const std::wstring &arg
     const std::lock_guard<std::mutex> l(one);
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE r = nullptr, w = nullptr;
-    if (!CreatePipe(&r, &w, &sa, 0)) return false;
+    if (!CreatePipe(&r, &w, &sa, 1u << 20)) return false;   // (a megabyte: with a small one a program that says much waits for whoever reads it. The campsite's run says every change of the wind)
     SetHandleInformation(r, HANDLE_FLAG_INHERIT, 0);
     std::vector<std::pair<std::wstring, std::wstring>> saved;
     for (const std::wstring &e : env) {
@@ -400,6 +401,7 @@ static bool bring_program(const std::string &wanted, const std::vector<unsigned 
     return true;
 }
 
+namespace campsite { static void make_now(const std::wstring &iso, const std::function<void(double)> &tell); }
 // The whole step. Returns a BuildExit.
 static int build_game(const std::wstring &iso, bool program_only = false, bool effects_too = false) {   // (effects_too: with program_only, the effects as well, and the program alone is enough if they fail)
     const std::wstring B = build_dir(), W = B + L"\\work", GEN = B + L"\\gen", OBJ = B + L"\\obj", C = cache_dir();
@@ -581,8 +583,9 @@ static int build_game(const std::wstring &iso, bool program_only = false, bool e
         progress(1.0, T(L"Ready to play", L"Pronto a jogar"));
         return kBuildOk;
     }
+    campsite::make_now(iso, [](double f) { progress(0.73 + 0.05 * f, T(L"Taking the launcher's campsite from your disc", L"A tirar o acampamento do launcher do teu disco")); });
     // 5 the programs the game loads from the disc, compiled beforehand by the game's own program
-    progress(0.75, T(L"Compiling the spells, summons and effects from your disc", L"A compilar as magias, invocações e efeitos do teu disco"));
+    progress(0.78, T(L"Compiling the spells, summons and effects from your disc", L"A compilar as magias, invocações e efeitos do teu disco"));
     make_dirs(C);
     Proc p;
     const std::wstring args = L"--disc " + q(iso) + L" --game-dir " + q(C);
@@ -602,7 +605,7 @@ static int build_game(const std::wstring &iso, bool program_only = false, bool e
             last = d;
             wchar_t m[160];
             swprintf(m, 160, T(L"Compiling the spells, summons and effects from your disc: %u of %u", L"A compilar as magias, invocações e efeitos do teu disco: %u de %u"), d, t);
-            progress(0.75 + 0.25 * static_cast<double>(d) / static_cast<double>(t), m);
+            progress(0.78 + 0.22 * static_cast<double>(d) / static_cast<double>(t), m);
         }
     });
     log_only("pretranslate (code " + std::to_string(code) + "):\n" + tail);

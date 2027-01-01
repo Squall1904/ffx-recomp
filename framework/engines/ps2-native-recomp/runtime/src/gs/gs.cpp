@@ -2311,7 +2311,7 @@ bool present() { return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
 #ifdef PS2_GPU
-    if (!gpu::has_surface()) return false;
+    if (!gpu::has_surface() && !gpu::keeping()) return false;
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
     if (circuit < 0) return true;
     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];

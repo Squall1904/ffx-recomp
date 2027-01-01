@@ -125,6 +125,10 @@
       "to": "assets/fonts"
     },
     {
+      "from": "games/SCES-50490/assets/launcher",
+      "to": "assets/launcher"
+    },
+    {
       "from": "games/SCES-50490/release/mods_README.txt",
       "to": "mods/README.txt"
     },

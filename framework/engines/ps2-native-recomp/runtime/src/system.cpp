@@ -2322,7 +2322,8 @@ Rendered render_pending(bool surface, const std::function<void(const std::uint32
     return gs::render_pending([&](const gs::DisplayRegs &regs) {
         quick::on_present(regs);  // the picture for an F9 report is taken here, on the thread that may read the GPU
         if (before_present) before_present();
-        if (surface) {
+        static const bool keeps = !surface && !os::env("PS2_MID_KEEP_TEX").empty();   // (no window, but what the game draws is told: gpu.cpp keep_picture)
+        if (surface || keeps) {
             gs::present(regs);
             if (!copy) return;
         }

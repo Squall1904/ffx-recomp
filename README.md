@@ -62,6 +62,8 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
 - PCSX2 HD texture packs work as they are (see below).
+- The launcher opens on a campsite of the game, made on your PC from your own disc. If you also have FINAL FANTASY X/X-2 HD Remaster on Steam, Play has that game's start sound, read from your copy; it does not come
+  with FFX Recomp.
 - **Mods (optional):** a page in the launcher and a folder for mods that change the pictures of the game: characters, clothes, menus, portraits. Each one has its own switch.
 - Xbox, PlayStation or Nintendo button icons (automatic by controller), or your own keys when you play with the keyboard. The Nintendo
   layout (A confirms) is an option.

@@ -46,8 +46,10 @@ the temples, is shown with its subtitles only. The scenes with the Dark Aeons ca
 
 How to play
 -----------
-Double-click "FFX Recomp.exe" (you can make a shortcut to it on the desktop). It opens on a landscape at dusk. There are Play, Discs, Mods
-and Settings, and the language. Until there is a disc, the launcher asks for one; while the game is being
+Double-click "FFX Recomp.exe" (you can make a shortcut to it on the desktop). It opens on a campsite at dusk, made on your PC from your
+own disc: the scene, the people and the sounds. There are Play, Discs, Mods and Settings, the language, and at the top left the volume of
+the launcher's sounds (the game has its own volume). If you also have FINAL FANTASY X/X-2 HD Remaster on Steam, Play has that game's start
+sound, read from your copy (it does not come with FFX Recomp, and nothing of it is kept); if not, a cry of the pyreflies from your disc. Until there is a disc, the launcher asks for one; while the game is being
 prepared, it shows how far that is. Escape goes back, F1 or "?" explains a setting, and everything works with the mouse, the
 keyboard or a controller.
 
@@ -266,11 +268,11 @@ Folders
       keys.ini           keys and options (the launcher and the quick menu write here)
       achievements.txt   the achievements you have had, for the one that needs all the others
       logs\              a log of each session (for troubleshooting)
-    launcher.ini         the launcher's own choices (disc image, game speed, graphics API, HD textures)
+    launcher.ini         the launcher's own choices (disc image, game speed, its own volume, graphics API, HD textures)
     build\               the game built for this PC (ps2run.exe) and build.log; in build\kept the ones built for the last two other
                          discs you used (about 540 MB each)
     cache\               the spells and effects compiled for this PC; made again if deleted. In cache\voices the Japanese voices
-                         copied from their disc
+                         copied from their disc, in cache\launcher the launcher's campsite
   What an earlier version kept in savefiles\ or games\ffx is moved here when the launcher starts.
 
 Nothing needs to be installed on the PC. Code the first start did not find (if any) is translated while the game runs, once.
@@ -280,8 +282,9 @@ FFX Recomp needs a processor with AVX2 (about 2015 or later).
 What was added or changed in this recomp
 ----------------------------------------
 Next version
-- A new launcher. The settings are in fewer pages, with the same options as before, and a controller can do everything the mouse and the keyboard can. While the game is
-  prepared, the launcher itself shows how far it is.
+- A new launcher: a campsite at dusk with its fire, wind and pyreflies, made on your PC from your own disc. The settings are in fewer pages, with the same options as
+  before, and a controller can do everything the mouse and the keyboard can. While the game is prepared, the launcher itself shows how
+  far it is.
 - In a window the game can have a size of your choice, with the picture's shape.
 - Frame rate and game speed are two settings now: Unlocked goes with either speed. With a European disc a new installation plays at the intended speed
   (NTSC); PAL is one press away, and whoever had chosen a speed keeps it.

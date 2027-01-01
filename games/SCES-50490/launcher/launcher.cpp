@@ -1,4 +1,5 @@
-// FFX Recomp launcher: a dusk of our own (scene.inc), with Play, the settings of the quick menu (F1), the discs and the mods (view.inc). The release carries no game code: before
+// FFX Recomp launcher: the campsite of the game's own demo at dusk (scene.inc, from the player's disc: stage_run.inc), with Play, the settings of the quick menu (F1), the discs and
+// the mods (view.inc). The release carries no game code and nothing of the game's pictures and sounds: before
 // the first Play (and after an update, or on Compile again) it builds the game for this PC from the player's disc (build_game.inc: the
 // translator, the compiler in compiler\, then the programs the game loads from the disc compiled beforehand), showing the progress, and
 // then starts recompdata\build\ps2run.exe with no console window. Everything it and the game write is in recompdata (Recomp Launcher's
@@ -281,6 +282,16 @@ template <class T> struct Kept {
     int files = -1;
     template <class Read> const T &get(Read read) {
         if (!g_drawing || files != g_files || GetTickCount64() - at > 1000) value = read(), at = GetTickCount64(), files = g_files;
+        return value;
+    }
+};
+// What is asked again and again while nothing is drawn: read anew when something was written here, and after two seconds (another program may have done it)
+template <class T> struct Known {
+    T value{};
+    ULONGLONG at = 0;
+    int files = -1;
+    template <class Read> const T &get(Read read) {
+        if (files != g_files || GetTickCount64() - at > 2000) value = read(), at = GetTickCount64(), files = g_files;
         return value;
     }
 };
@@ -2282,8 +2293,12 @@ static void update_at_start() {   // the answer of the last look; a new look onc
     if (g_set.update_check && (!ini_get_raw(l, "update_day", day) || std::atoll(day.c_str()) != today())) check_updates();
 }
 
+#include "stage_run.inc"     // the campsite from the player's own disc
+#include "sound.hpp"
 #include "scene.inc"         // the picture
+#include "sound_out.inc"
 #include "pads.inc"          // controllers
+#include "start_sound.inc"   // the sound of Play
 #include "paint.inc"         // words and shapes
 // The four face buttons of a layout, small and round, ending at `right` (as the quick menu draws them): PlayStation's green triangle, red
 // circle, blue cross and pink square; Xbox's Y, B, A and X in their colours; Nintendo's X, A, B and Y in white. For the "Button icons" row and its
@@ -2571,7 +2586,7 @@ static DWORD WINAPI read_progress(void *arg) {
 }
 
 static bool start_prepare() {
-    compare::stop();
+    compare::stop(), campsite::stop();
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE read_end = nullptr, write_end = nullptr;
     if (!CreatePipe(&read_end, &write_end, &sa, 0)) return false;
@@ -2840,7 +2855,7 @@ static DWORD WINAPI watch_scenery(void *arg) {
     return 0;
 }
 static bool start_making(int what) {   // 1 the scenery, 2 the films
-    compare::stop();
+    compare::stop(), campsite::stop();
     save_settings();
     const std::wstring tmp = scenery_tmp();
     remove_tree(tmp);
@@ -3011,11 +3026,12 @@ static void compile_again() {
     }
     if (!g_confirm_compile) { g_confirm_compile = true; return; }
     g_confirm_compile = false;
-    compare::stop();
+    campsite::stop(), compare::stop();
     // the build and everything compiled so far go: the game is built again from the disc
     remove_tree(build_dir());
     remove_tree(cache_dir() + L"\\ee-live");
     remove_tree(cache_dir() + L"\\vu1-live");
+    campsite::forget();   // (and the campsite, also where it could not be made before)
     g_skip_compile = false;
     save_skip();
     g_play_after = false;
@@ -3031,6 +3047,7 @@ static void all_defaults() {
 }
 static void press_play() {
     if (!fully_built() && !(g_skip_compile && program_built())) {
+        view::beep();
         if (start_prepare()) g_play_after = true;
         return;
     }
@@ -3202,6 +3219,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             compare::start();
             if (compare::tick()) view::redraw(view::kPopL);
         }
+        if (!view::g_screen.world && view::shown() == view::kHome && view::to_play() && view::g_play_at < 0 && !compare::g_busy && view::g_screen.is_open() && !view::g_screen.card.by_processor) campsite::start();   // (the campsite, where the build did not make it)
         return 0;
     case WM_APP + 21: view::pad(static_cast<int>(wp), static_cast<int>(lp)); return 0;   // a button of a controller
     case WM_APP + 22: pads::g_pretend = static_cast<unsigned>(wp); return 0;              // (tests: FFX_PAD_TEST)
@@ -3209,6 +3227,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (wchar_t to[MAX_PATH]; GetEnvironmentVariableW(L"FFX_LAUNCHER_LOG", to, MAX_PATH)) view::photo(std::wstring(to) + L"_" + std::to_wstring(wp) + L".png");
         return 0;
     case WM_APP + 9: view::redraw(view::kPopL); return 0;    // a comparison is ready
+    case WM_APP + 10: ++g_files, view::g_dirty = true; return 0;   // the campsite is further, or there
     case WM_APP + 12: view::mark("the game's program runs"), view::g_game = reinterpret_cast<HANDLE>(lp), view::g_game_since = GetTickCount64(); return 0;   // the game has started
     case WM_APP + 11: {                                      // ... or has ended, or did not start
         const long code = static_cast<long>(wp);
@@ -3240,7 +3259,9 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: view::press(unit(GET_X_LPARAM(lp)), unit(GET_Y_LPARAM(lp))); return 0;
     case WM_LBUTTONUP: view::release(); ReleaseCapture(); return 0;
     case WM_MOUSEWHEEL: {
-        view::wheel(GET_WHEEL_DELTA_WPARAM(wp) / 120.0);
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(w, &p);
+        view::wheel(unit(p.x), unit(p.y), GET_WHEEL_DELTA_WPARAM(wp) / 120.0);
         return 0;
     }
     case WM_SYSKEYDOWN:   // Alt and F10 come this way
@@ -3290,6 +3311,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (g_child) { WaitForSingleObject(g_child, 10000); CloseHandle(g_child); g_child = nullptr; }
         g_mode = kSettings;
+        if (campsite::there()) view::g_no_world = false;   // (made with it, in its own process)
         const bool done = fully_built() || (g_skip_compile && program_built());
         const auto go_on = [done] {
             if (g_skip_now) { g_skip_now = false; g_play_after = false; if (program_built()) play(); return; }
@@ -3316,7 +3338,7 @@ static LRESULT CALLBACK proc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_DESTROY:
         view::mark("closing");
-        compare::stop();
+        compare::stop(), campsite::stop();
         view::mark("nothing runs behind it any more");
         PostQuitMessage(0);
         return 0;
@@ -3492,6 +3514,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         }
     BOOL moves = TRUE;
     view::g_still = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &moves, 0) && !moves;
+    view::read_sound();
     wchar_t shot[MAX_PATH];
 #ifdef FFX_PAL
     if (GetEnvironmentVariableW(L"FFX_VOICES_TEST", shot, MAX_PATH)) {   // (tests) the copy of the voices, from that image; and how it ended beside it
@@ -3533,8 +3556,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         return 0;
     }
     if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CRASH", nullptr, 0)) SetUnhandledExceptionFilter(view_test::crashed);
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_STAGE", shot, MAX_PATH)) return view_test::stage_file(shot);   // (tests) the campsite made again from the disc, and nothing else; what was found into that file
     if (GetEnvironmentVariableW(L"FFX_LAUNCHER_CHECK", shot, MAX_PATH)) return view_test::check(shot);   // (tests) every control once, as if it was pressed; what was right and wrong into that file
     if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SHOT", shot, MAX_PATH)) return view_test::all_shots(shot);   // (tests) every page and state into <path>_*.png
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_MOTES", shot, MAX_PATH)) return view_test::strips(shot);   // (tests) the pyreflies at Play over time
+    if (GetEnvironmentVariableW(L"FFX_LAUNCHER_SOUND", shot, MAX_PATH)) return view_test::sound_file(shot);   // (tests) what is heard, as a file
     if (incomplete)
         view::tell_user(T(L"A file of the game is missing", L"Falta um ficheiro do jogo"), g_dir + L"\\sdk\\build_id\n\n" + T(L"FFX Recomp.exe has to stay in the FFX Recomp folder, next to bin, sdk and compiler.", L"O FFX Recomp.exe tem de ficar na pasta FFX Recomp, ao lado das pastas bin, sdk e compiler."), true, {{T(L"Close", L"Fechar"), [] { DestroyWindow(g_win); }}});
     view::read_raised();
@@ -3542,7 +3568,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     SetTimer(g_win, 7, 1000, nullptr);   // what goes on by itself (WM_TIMER)
     ShowWindow(g_win, show == SW_HIDE ? SW_SHOWNORMAL : show);
     UpdateWindow(g_win);
+    campsite::another_start();
     view::open_screen();
+    sound_out::start();
     pads::start(g_win);
     update_at_start();
     for (bool on = true; on;) {
@@ -3554,7 +3582,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
         }
         if (on) view::turn();
     }
-    pads::stop();
+    pads::stop(), sound_out::stop();
+    view::mark("the sound has ended");
+    if (view::g_loading.thread.joinable()) view::g_loading.thread.join();
     view_test::write_log();
     view::close_screen();
     view::mark("the end");

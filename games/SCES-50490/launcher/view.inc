@@ -1,4 +1,4 @@
-// view.inc: what the launcher's window shows and what can be pressed in it. Over the dusk (scene.inc): the title, Play and three links; the settings in a panel at the right, in pages; a question, the
+// view.inc: what the launcher's window shows and what can be pressed in it. Over the campsite (scene.inc): the title, Play, three links and the volume; the settings in a panel at the right, in pages; a question, the
 // progress of a preparation or a message where there is one. The settings are the rows of all_rows (launcher.cpp): a new Row shows up here by itself, on the page of its tab. Everything has one look and no boxes:
 // words, a thin line between two rows, amber for what is chosen.
 namespace view {
@@ -15,7 +15,7 @@ static double g_ground_x = .4, g_ground_y = .6;   // where what is written over 
 static double g_wide = 1226.67, g_unit = 1;   // its width; dots for a unit
 
 // ---- the state
-enum LayerNo { kTitleL, kHomeL, kSetL, kBackL, kPlayL, kAskL, kPopL, kFpsL, kLayers };
+enum LayerNo { kTitleL, kHomeL, kSetL, kBackL, kVolL, kPlayL, kAskL, kPopL, kFpsL, kLayers };
 static paint::Layer g_layer[kLayers];
 static Box g_box[kLayers];                    // where each is
 struct Spot { Box b; int id; int row, col; bool radio; std::function<void()> act; std::function<void(int)> step; };   // something to press; row, col: where the keys find it; step: what left and right do
@@ -26,7 +26,8 @@ static bool g_settings = false;               // the settings are open
 static double g_scroll = 0, g_scroll_most = 0;
 static bool g_redo = false, g_list_icons = false;
 static Box g_busy_line, g_tip_box;
-static bool g_slider_drag = false;
+static double g_volume = .4;                  // the launcher's own sound, not the game's (launcher.ini "sound")
+static bool g_sound = true, g_volume_drag = false, g_slider_drag = false;
 static std::function<void(double)> g_drag;    // a slider that is held
 struct Item { std::wstring text, more; bool head = false, chosen = false; std::function<void()> act; std::function<void()> glyphs; };
 struct List { bool open = false, up = false; int from_id = -1, pick = -1; Box at; std::vector<Item> items; double scroll = 0, most = 0; bool stays = false; } static g_list;
@@ -40,6 +41,27 @@ static std::wstring g_other_discs;            // the images in games\ffx that ar
 
 static void redraw() { for (paint::Layer &l : g_layer) l.old = true; }
 static void redraw(LayerNo n) { g_layer[n].old = true; }
+static void beep() { sound_out::g_mixer.beep(); }
+static double loudness() { return g_sound ? g_volume : 0; }
+static void keep_sound() {
+    sound_out::g_mixer.volume(loudness());
+    write_text(launcher_ini(), ini_set(read_text(launcher_ini()), "sound", "sound = " + std::to_string(static_cast<int>(std::lround(g_volume * 100))) + (g_sound ? " on" : " off")));
+}
+static void read_sound() {
+    std::string v;
+    int n = 40;
+    if (ini_get_raw(read_text(launcher_ini()), "sound", v) && std::sscanf(v.c_str(), "%d", &n) == 1) g_volume = std::clamp(n, 0, 100) / 100.0, g_sound = v.find("off") == std::string::npos;
+    sound_out::g_mixer.volume(loudness());
+}
+static void set_volume(double v, bool keep) {
+    v = std::clamp(v, 0.0, 1.0);
+    if (v > .004) g_volume = v;
+    g_sound = v > .004;
+    if (keep) keep_sound();
+    else sound_out::g_mixer.volume(loudness());
+    redraw(kVolL);
+}
+
 static void mark(const std::string &what);   // (tests: view_run.inc)
 enum Shown { kHome, kSettings_, kAsk, kBusy, kNoDisc, kNotice };
 static Shown shown() {
@@ -52,6 +74,7 @@ static bool on_top(LayerNo n) {   // whether the layer is on the window now, and
     case kHomeL: return s == kHome || s == kNoDisc;
     case kPlayL: return s == kHome;
     case kSetL: case kBackL: return s == kSettings_;
+    case kVolL: return s != kAsk && s != kNotice;
     case kAskL: return s == kAsk || s == kBusy || s == kNotice || s == kNoDisc;
     case kPopL: return (g_list.open || g_tip.open) && (s == kSettings_ || s == kHome || s == kNoDisc);
     default: return false;
@@ -775,6 +798,19 @@ static void draw_play() {
     p.spot({b, 1, 1, 0, false, [] { press_play(); }, {}});
     p.l.shadow(8, 1, rgb(24, 14, 8, .75));
 }
+static void draw_volume() {
+    Pen p(kVolL);
+    static const auto cone = paint::outline("M4 9.5 4 14.5 7.5 14.5 12 18.5 12 5.5 7.5 9.5Z"), wave = paint::outline("M15.5 9C17.2 10.4 17.2 13.6 15.5 15", false), more = paint::outline("M18.3 6.5C21.6 9.4 21.6 14.6 18.3 17.5", false), cross = paint::outline("M16 9.5 21 14.5M21 9.5 16 14.5", false);
+    const double x = 35, y = 33, s = 22.0 / 24;
+    p.l.shape(cone, x, y, s, kInk), p.l.shape(cone, x, y, s, kInk, 1.8);
+    const double v = loudness();
+    if (v <= 0) p.l.shape(cross, x, y, s, kInk, 1.8);
+    else { p.l.shape(wave, x, y, s, kInk, 1.8); if (v >= .45) p.l.shape(more, x, y, s, kInk, 1.8); }
+    p.spots.push_back({{24, 22, 44, 44}, 2, -5, 0, false, [] { if (g_volume <= .004) g_volume = .4; g_sound = !g_sound, keep_sound(), redraw(kVolL); }, [](int d) { set_volume((loudness() > 0 ? g_volume : 0) + d * .05, true); }});
+    p.l.shadow(5, 1, rgb(0, 0, 0, .8));
+}
+static bool volume_open() { return g_hover_id == 2 || g_hover_id == 3 || g_volume_drag || (g_keys_used && g_focus_id == 2); }
+
 // ---- what is asked, what is going on, what went wrong
 struct Answer { std::wstring label, note; Colour note_colour; int number; };
 struct Question { std::wstring title, text; std::vector<Answer> answers; int back = 2; };   // back: the answer that changes nothing and starts nothing: Escape's
@@ -942,6 +978,7 @@ static void draw_layer(LayerNo n) {
     case kSetL: b = {panel_x(), 0, g_wide - panel_x(), kHigh}; break;
     case kTitleL: b = {30, kHigh - 230, 280, 230}; break;
     case kBackL: b = {0, kHigh - 90, 260, 90}; break;
+    case kVolL: b = {12, 12, 70, 64}; break;
     case kPlayL: b = {play_box().x - 20, play_box().y - 10, play_box().w + 40, 74}; break;
     case kFpsL: b = {60, 20, 130, 46}; break;
     default: break;
@@ -953,7 +990,7 @@ static void draw_layer(LayerNo n) {
     const int w = static_cast<int>(std::ceil((b.x + b.w - x0) * g_unit)), h = static_cast<int>(std::ceil((b.y + b.h - y0) * g_unit));
     g_box[n] = {x0, y0, w / g_unit, h / g_unit};
     if (!g_layer[n].begin(w, h, g_unit, x0, y0)) return;
-    static void (*const how[kLayers])() = {draw_title, draw_home, draw_set, draw_back, draw_play, draw_ask, draw_pop, draw_fps};
+    static void (*const how[kLayers])() = {draw_title, draw_home, draw_set, draw_back, draw_volume, draw_play, draw_ask, draw_pop, draw_fps};
     g_redo = false, how[n](), g_layer[n].end();
     if (g_redo && g_layer[n].begin(w, h, g_unit, x0, y0)) how[n](), g_layer[n].end();
 }

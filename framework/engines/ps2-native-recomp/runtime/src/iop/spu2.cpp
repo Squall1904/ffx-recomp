@@ -873,9 +873,27 @@ bool trace_sweep(std::uint32_t value) {
     return trace && (value & 0x8000u) && reported++ < 40;
 }
 
+// PS2_TRACE_SPU2=voices: what the game sets of each voice while it plays, its volumes and its pitch (the wind of a place goes up and down by them)
+bool trace_voices() {
+    static const bool on = [] { const char *v = std::getenv("PS2_TRACE_SPU2"); return v && std::string(v) == "voices"; }();
+    return on;
+}
+double trace_time();
+
 void write_voice(Core &k, std::uint32_t off, std::uint32_t value) {
     if (off < 0x180u) {
         Voice &v = k.voices[off >> 4];
+        if ((off & 0xFu) <= 4 && trace_voices()) {   // (only what changes: the game sets all of them again and again)
+            static std::uint32_t was[2][24][3], sample[2][24];
+            static bool told[2][24][3];
+            const int core = static_cast<int>(&k - g_cores);
+            const std::uint32_t voice = off >> 4, what = (off & 0xFu) >> 1;
+            if (voice < 24 && sample[core][voice] != v.ssa) sample[core][voice] = v.ssa, told[core][voice][0] = told[core][voice][1] = told[core][voice][2] = false;
+            if (voice < 24 && (!told[core][voice][what] || was[core][voice][what] != value)) {
+                told[core][voice][what] = true, was[core][voice][what] = value;
+                std::fprintf(stderr, "[voice] %.3f s core %d voice %u %s %d ssa 0x%05X\n", trace_time(), core, voice, what == 0 ? "left" : what == 1 ? "right" : "pitch", static_cast<int>(static_cast<std::int16_t>(value)), v.ssa);
+            }
+        }
         switch (off & 0xFu) {
         case 0x0:
             if (trace_sweep(value)) std::fprintf(stderr, "[spu2] voice volume sweep L 0x%04X (voice %u)\n", value, off >> 4);
