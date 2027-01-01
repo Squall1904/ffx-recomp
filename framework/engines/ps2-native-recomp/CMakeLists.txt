@@ -224,6 +224,12 @@ if(NOT EMSCRIPTEN)
     # who is who in two pictures, with made-up bodies: ninja ps2bodiestest
     add_executable(ps2bodiestest EXCLUDE_FROM_ALL tests/bodies.cpp)
     target_include_directories(ps2bodiestest PRIVATE runtime/src)
+    # the even way of a body, with made-up movements: ninja ps2eventest
+    add_executable(ps2eventest EXCLUDE_FROM_ALL tests/even.cpp)
+    target_include_directories(ps2eventest PRIVATE runtime/src)
+    # which light of a swarm is which in two pictures, with made-up swarms: ninja ps2swarmtest
+    add_executable(ps2swarmtest EXCLUDE_FROM_ALL tests/swarm.cpp)
+    target_include_directories(ps2swarmtest PRIVATE runtime/src)
     # the lines of the picture each video mode shows (480p must not be cut like a TV picture): ninja ps2displaylinestest
     add_executable(ps2displaylinestest EXCLUDE_FROM_ALL tests/display_lines.cpp)
     target_include_directories(ps2displaylinestest PRIVATE runtime/src)

@@ -59,15 +59,19 @@ inline void corner_attrs(std::uint32_t *rec, int n, const Vertex &v, bool fst, c
 // Words 1, 4 to 27 of a triangle's record (the caller zeroed it) and its box (first and last pixel, inside the scissor and 0 .. 2047).
 // False: the triangle has no area and draws nothing (the box and the record are then not used).
 // `scissor_x` / `scissor_y` are the setup's words 10 and 11 (first | last << 16), `samples` the scale (1, 2 or 3).
+// `parts`: x and y of each corner in pixels, to be added: the pictures in between have their corners between the sixteenths of a pixel that a Vertex
+// has (gpu.cpp draw_at). With nothing to add the record is the same, bit for bit.
 inline bool triangle_scalar(std::uint32_t *rec, int box[4], const Vertex *v, int ofx, int ofy, float samples, std::uint32_t scissor_x,
-                            std::uint32_t scissor_y, bool fst, bool iip) {
+                            std::uint32_t scissor_y, bool fst, bool iip, const float *parts = nullptr) {
     PS2_SETUP_NO_FMA
     const int scax0 = static_cast<int>(scissor_x & 0xFFFFu), scax1 = static_cast<int>(scissor_x >> 16);
     const int scay0 = static_cast<int>(scissor_y & 0xFFFFu), scay1 = static_cast<int>(scissor_y >> 16);
     const auto sx = [&](const Vertex &p) { return (static_cast<float>(p.x) - static_cast<float>(ofx)) / 16.0f; };
     const auto sy = [&](const Vertex &p) { return (static_cast<float>(p.y) - static_cast<float>(ofy)) / 16.0f; };
     const auto first = [&](float lo) { return static_cast<int>(std::floor(std::ceil(lo * samples) / samples)); };
-    const float x0 = sx(v[0]), y0 = sy(v[0]), x1 = sx(v[1]), y1 = sy(v[1]), x2 = sx(v[2]), y2 = sy(v[2]);
+    static constexpr float kNone[6] = {};
+    const float *const o = parts ? parts : kNone;
+    const float x0 = sx(v[0]) + o[0], y0 = sy(v[0]) + o[1], x1 = sx(v[1]) + o[2], y1 = sy(v[1]) + o[3], x2 = sx(v[2]) + o[4], y2 = sy(v[2]) + o[5];
     const float area = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
     if (area == 0.0f) return false;
     const int minx = std::max(scax0, first(std::min({x0, x1, x2})));
@@ -168,7 +172,7 @@ inline void corner_attrs3(std::uint32_t *rec, const Vertex *v, bool fst, bool ii
 
 // Always inlined into draw(): the call passed ten arguments, some on the stack, for every triangle.
 [[gnu::always_inline]] inline bool triangle(std::uint32_t *rec, int box[4], const Vertex *v, int ofx, int ofy, float samples, std::uint32_t scissor_x, std::uint32_t scissor_y,
-                     bool fst, bool iip) {
+                     bool fst, bool iip, const float *parts = nullptr) {
     PS2_SETUP_NO_FMA
     using vec::F4;
     using vec::I4;
@@ -177,14 +181,15 @@ inline void corner_attrs3(std::uint32_t *rec, const Vertex *v, bool fst, bool ii
     // that the compiler does not merge with its neighbour.
     const auto word = [](const std::uint32_t &w) { return __atomic_load_n(&w, __ATOMIC_RELAXED); };
     const std::uint32_t x0 = word(v[0].x), y0 = word(v[0].y), x1 = word(v[1].x), y1 = word(v[1].y), x2 = word(v[2].x), y2 = word(v[2].y);
-    if ((x0 | y0 | x1 | y1 | x2 | y2) >> 31) return triangle_scalar(rec, box, v, ofx, ofy, samples, scissor_x, scissor_y, fst, iip);
+    if ((x0 | y0 | x1 | y1 | x2 | y2) >> 31) return triangle_scalar(rec, box, v, ofx, ofy, samples, scissor_x, scissor_y, fst, iip, parts);
     // a = {x0, y0, x1, y1}, b = {x2, y2, x2, y2}: the corners in pixels
     const I4 ia = {static_cast<std::int32_t>(x0), static_cast<std::int32_t>(y0), static_cast<std::int32_t>(x1), static_cast<std::int32_t>(y1)};
     const I4 ib = {static_cast<std::int32_t>(x2), static_cast<std::int32_t>(y2), static_cast<std::int32_t>(x2), static_cast<std::int32_t>(y2)};
     const float fx = static_cast<float>(ofx), fy = static_cast<float>(ofy);
     const F4 off = {fx, fy, fx, fy};
     const F4 sixteen = {16.0f, 16.0f, 16.0f, 16.0f};
-    const F4 a = (__builtin_convertvector(ia, F4) - off) / sixteen, b = (__builtin_convertvector(ib, F4) - off) / sixteen;
+    F4 a = (__builtin_convertvector(ia, F4) - off) / sixteen, b = (__builtin_convertvector(ib, F4) - off) / sixteen;
+    if (parts) a += F4{parts[0], parts[1], parts[2], parts[3]}, b += F4{parts[4], parts[5], parts[4], parts[5]};
     // d = {x1 - x0, y1 - y0, x2 - x0, y2 - y0}; area = d0 * d3 - d2 * d1
     const F4 d = __builtin_shufflevector(a, b, 2, 3, 4, 5) - __builtin_shufflevector(a, a, 0, 1, 0, 1);
     const F4 p = d * __builtin_shufflevector(d, d, 3, 2, 1, 0);
