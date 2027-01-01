@@ -572,7 +572,7 @@
       "id": "mods",
       "label": "Mods",
       "group": "Picture",
-      "help": "Pictures made by players in the place of the game's own, from the folders in \"mods\" (each mod is a folder; texture packs made for PCSX2 work). Only what is drawn changes. The game's launcher has a Mods tab to switch each one.",
+      "help": "Pictures made by players in the place of the game's own, from the folders in \"mods\" (each mod is a folder; texture packs made for PCSX2 work). Only what is drawn changes. The game's launcher has a switch for each one (Mods).",
       "choices": [
         {
           "label": "Off",

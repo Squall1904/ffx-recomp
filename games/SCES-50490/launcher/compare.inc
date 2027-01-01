@@ -1,9 +1,9 @@
-// The comparison pictures of the Picture tab (the user's idea of 21/12, made 24/12): in the sidebar, under what the option does, a piece of a
+// The comparison pictures of the Picture pages (the user's idea of 21/12, made 24/12): in the help text of an option, under what it does, a piece of a
 // picture of the player's own game with each choice of that option, one after the other. Nothing of the game comes with the launcher: the
 // pictures are made on this PC, by the game's program, from the newest quick save (F5). For each choice the program starts in a window that is
 // never shown (PS2_WINDOW_HIDDEN), loads the save, draws the same picture a few frames later as the screen would get it (PS2_PRESENT_SHOT) and
 // ends: about 2 s each on a fast PC. The launcher then keeps the piece of the picture where the choices differ the most (recompdata\cache\compare)
-// and drops the rest. They start being made when the Picture tab is opened, the option under the mouse first, and never while the game runs.
+// and drops the rest. They start being made when the first help text of one is opened, that option first, and never while the game runs.
 namespace compare {
 struct Shot { const char *name; const char *lines; };   // the lines of keys.ini that are not those of the first one ("Quality": 4x, SMAA, ...)
 static const Shot kShots[] = {
@@ -21,7 +21,7 @@ static const Set &set_of(int s) {
                                     {"res", false, {5, 6, 7, 0}}, {"text", false, {8, 9, 0, 18}, 10}, {"hd", false, {0, 14}}, {"detail", false, {10, 0}}, {"distant", false, {0, 11}}, {"letters", false, {8, 9, 0, 18, 19}, 10}};   // (text, letters: the game's own letters with each of the filters, then the HD ones; the user's idea, 27/12)
     return sets[s];
 }
-struct Pic { int w = 0, h = 0; std::vector<unsigned char> bgr; };   // 24 bits, the rows padded to 4 bytes (as GDI+ and a .bmp have them)
+struct Pic { int w = 0, h = 0; std::vector<unsigned char> bgr; };   // 24 bits, the rows padded to 4 bytes
 static int stride(int w) { return (w * 3 + 3) & ~3; }
 static std::mutex g_lock;
 static std::vector<std::shared_ptr<Pic>> g_pics[kSets];   // with g_lock: ready to show
@@ -321,7 +321,7 @@ static void stop() {   // before the game starts, and at the end: the program th
 // the option of a row (-1: none), its choice now, and what its choices are called
 static int set_of_row(const Row &r) {
     return r.preset ? kPreset : r.value == &g_set.aa ? kAa : r.value == &g_set.shape ? kShape : r.value == &g_set.res ? kRes : r.value == &g_set.text ? kText :
-           r.toggle == &g_set.hd ? kHd : r.value == &g_set.letters ? kLetters : r.toggle == &g_set.detail ? kDetail : r.value == &g_set.distant ? kDistant : !r.value && !r.toggle && !r.folder && !r.cheats && !r.controls && r.tab == 1 ? kLook : -1;
+           r.toggle == &g_set.hd ? kHd : r.value == &g_set.letters ? kLetters : r.toggle == &g_set.detail ? kDetail : r.value == &g_set.distant ? kDistant : !r.value && !r.toggle && !r.folder && !r.cheats && !r.controls && !r.button() && r.label && r.tab == 1 ? kLook : -1;
 }
 static std::wstring label(int s, int i, bool &chosen) {
     chosen = false;
@@ -348,48 +348,49 @@ static bool tick() {   // the next choice's picture; false when nothing on the w
     std::lock_guard<std::mutex> l(g_lock);
     return g_have[g_shown] == 1;
 }
-// Draws the option's picture at (x, y), at most w x room; returns the height used (0: nothing to show)
-static float draw(gp::Graphics &g, const Row *r, float x, float y, float w, float room) {
-    const int s = r ? set_of_row(*r) : -1;
-    if (s != g_shown) g_shown = s, g_step = 0, g_want = s;
+static void shows(int s) { if (s != g_shown) g_shown = s, g_step = 0, g_want = s; }   // the option whose help text is open; -1: none
+static const wchar_t *why_not(int have) {
+    return g_no_save ? T(L"Make a quick save (F5) while you play, and the choices are compared here in a picture of your own game.", L"Faz um save rápido (F5) durante o jogo, e as escolhas são comparadas aqui numa imagem do teu próprio jogo.")
+         : have == 2 ? T(L"No difference in your last quick save.", L"Sem diferença no teu último save rápido.")
+         : have == 0 && g_busy ? T(L"Preparing the comparison...", L"A preparar a comparação...") : nullptr;
+}
+static int have_of(int s, std::shared_ptr<Pic> *p = nullptr, int *i = nullptr) {
+    std::lock_guard<std::mutex> l(g_lock);
+    if (g_have[s] == 1 && p) *i = g_step % static_cast<int>(g_pics[s].size()), *p = g_pics[s][static_cast<size_t>(*i)];
+    return g_have[s];
+}
+constexpr double kCaption = 28;
+// How high the option's picture is, `w` wide and with that much room (0: nothing to show)
+static double height(int s, double w, double room) {
     if (s < 0) return 0;
-    const float capt = static_cast<float>(S(22));
-    int have = 0;
     std::shared_ptr<Pic> p;
     int i = 0;
-    {
-        std::lock_guard<std::mutex> l(g_lock);
-        have = g_have[s];
-        if (have == 1) i = g_step % static_cast<int>(g_pics[s].size()), p = g_pics[s][static_cast<size_t>(i)];
+    const int have = have_of(s, &p, &i);
+    if (have != 1) { const wchar_t *const say = why_not(have); return say ? paint::words(say, {16, 22}, w, true).h + 4 : 0; }
+    const double h = std::min(room - kCaption, w * p->h / p->w);
+    return h < 60 ? 0 : h + kCaption;
+}
+static void draw(paint::Layer &l, int s, const paint::Box &b) {
+    std::shared_ptr<Pic> p;
+    int i = 0;
+    const paint::Colour quiet = paint::rgb(169, 154, 133), ink = paint::rgb(244, 234, 219), amber = paint::rgb(247, 185, 87);
+    if (const int have = have_of(s, &p, &i); have != 1) {
+        if (const wchar_t *const say = why_not(have)) l.put(paint::words(say, {16, 22}, b.w, true), b.x, b.y, quiet);
+        return;
     }
-    if (have != 1) {
-        const wchar_t *say = g_no_save ? T(L"Make a quick save (F5) while you play, and the choices are compared here in a picture of your own game.",
-                                           L"Faz um save rápido (F5) durante o jogo, e as escolhas são comparadas aqui numa imagem do teu próprio jogo.")
-                             : have == 2 ? T(L"No difference in your last quick save.", L"Sem diferença no teu último save rápido.")
-                             : have == 0 && g_busy ? T(L"Preparing the comparison...", L"A preparar a comparação...") : nullptr;
-        if (!say || room < static_cast<float>(S(40))) return 0;
-        return wrap_text(g, say, x, y, w, static_cast<float>(S(12)), kDim);
-    }
-    const float h = std::min(room - capt, w * static_cast<float>(p->h) / static_cast<float>(p->w));
-    if (h < static_cast<float>(S(50))) return 0;
+    const double h = b.h - kCaption;
     const bool whole = set_of(s).whole;
-    const float dw = whole ? std::min(w, h * static_cast<float>(p->w) / static_cast<float>(p->h)) : w, dx = x + (w - dw) / 2;
-    gp::Bitmap b(p->w, p->h, stride(p->w), PixelFormat24bppRGB, p->bgr.data());
-    // a piece fills the box: what does not fit in its height is left out above and below; each pixel stays a square
-    const float sh = whole ? static_cast<float>(p->h) : static_cast<float>(p->w) * h / w, sy = whole ? 0 : (static_cast<float>(p->h) - sh) / 2;
-    const gp::GraphicsState was = g.Save();
-    g.SetInterpolationMode(whole || static_cast<float>(p->w) > dw ? gp::InterpolationModeHighQualityBicubic : gp::InterpolationModeNearestNeighbor);
-    g.SetPixelOffsetMode(gp::PixelOffsetModeHalf);
-    g.DrawImage(&b, gp::RectF(dx, y, dw, h), 0, sy, static_cast<float>(p->w), sh, gp::UnitPixel);
-    g.Restore(was);
-    gp::Pen edge(kLine, 1.0f);
-    g.DrawRectangle(&edge, dx, y, dw, h);
+    const double w = whole ? std::min(b.w, h * p->w / p->h) : b.w, x = b.x + (b.w - w) / 2;
+    // a piece fills the box: what does not fit in its height is left out above and below; each dot stays a square
+    const double sh = whole ? p->h : p->w * h / b.w, sy = whole ? 0 : (p->h - sh) / 2;
+    std::vector<unsigned char> dots(static_cast<size_t>(p->w) * static_cast<size_t>(p->h) * 4, 255);
+    for (int y = 0; y < p->h; ++y) for (int k = 0; k < p->w; ++k) std::memcpy(&dots[(static_cast<size_t>(y) * static_cast<size_t>(p->w) + static_cast<size_t>(k)) * 4], &p->bgr[static_cast<size_t>(y) * static_cast<size_t>(stride(p->w)) + static_cast<size_t>(k) * 3], 3);
+    l.picture(dots, p->w, p->h, {0, sy, static_cast<double>(p->w), sh}, {x, b.y, w, h}, !whole && p->w <= w);
     // under it, the name of the choice shown (with a tick when it is the one set) and where the picture comes from
     bool chosen = false;
     const std::wstring name = label(s, i, chosen) + (chosen ? L"  \u2713" : L"");
-    text(g, name.c_str(), x, y + h + static_cast<float>(S(3)), w * 0.55f, capt, static_cast<float>(S(13)), chosen ? kAccent : kValue, gp::FontStyleBold);
-    text(g, T(L"your last quick save", L"o teu último save rápido"), x + w * 0.45f, y + h + static_cast<float>(S(3)), w * 0.55f, capt, static_cast<float>(S(11)), kDim,
-         gp::FontStyleRegular, gp::StringAlignmentFar);
-    return h + capt;
+    l.put(paint::words(name, {17}, b.w * .6), b.x, b.y + h + 5, chosen ? amber : ink);
+    const paint::Words &from = paint::words(T(L"your last quick save", L"o teu último save rápido"), {15});
+    l.put(from, b.x + b.w - from.w, b.y + h + 6, quiet);
 }
 }  // namespace compare

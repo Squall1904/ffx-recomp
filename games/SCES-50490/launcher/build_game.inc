@@ -15,7 +15,6 @@ enum BuildExit {
 };
 
 static std::wstring g_data;  // <install>\recompdata, or --data / RECOMPLAUNCHER_DATA
-static std::wstring data_dir() { return g_data; }
 static std::wstring build_dir() { return g_data + L"\\build"; }
 static std::wstring cache_dir() { return g_data + L"\\cache\\ffx"; }    // ps2run's --game-dir: vu1, ee-live, vu1-live (left out of save copies)
 static std::wstring saves_dir() { return g_data + L"\\savefiles"; }     // memory card, keys.ini, save states, logs
@@ -167,6 +166,8 @@ static HANDLE build_job() {
 struct Proc { HANDLE process = nullptr; HANDLE out = nullptr; std::string text; };
 // starts a program with its output (and errors) going to a pipe; the environment is this process's plus `env` ("NAME=value" pairs)
 static bool start_proc(Proc &p, const std::wstring &exe, const std::wstring &args, const std::vector<std::wstring> &env = {}, bool low = true) {
+    static std::mutex one;   // (one at a time: `env` is this process's own for a moment, and two threads would take each other's along)
+    const std::lock_guard<std::mutex> l(one);
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE r = nullptr, w = nullptr;
     if (!CreatePipe(&r, &w, &sa, 0)) return false;
@@ -313,6 +314,11 @@ static DWORD jobs_for_compile() {
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     DWORD cores = si.dwNumberOfProcessors ? si.dwNumberOfProcessors : 2;
+    if (DWORD_PTR mine = 0, all = 0; GetProcessAffinityMask(GetCurrentProcess(), &mine, &all) && mine) {   // (only those it may use: whoever starts it on a few of them does not get a compiler for each of the others)
+        DWORD n = 0;
+        for (; mine; mine &= mine - 1) ++n;
+        cores = std::min(cores, n);
+    }
     MEMORYSTATUSEX ms{sizeof ms};
     GlobalMemoryStatusEx(&ms);
     const DWORD by_memory = static_cast<DWORD>(ms.ullTotalPhys / (1536ull << 20));  // about 1.5 GB for each compiler at -O3 on the big units

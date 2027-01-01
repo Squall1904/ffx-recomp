@@ -62,7 +62,7 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
 - PCSX2 HD texture packs work as they are (see below).
-- **Mods (optional):** a tab in the launcher and a folder for mods that change the pictures of the game: characters, clothes, menus, portraits. Each one has its own switch.
+- **Mods (optional):** a page in the launcher and a folder for mods that change the pictures of the game: characters, clothes, menus, portraits. Each one has its own switch.
 - Xbox, PlayStation or Nintendo button icons (automatic by controller), or your own keys when you play with the keyboard. The Nintendo
   layout (A confirms) is an option.
 - Controller vibration, quick menu (F1 or L3 + R3), save states (F5 / F8), restart the game from the quick menu.
@@ -91,7 +91,7 @@ It is a third-party pack, not included and not made for FFX Recomp: download it 
 
 ## Mods
 
-Put each mod in a folder of its own inside `mods`, beside `FFX Recomp.exe`, and switch it on in the Mods tab of the launcher. Mods only change pictures:
+Put each mod in a folder of its own inside `mods`, beside `FFX Recomp.exe`, and switch it on in the launcher, under Mods. Mods only change pictures:
 your saves, the game itself and the achievements stay the same. Mods made for the HD Remaster do not work here. To make one, see `mods\README.txt`.
 
 ## Source code
