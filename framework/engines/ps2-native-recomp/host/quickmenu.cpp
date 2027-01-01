@@ -1,6 +1,7 @@
 #include "quickmenu.hpp"
 #include "keymap.hpp"   // keymap::tr: the menu in the language the launcher passes (PS2_LANG)
 #include "ps2/os.hpp"
+#include "ps2/system.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -333,10 +334,12 @@ struct Entry {
     const char *group_en, *group_pt;
 };
 const std::vector<Entry> &entries_of(int page) {   // 0 main, 1 picture, 2 controls, 3 display
-    static const std::vector<Entry> kMain = {
+    static const std::vector<Entry> kMain = [] { std::vector<Entry> list = {
         {Command::resume, "F1", "GAME", "JOGO"}, {Command::save, "F5", "", ""}, {Command::load, "F8", "", ""}, {Command::speed, "F6", "", ""},
-        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""},
-        {Command::controls_page, "", "", ""}, {Command::defaults, "", "", ""}, {Command::restart, "", "", ""}, {Command::quit, "", "", ""}};
+        {Command::volume, "", "SETTINGS", "DEFINI\xC3\x87\xC3\x95" "ES"}, {Command::music_level, "", "", ""}, {Command::music, "", "", ""}, {Command::game_options, "", "", ""}, {Command::picture_page, "", "", ""}, {Command::display_page, "", "", ""},
+        {Command::controls_page, "", "", ""}, {Command::defaults, "", "", ""}, {Command::restart, "", "", ""}, {Command::quit, "", "", ""}};   // (Music: only where the player's copy of the HD Remaster was found)
+        if (!ps2::music_available()) list.erase(std::remove_if(list.begin(), list.end(), [](const Entry &e) { return e.cmd == Command::music; }), list.end());
+        return list; }();
     static const std::vector<Entry> kPicture = [] { std::vector<Entry> list = {
         {Command::preset, "", "", ""}, {Command::scale, "", "", ""}, {Command::look, "F2", "", ""}, {Command::aa, "", "", ""}, {Command::sharp_2d, "", "", ""}, {Command::detail, "", "", ""},
         {Command::distant, "", "", ""}, {Command::hd_scenery, "", "HD", "HD"}, {Command::hd_world, "", "", ""}, {Command::film_hd, "", "", ""}, {Command::hd_letters, "", "", ""}, {Command::mods, "", "", ""}, {Command::back_page, "", "", ""}};   // (in the launcher's order: its Picture tab, then its HD tab)
@@ -362,6 +365,8 @@ std::string label_of(Command c) {
     case Command::save: return tr("Quick save", "Save r\xC3\xA1pido");
     case Command::load: return tr("Quick load", "Carregar save r\xC3\xA1pido");
     case Command::volume: return tr("Volume", "Volume");
+    case Command::music: return tr("Music", "M\xC3\xBAsica");
+    case Command::music_level: return tr("Music volume", "Volume da m\xC3\xBAsica");
     case Command::preset: return tr("Preset", "Predefini\xC3\xA7\xC3\xA3o");
     case Command::look: return tr("Picture look", "Estilo da imagem");
     case Command::aa: return tr("Anti-aliasing", "Anti-aliasing");
@@ -403,6 +408,8 @@ std::string value_of(Command c, const Values &v) {
     case Command::load: return v.load_choice;
     case Command::speed: return v.speed <= 1 ? keymap::tr("1x (normal)", "1x (normal)") : std::to_string(v.speed) + "x";
     case Command::volume: return std::to_string(v.volume) + "%";
+    case Command::music: return v.music ? "HD Remaster" : keymap::tr("Original", "Original");
+    case Command::music_level: return std::to_string(v.music_level) + "%";
     case Command::preset: return v.preset;
     case Command::look: return v.look;
     case Command::aa: return v.aa;
@@ -772,7 +779,7 @@ Command Menu::side() const {
     if (page_ == Page::options) return selected_ < option_rows_ ? Command::option_toggle : Command::none;
     if (page_ == Page::keys) return Command::none;
     const Command c = entries_of(page_ == Page::picture ? 1 : page_ == Page::controls ? 2 : page_ == Page::display ? 3 : 0)[static_cast<std::size_t>(selected_)].cmd;
-    return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
+    return c == Command::preset || c == Command::hd_scenery || c == Command::hd_world || c == Command::film_hd || c == Command::hd_letters || c == Command::mods || c == Command::fps60 || c == Command::nintendo || c == Command::load || c == Command::speed || c == Command::volume || c == Command::music_level || c == Command::music || c == Command::look || c == Command::aa || c == Command::shape || c == Command::scale || c == Command::sharp_2d || c == Command::detail || c == Command::distant || c == Command::fullscreen || c == Command::fps || c == Command::vram || c == Command::vsync || c == Command::icons ? c
                                                                                                                                               : Command::none;
 }
 

@@ -209,6 +209,7 @@ std::string notice_text(const std::string &en) {
 }
 // The game's sound volume, percent (the quick menu's Volume, keys.ini 'volume'): the sound device's thread scales what it plays.
 std::atomic<int> g_volume{100};
+int g_music_level = 100;   // the music against the rest, percent (the quick menu's Music volume, keys.ini 'music_level'): the sound chip mixes it so
 // Fast forward (the quick menu's Game speed, F6): the game runs 1, 2 or 4 times its speed, for this run only (above 1x the speed stays in yellow in the bottom left corner). Above 1x the clock paces the
 // game at that many frames a second (pace), the presents leave as they come (gpu set_fast) and the sound is muted (it would be dropped
 // in pieces). F6 (and L3 alone on a controller) goes round 1x, 2x, 4x (2026-12-19, the user).
@@ -912,6 +913,9 @@ void load_keys() {
     if (config.smaa >= 0) g_smaa = config.smaa != 0;
     g_keys.smaa = g_smaa ? 1 : 0;
     if (config.volume >= 0) g_volume = config.volume;
+    ps2::set_music(config.music > 0);
+    if (config.music_level >= 0) g_music_level = config.music_level;
+    ps2::set_music_level(g_music_level);
     g_keys.volume = g_volume;
     g_keys.speed = config.speed;   // the speed at the start: applied in run_window, when the graphics are up
     if (config.shape >= 0) apply_shape(config.shape);
@@ -1574,6 +1578,8 @@ void menu_paint(bool show_again) {
         v.vsync = g_vsync_pick;
         v.vsync_now = ps2::gs::gpu::whole_pictures();
         v.volume = g_volume;
+        v.music = g_keys.music > 0;
+        v.music_level = g_music_level;
         v.speed = g_speed;
         v.load_choice = load_choice_text();
         {  // the chosen quick save's picture, read again only when the choice or the newest save changes
@@ -2059,6 +2065,20 @@ void menu_command(quickmenu::Command c, int step) {
         std::fprintf(stderr, "[audio] volume %d%%\n", g_volume.load());
         break;
     }
+    case Command::music: {
+        const bool remaster = !(g_keys.music > 0);
+        g_keys.music = remaster ? 1 : 0;
+        ps2::set_music(remaster);
+        rewrite_keys_file([remaster](const std::string &t) { return keymap::with_music(t, remaster); }, "music");
+        std::fprintf(stderr, "[audio] music: %s\n", remaster ? "HD Remaster" : "original");
+        break;
+    }
+    case Command::music_level:
+        g_music_level = g_keys.music_level = std::clamp(g_music_level + step * 10, 0, 150);
+        ps2::set_music_level(g_music_level);
+        rewrite_keys_file([](const std::string &t) { return keymap::with_music_level(t, g_music_level); }, "music volume");
+        std::fprintf(stderr, "[audio] music volume %d%%\n", g_music_level);
+        break;
     case Command::speed: {
         int i = 0;
         while (i < 2 && kSpeeds[i] != g_speed.load()) ++i;
@@ -2288,6 +2308,16 @@ void menu_command(quickmenu::Command c, int step) {
         g_volume = 100;
         g_keys.volume = 100;
         rewrite_keys_file([](const std::string &t) { return keymap::with_volume(t, 100); }, "volume");
+        if (g_keys.music > 0) {
+            g_keys.music = 0;
+            ps2::set_music(false);
+            rewrite_keys_file([](const std::string &t) { return keymap::with_music(t, false); }, "music");
+        }
+        if (g_music_level != 100) {
+            g_music_level = g_keys.music_level = 100;
+            ps2::set_music_level(100);
+            rewrite_keys_file([](const std::string &t) { return keymap::with_music_level(t, 100); }, "music volume");
+        }
         set_speed(1);
         ps2::set_video_options(video_options_now());
         apply_shape(default_shape());
@@ -2800,8 +2830,14 @@ void menu_test_tick() {
     };
     open_menu("test (PS2_MENU_TEST)");
     shot(0);
-    g_menu.move(5);
-    menu_command(g_menu.choose(), 1);
+    g_menu.move(6);
+    if (ps2::music_available()) {   // Music: the other one, and back
+        menu_command(g_menu.choose(), 1);
+        shot(10);
+        menu_command(g_menu.side(), -1);
+        g_menu.move(1);
+    }
+    menu_command(g_menu.choose(), 1);   // Game options
     shot(1);
     menu_command(g_menu.choose(), 1);   // the first option
     shot(2);

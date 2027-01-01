@@ -479,3 +479,10 @@ PS2_TEX_OVERRIDES=tex_dump ./ps2run game.elf --window
 
 Set `PS2_TEX_OVERRIDES=<folder>` (or `PS2_TEX_OVERRIDE_DIR=<folder>`) to load modified `.png` files from that folder at 1x, 2x, 4x, or 8x resolution. Only files whose size or modification time differs from the `textures_index.tsv` baseline are loaded; set `PS2_TEX_HOT_RELOAD=1` to poll tracked files every 120 frames while the game runs. Screen copies and dynamic text pages are runtime snapshots that should not be edited.
 
+### Music of the HD Remaster
+
+Final Fantasy X can play the songs of the HD Remaster (F1, Music), read from the player's own Steam copy. `PS2_MUSIC_BANK` is its `data/FFX_Data.vbf`, used where it is and as it is; `PS2_MUSIC_FILE` is the list that says which track each song is (`games/SCES-50490/assets/music/songs.txt`). Without both, the menu does not have the row.
+
+```sh
+PS2_MUSIC_BANK=".../FINAL FANTASY FFX&FFX-2 HD Remaster/data/FFX_Data.vbf" PS2_MUSIC_FILE=songs.txt ./ps2run --disc game.iso --window
+```
