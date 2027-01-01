@@ -120,3 +120,27 @@
 002D6F70 hook
 00163160 hook
 00253780 hook
+# The scene skip (assets/international/scene.txt, runtime/src/scene.cpp): the same places as in patches/widescreen.toggles.
+0011B3D0 hook
+0012A870 hook
+0014BA10 hook
+0014B978 hook
+00207A4C hook
+0014B9C0 hook
+0011B5C0 hook
+0011B5F8 hook
+0011B61C hook
+0011B650 hook
+0011B67C hook
+0011B428 hook
+0011B7B0 hook
+00267DD0 hook
+00267EC4 hook
+00267EF4 hook
+00267F84 hook
+0027165C hook
+0027C784 hook
+0027DD54 hook
+00252280 hook
+002522A8 hook
+002528F8 hook
