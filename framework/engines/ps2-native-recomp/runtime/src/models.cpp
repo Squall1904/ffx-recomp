@@ -20,11 +20,14 @@
 #include "iop/spu2.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/disc.hpp"
+#include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cfenv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -34,7 +37,7 @@
 namespace ps2::models {
 namespace {
 constexpr std::uint32_t kCloth = 0x0010CC48, kPosed = 0x0010CC50, kDrawn = 0x0010CF38;   // in the routine that draws the figures: the cloth of each one is about to move (s0); each one's skin was just moved (s0); each one is about to be drawn (s0)
-constexpr std::uint32_t kMapFile = 0x00100FF0, kInitBones = 0x001008D8, kTextures = 0x001177C0, kImageBase = 0x0010D380, kClutBase = 0x0010D3A8, kSkin = 0x00107EC8, kClothStep = 0x00114BA0, kClothReset = 0x00114738, kInitHeap = 0x0011BD90;
+constexpr std::uint32_t kMapFile = 0x00100FF0, kInitBones = 0x001008D8, kTextures = 0x001177C0, kImageBase = 0x0010D380, kClutBase = 0x0010D3A8, kClothStep = 0x00114BA0, kClothReset = 0x00114738, kInitHeap = 0x0011BD90;
 constexpr std::uint32_t kHeap = 0x00580448, kHeapSize = 24;
 constexpr std::uint32_t kList = 280, kDetailed = 11773, kStep = 5;   // the sector of the list of files; the first detailed model in it, and from one to the next
 constexpr int kFigures = 8;
@@ -600,6 +603,142 @@ void pose(Second &s, const Kind &k, std::uint32_t simple) {
     for (std::uint16_t b = 0; b < s.bones; ++b) put(b);
 }
 
+// The skin of a figure, as the game's routine (0x00107EC8 and the seven it calls) makes it, to the bit: each point of the surface where its bones put it, and how it faces. The game's own works too, but it was written for
+// the console's vector unit, which has to be followed step by step here; this is the same sums as plain ones, and many times as fast.
+// The console's numbers: products and sums are cut off where this processor rounds them (Cut, for as long as it lives), and of two numbers it adds, the smaller one is first cut off one bit below the last place of the
+// larger (plus). What needs Cut is in functions of its own, so that the compiler moves nothing out of it.
+struct Cut {
+    const int was = std::fegetround();
+    Cut() { std::fesetround(FE_TOWARDZERO); }
+    ~Cut() { std::fesetround(was); }
+};
+using Four = float __attribute__((vector_size(16)));
+using Bits = std::int32_t __attribute__((vector_size(16)));
+using Columns = std::array<Four, 4>;
+inline Four cut_to(Four x, Bits places) {
+    places = places > 0 ? places : Bits{};
+    const Bits some = places < 24;
+    return reinterpret_cast<Four>(reinterpret_cast<Bits>(x) & (Bits{-1, -1, -1, -1} << (places & 31)) & some);
+}
+inline Four plus(Four a, Four b) {
+    const Bits d = (reinterpret_cast<Bits>(a) >> 23 & 255) - (reinterpret_cast<Bits>(b) >> 23 & 255);
+    return cut_to(a, -d - 1) + cut_to(b, d - 1);
+}
+inline Four all(float x) { return {x, x, x, x}; }
+std::uint8_t *far_at(std::uint32_t a) { return g_ram + (a & (kRamSize + kFarSize - 1)); }
+Columns columns(std::uint32_t a) {
+    Columns r;
+    std::memcpy(r.data(), far_at(a), sizeof r);
+    return r;
+}
+template <bool kMoved> inline Four put(const Columns &m, const std::int16_t *v) {   // a point (moved too), or a direction
+    const Four r = plus(plus(m[0] * all(v[0]), m[1] * all(v[1])), m[2] * all(v[2]));
+    return kMoved ? plus(r, m[3]) : r;
+}
+// A piece of the surface. First the points that hang on one bone alone; then those of several, each with its part: the first bone sets them, the others add.
+// Two kinds: the part as a 16-bit number with the point's own (wide: times `scale`), or as one byte (`parts` has what each stands for) and the points in pages of 256.
+template <bool kMoved> void skin_part(const std::uint8_t *from, std::uint8_t *to, const Columns &m, bool wide, const float *parts, float scale) {
+    std::int16_t v[5];
+    const auto word = [&] { std::uint16_t n; std::memcpy(&n, from, 2); return n; };
+    const auto store = [](std::uint8_t *at, Four a) { a[3] = 1.0f; std::memcpy(at, &a, 16); };
+    const auto add = [&](std::uint8_t *at, Four a, float part, bool more) {
+        a = a * all(part);
+        if (more) {
+            Four was;
+            std::memcpy(&was, at, 16);
+            a = plus(a, was);
+        }
+        store(at, a);
+    };
+    std::uint32_t n = word();
+    for (from += 4; n; --n, from += 8) std::memcpy(v, from, 8), store(to + static_cast<std::uint16_t>(v[3]) * 16u, put<kMoved>(m, v));
+    for (const bool more : {false, true}) {
+        if (wide) {
+            n = word();
+            for (from += 2; n; --n, from += 10) {
+                std::memcpy(v, from, 10);
+                const std::int16_t part = v[kMoved ? 4 : 3];
+                add(to + static_cast<std::uint16_t>(v[kMoved ? 3 : 4]) * 16u, put<kMoved>(m, v), static_cast<float>(part) * scale, more);
+            }
+            continue;
+        }
+        while ((n = word()) != 0xFFFF) {
+            std::uint16_t page;
+            std::memcpy(&page, from + 2, 2);
+            from += 4;
+            if (!n) break;
+            for (; n; --n, from += 8) {
+                std::memcpy(v, from, 8);
+                const std::uint16_t h = static_cast<std::uint16_t>(v[3]);
+                add(to + page * 4096u + (h >> 4 & 0xFF0), put<kMoved>(m, v), parts[h & 255], more);
+            }
+        }
+        from += 4;
+    }
+}
+[[gnu::noinline]] void skin_parts(std::uint32_t record, std::uint32_t globals, const float *by_bytes, const float *by255) {
+    const std::uint32_t header = rd<std::uint32_t>(record + kHeader), objects = rd<std::uint32_t>(record + kParts), bones = rd<std::uint32_t>(record + kBones);
+    const std::uint32_t places = rd<std::uint32_t>(header + 20), directions = rd<std::uint32_t>(header + 36);
+    const float place_part = rd<float>(globals - 31892), direction_part = rd<float>(globals - 31888);
+    std::uint32_t under = 0xFFFFFFFF;
+    Columns back{};
+    for (std::uint32_t i = 0, n = rd<std::uint16_t>(header + 8); i < n; ++i) {
+        const std::uint32_t p = places + i * 12, d = directions + i * 12;
+        if (const std::uint32_t o = rd<std::uint16_t>(p + 4); o != under) {   // the piece lies in this bone's own space: back into it
+            under = o;
+            const Columns t = columns(bones + o * kBone + kMatrix);
+            for (int k = 0; k < 3; ++k) back[static_cast<std::size_t>(k)] = {t[0][k], t[1][k], t[2][k], 0};
+            back[3] = Four{} - plus(plus(back[0] * all(t[3][0]), back[1] * all(t[3][1])), back[2] * all(t[3][2]));
+            back[3][3] = t[3][3];
+        }
+        const Columns b = columns(bones + rd<std::uint16_t>(p) * kBone + kMatrix);
+        Columns m;
+        for (std::size_t k = 0; k < 4; ++k) m[k] = plus(plus(plus(back[0] * all(b[k][0]), back[1] * all(b[k][1])), back[2] * all(b[k][2])), back[3] * all(b[k][3]));
+        skin_part<true>(far_at(rd<std::uint32_t>(p + 8)), far_at(rd<std::uint32_t>(objects + rd<std::uint16_t>(p + 2) * 48u + 8)), m, rd<std::int16_t>(p + 6) != 0, by_bytes, place_part);
+        if (const std::uint32_t data = rd<std::uint32_t>(d + 8))
+            skin_part<false>(far_at(data), far_at(rd<std::uint32_t>(objects + rd<std::uint16_t>(d + 2) * 48u + 4)), m, rd<std::int16_t>(d + 6) != 0, by255, direction_part);
+    }
+}
+[[gnu::noinline]] void lengths(const Four *v, float *l, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) {
+        const Four q = v[i] * v[i];
+        l[i] = std::sqrt((q[0] + q[1]) + q[2]);
+    }
+}
+[[gnu::noinline]] void one_over(float *l, std::size_t n) {   // (a quotient is rounded there too)
+    for (std::size_t i = 0; i < n; ++i) l[i] = l[i] > 0 ? 1.0f / l[i] : 3.4028235e38f;
+}
+[[gnu::noinline]] void times(Four *v, const float *l, std::size_t n) {
+    for (std::size_t i = 0; i < n; ++i) v[i] = v[i] * all(l[i]), v[i][3] = 0;
+}
+void skin(std::uint32_t record, std::uint32_t globals) {
+    std::array<float, 256> by_bytes;
+    static const std::array<float, 256> by255 = [] {
+        std::array<float, 256> q;
+        std::uint32_t flags = 0;
+        for (std::uint32_t i = 0; i < 256; ++i) q[i] = std::bit_cast<float>(fp::ee::div(flags, fp::cvt_s_w(i), 0x437F0000u));
+        return q;
+    }();
+    std::uint32_t flags = 0;
+    for (std::uint32_t i = 0; i < 256; ++i) by_bytes[i] = std::bit_cast<float>(fp::ee::mul(flags, fp::cvt_s_w(i), rd<std::uint32_t>(globals - 31896)));
+    { const Cut cut; skin_parts(record, globals, by_bytes.data(), by255.data()); }
+    const std::uint32_t header = rd<std::uint32_t>(record + kHeader), objects = rd<std::uint32_t>(record + kParts);
+    for (std::uint32_t j = 0, n = rd<std::uint16_t>(header + 6); j < n; ++j) {   // the directions: of length one
+        std::uint8_t *at = far_at(rd<std::uint32_t>(objects + j * 48 + 4));
+        for (std::size_t left = rd<std::uint16_t>(rd<std::uint32_t>(objects + j * 48) + 22); left;) {
+            Four v[128];
+            float l[128];
+            const std::size_t k = std::min<std::size_t>(left, 128);
+            std::memcpy(v, at, k * 16);
+            { const Cut cut; lengths(v, l, k); }
+            one_over(l, k);
+            { const Cut cut; times(v, l, k); }
+            std::memcpy(at, v, k * 16);
+            at += k * 16, left -= k;
+        }
+    }
+}
+
 int figure_of(std::uint32_t record) {
     const std::uint16_t id = rd<std::uint16_t>(record);
     if (id < 1 || id > kFigures || !(wanted() >> (id - 1) & 1) || !kind(id - 1)) return -1;
@@ -640,7 +779,7 @@ bool at(Cpu &c, std::uint32_t pc) {
         follow(s, simple);
         pose(s, *kind(figure), simple);
         const std::uint32_t stack = kRamSize + static_cast<std::uint32_t>(figure + 1) * kRoom - 0x40;
-        kernel::call_game(c, kSkin, stack, s.at);
+        skin(s.at, c.r[28].w[0]);
         if (s.cloth.seen && (rd<std::uint64_t>(s.at + kFlags) & kHasCloth)) {   // sleeves, skirts: they start where the skin has them, and then hang and swing by the game's own rules
             const std::uint64_t now = frame_count();
             const bool anew = s.cloth.anew || now < s.last || now - s.last > 30;
