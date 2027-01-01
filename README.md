@@ -57,7 +57,8 @@ Everything the game writes (memory card, settings, save states, logs, the build)
 - **Five languages:** play with the English, French, German, Italian or Spanish disc, with the game's dialogue, subtitles
   and menus in your disc's language. The launcher sees which disc it is and builds the game for it.
 - Up to 4x resolution, SMAA / FXAA / temporal anti-aliasing, sharp text and menus.
-- 50 Hz (original PAL speed) or 60 Hz (the whole game 20% faster, as in the USA version).
+- Game speed: a new installation runs at 60 Hz, the speed the game was made for, as in the USA version. 50 Hz, the original PAL speed (about 17% slower), can be
+  chosen in the launcher; whoever has played at 50 Hz stays there.
 - Spells, summons and effects are compiled ahead of time from your disc: no pauses the first time they appear.
 - Al Bhed subtitles translated (optional): Al Bhed speech shows already translated (in pink, as with all primers), without touching your save's primers.
 - PCSX2 HD texture packs work as they are (see below).

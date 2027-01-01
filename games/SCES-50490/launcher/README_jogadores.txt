@@ -126,7 +126,7 @@ Presets (launcher and F1 › Picture) set resolution, anti-aliasing, look, text,
 - Balanced: 3x, SMAA, HD scenery. For the other dedicated cards.
 - Quality: 4x, SMAA, smooth distant textures, everything HD (scenery, 3D world, films) and 60 FPS. For cards with 8 GB or more.
 - Steam Deck: 2x, FXAA, sharp text, HD scenery, a 16:10 picture: everything the Deck takes without giving anything up.
-  With a European disc, set the Deck's screen to 50 Hz (the ... button, Performance): the game runs at 50, and at 60 or 90 the motion is uneven.
+  Set the Deck's screen to 60 Hz (the ... button, Performance), or to 50 Hz when a European disc runs at Game speed PAL: at another rate the motion is uneven.
 Until you change something, the preset goes with your PC: with another screen, another card, or a card that did not keep up, the launcher
 picks again, tells you why, and can go back with one click. If the PC does not keep up with 60 FPS, or its card is not fast enough for
 the HD 3D world, only that is turned off, and it says so too. In the list, the one that fits your PC says "recommended". Changing one of
@@ -176,19 +176,18 @@ one to try (your choice is not changed).
 Show FPS (launcher, quick menu, or the « key): a small box in the top left corner with the frames per second, the frame time
 and a line of the last frames. Green while the game keeps its own speed (50 FPS in the original 50 Hz), amber or red when it slows.
 
-Frame rate (launcher › Display): 50 Hz (the original), 60 FPS or 60 Hz. The last two are not the same thing.
-60 FPS (also in F1 › Display; in the Quality preset): the game draws 25 pictures a second and shows each one twice. This
-makes new pictures in between, one for each refresh of a 60 Hz screen, and everything moves more smoothly. The speed of the
-game, the sound and the voices stay as they are. It takes about twice the work of the graphics card, and more of the
+Frame rate (launcher › Display, and 60 FPS in F1 › Display; Unlocked in the Quality preset). Original: the pictures the game makes itself, 25 or 30 a
+second by the speed below. Unlocked: new pictures in between, up to 60 a second, and everything moves more smoothly. The speed of
+the game, the sound and the voices stay as they are. It takes about twice the work of the graphics card, and more of the
 processor: for a dedicated card. The launcher warns when your card may not keep up, and if the game slows down while you play,
 the new pictures stop by themselves. In the game it goes on and off at once. It is almost complete: small glitches may still appear
 now and then.
-60 Hz: the whole game runs 20% faster, at the speed of the USA version. It costs the graphics card very little, so it suits integrated
-graphics on a 60 Hz screen, but the dialogues can get out of sync.
 
-50 Hz on a 60 Hz screen: one picture in five is shown twice, so motion is a bit uneven. The game says so at the start; for
-smoother motion choose 60 FPS or 60 Hz in the launcher, or set the screen to 50 Hz if it can. The line refresh_note = off in
-recompdata\savefiles\keys.ini turns that note off.
+Game speed (launcher › Display; only with the European discs). Final Fantasy X was made in Japan for televisions of 60 Hz (NTSC). Those in Europe
+ran at 50 Hz (PAL), so the European version plays about 17% slower. Auto uses NTSC, the intended speed; some spoken lines may drift out
+of step with the picture. PAL plays as it did in Europe. It suits a 60 Hz screen less: one picture in five is shown twice, so motion is
+a bit uneven, and the game says so at the start (refresh_note = off in recompdata\savefiles\keys.ini turns that note off).
+If you had played with an earlier version, the speed you had stays until you change it.
 
 V-Sync (launcher and F1 › Display; Auto): only whole pictures go to the screen. Auto has it on, except on graphics cards that would make the game wait for the
 screen (AMD in Windows). On keeps it on there too. Off is the least delay, but the picture can look cut in two when it moves (tearing).
@@ -252,7 +251,7 @@ Folders
       keys.ini           keys and options (the launcher and the quick menu write here)
       achievements.txt   the achievements you have had, for the one that needs all the others
       logs\              a log of each session (for troubleshooting)
-    launcher.ini         the launcher's own choices (disc image, 50 or 60 Hz, graphics API, HD textures)
+    launcher.ini         the launcher's own choices (disc image, game speed, graphics API, HD textures)
     build\               the game built for this PC (ps2run.exe) and build.log; in build\kept the ones built for the last two other
                          discs you used (about 540 MB each)
     cache\               the spells and effects compiled for this PC; made again if deleted. In cache\voices the Japanese voices
@@ -267,6 +266,8 @@ What was added or changed in this recomp
 ----------------------------------------
 Next version
 - In a window the game can have a size of your choice (window_size = 1920x1080 in recompdata\savefiles\keys.ini).
+- Frame rate and game speed are two settings now: Unlocked goes with either speed. With a European disc a new installation plays at the intended speed
+  (NTSC); PAL is one press away, and whoever had chosen a speed keeps it.
 
 1.0.17
 - Steam Deck: the spells and effects are prepared while RecompLauncher sets the game up, and what is still missing is prepared when the game opens, before you play. A

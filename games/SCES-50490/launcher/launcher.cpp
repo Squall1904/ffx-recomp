@@ -239,8 +239,9 @@ struct Settings {
     int letters = 0;           // the game's letters and numbers (keys.ini "hd_letters"; gpu.cpp load_letters): 0 the game's own, 1 drawn again, 2 the narrower ones of 1.0.13
     bool letters_auto = true;  // ... with any of the HD options (keys.ini "auto"; letters_by_hd); false once it was switched by hand
     bool fps60 = false;  // the pictures in between, up to 60 a second (keys.ini "fps60"; the quick menu's "60 FPS")
-    int rate = 0;        // what the Frame rate row shows (0: 50 Hz, 1: 60 FPS, 2: 60 Hz), from the two above and below, which are the ones written
-    bool hz60 = false;   // the European disc only: 60 Hz (--ntsc); the default is 50 Hz (--pal), the original PAL speed
+    int rate = 0;        // what the Frame rate row shows (0: the original's, 1: more), from the one above, which is the one written
+    int speed = 0;       // the Game speed of a European disc: 0 auto, 1 PAL (50 Hz), 2 NTSC (60 Hz, the speed the game was made for; launcher.ini "speed"). Auto is NTSC (the user's decision, 30/12)
+    bool hz60 = false;   // ... and what it comes to: 60 Hz (--ntsc). settle_speed
     int api = 0;         // 0 Vulkan, 1 Direct3D 12 (PS2_GPU_BACKEND)
     int volume = 10;     // the game's sound, in tens of percent (keys.ini "volume", 0..100): 10 = 100%
     int icons = 0;       // the button icons in the game's prompts (keys.ini "icons"): 0 auto (what is being played with), 1 PlayStation, 2 Xbox, 3 Nintendo, 4 the keyboard's keys
@@ -359,7 +360,7 @@ static bool preset_rest(int p) {   // (a Deck has no HD 3D world and no HD films
            g_set.distant == k.distant && g_set.detail && (g_set.fps60 == k.fps60 || (k.fps60 && (g_without_60 || no_60())));
 }
 static bool preset_fits(int p) {
-    if (p == kPresetDeck && (!g_set.deck || g_set.hz60)) return false;
+    if (p == kPresetDeck && !g_set.deck) return false;
     return (scale_index() == kPresets[p].scale || (g_set.res == 0 && p == pc_preset())) && preset_edges(p) && preset_rest(p);
 }
 static int current_preset() {
@@ -380,7 +381,6 @@ static void take_preset(int p) {   // all of it but the resolution
     if (g_set.deck && g_set.vsync == 2) g_set.vsync = 0;
     if (g_set.deck && on_deck()) g_set.shape = 2;   // (its screen's)
     g_set.fps60 = k.fps60 && !no_60();
-    if (g_set.fps60 || g_set.deck) g_set.hz60 = false;   // (one or the other)
 }
 static void try_60_again();
 static void apply_preset(int p) {
@@ -402,6 +402,9 @@ static Settings default_settings() {
     d.world_hd = k.world && !no_world(), d.film_hd = k.film;
     d.fps60 = k.fps60 && !no_60(), d.rate = d.fps60 ? 1 : 0;
     d.deck = on_deck(), d.shape = own_shape();
+#ifdef FFX_PAL
+    d.hz60 = true;   // (the Game speed on auto)
+#endif
     d.letters = letters_by_hd();   // (they go with the HD options as they are now)
     return d;
 }
@@ -1107,6 +1110,11 @@ static void follow_pc(bool older, const std::string &l) {
         return;
     }
 }
+static void settle_speed() {
+#ifdef FFX_PAL
+    g_set.hz60 = g_set.speed != 1;
+#endif
+}
 static void load_settings() {
     const std::string k = read_text(keys_path());
     std::string v;
@@ -1163,13 +1171,21 @@ static void load_settings() {
     for (int i = 0; i < kCheatCount; ++i)
         if (ini_get(k, std::string("cheat_") + kCheats[i].name, v) && (v == "on" || v == "1" || v == "yes" || v == "true")) g_set.cheats |= 1 << i;
     const std::string l = read_text(launcher_ini());
-    if (ini_get(l, "refresh", v)) g_set.hz60 = v != "50";
+    // (a file from before the Game speed: who has played at 50 Hz goes on so, nobody's game changes its speed by itself)
+    g_set.speed = ini_get(l, "speed", v) ? v == "pal" ? 1 : v == "ntsc" ? 2 : 0 : -1;
+    {   // the older line for the same (50, 60) is written with it: alone it is an earlier version's, and where the two disagree another program changed that one
+        const int hz = !ini_get(l, "refresh", v) ? 0 : v == "50" ? 1 : v == "60" ? 2 : 0;
+        // neither line, but settings that a launcher or the quick menu wrote, or a memory card: from before the choice was kept, when the game ran at 50. (The language alone says nothing: it can be chosen before anything is played)
+        const bool played = ini_get(k, "look", v) || ini_get(k, "scale", v) || ini_get(k, "shape", v) || exists(saves_dir() + L"\\ffx.ps2");
+        if (g_set.speed < 0) g_set.speed = hz == 1 || (!hz && played) ? 1 : 0;
+        else if (hz && (hz == 1) != (g_set.speed == 1)) g_set.speed = hz;
+    }
+    settle_speed();
     if (ini_get(k, "hd_world", v)) g_set.world_hd = v == "on" || v == "1" || v == "yes";
     if (ini_get(k, "film_hd", v)) g_set.film_hd = v == "on" || v == "1" || v == "yes";   // (keys.ini: the quick menu changes them too)
     g_set.letters_auto = !ini_get(k, "hd_letters", v) || v == "auto";
     if (!g_set.letters_auto) g_set.letters = v == "slim" ? 2 : v == "on" || v == "1" || v == "yes" ? 1 : 0;
     if (ini_get(k, "fps60", v)) g_set.fps60 = v == "on" || v == "1" || v == "yes";
-    if (g_set.fps60) g_set.hz60 = false;   // (one or the other: the pictures in between go by the 50 Hz game)
     if (ini_get(l, "api", v)) g_set.api = v == "dx12" || v == "d3d12" || v == "direct3d12" ? 1 : 0;
     if (ini_get(l, "updatecheck", v)) g_set.update_check = !(v == "off" || v == "0" || v == "no");
     std::string raw;
@@ -1213,6 +1229,7 @@ static void save_skip() {
     write_text(launcher_ini(), ini_set(read_text(launcher_ini()), "compile", std::string("compile = ") + (g_skip_compile ? "skip" : "full")));
 }
 static void save_settings() {
+    settle_speed();
     static const char *const kLook[] = {"crisp", "soft", "sharp"};
     static const char *const kShape[] = {"4:3", "16:9", "16:10", "stretch"};
     static const char *const kText[] = {"soft", "sharp", "sharpest"};
@@ -1260,7 +1277,8 @@ static void save_settings() {
     write_text(keys_path(), k);
     std::string l = read_text(launcher_ini());
 #ifdef FFX_PAL
-    l = ini_set(l, "refresh", std::string("refresh = ") + (g_set.hz60 ? "60" : "50"));
+    l = ini_set(l, "refresh", std::string("refresh = ") + (g_set.hz60 ? "60" : "50"));   // (for an older launcher)
+    l = ini_set(l, "speed", std::string("speed = ") + (g_set.speed == 1 ? "pal" : g_set.speed == 2 ? "ntsc" : "auto"));
     l = ini_set(l, "voices_iso", "voices_iso = " + (g_voices_iso.empty() ? std::string("auto") : to_utf8(g_voices_iso)));
     l = ini_set(l, "text", std::string("text = ") + (g_set.ja_text ? "ja" : "en"));
 #endif
@@ -1467,12 +1485,10 @@ static std::vector<Row> all_rows() {
         {T(L"Show VRAM", L"Mostrar VRAM"), {}, nullptr, &g_set.vram},
     };
 #ifdef FFX_PAL
-    g_set.rate = g_set.fps60 ? 1 : g_set.hz60 && !ntsc_disc() ? 2 : 0;
-    if (ntsc_disc()) r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"60 Hz (original)", L"60 Hz (original)"), T(L"60 FPS (smoother motion)", L"60 FPS (movimento mais fluido)")}, &g_set.rate, nullptr});
-    else
-    r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"50 Hz (original PAL)", L"50 Hz (PAL original)"), T(L"60 FPS (smoother motion)", L"60 FPS (movimento mais fluido)"), T(L"60 Hz (game 20% faster)", L"60 Hz (jogo 20% mais rápido)")},
-                 &g_set.rate, nullptr});   // one choice of three (the user's idea, 25/12): with two switches, 60 Hz was taken for 60 FPS
+    g_set.rate = g_set.fps60 ? 1 : 0;
+    r.push_back({T(L"Frame rate", L"Imagens por segundo"), {T(L"Original", L"Originais"), T(L"Unlocked", L"Desbloqueadas")}, &g_set.rate, nullptr});   // (how fast the game goes is a setting of its own)
     r.back().rate = true;
+    if (!ntsc_disc()) r.push_back({T(L"Game speed", L"Velocidade do jogo"), {T(L"Auto", L"Automática"), L"PAL", L"NTSC"}, &g_set.speed, nullptr});   // (the Japanese disc runs at the intended speed by itself)
 #endif
     r.push_back({T(L"Graphics API", L"API gráfica"), {L"Vulkan", L"Direct3D 12"}, &g_set.api, nullptr});
     {   // the graphics card: Auto, then the PC's cards by name
@@ -1555,14 +1571,14 @@ static std::vector<Row> all_rows() {
         if (w.iso || w.cheats || w.value == &g_set.volume || w.toggle == &g_set.albhed_text || w.toggle == &g_set.no_battles || w.toggle == &g_set.film_skip) w.tab = 0;
         else if (w.controls || w.value == &g_set.icons || w.toggle == &g_set.nintendo) w.tab = 3;
         else if (w.value == &g_set.api || w.value == &g_set.gpu) w.tab = 4;
-        else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.value == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate) w.tab = 2;
+        else if (w.toggle == &g_set.fullscreen || w.value == &g_set.shape || w.value == &g_set.vsync || w.toggle == &g_set.fps || w.toggle == &g_set.vram || w.rate || w.value == &g_set.speed) w.tab = 2;
         else if (w.folder || w.scenery || w.films || w.toggle == &g_set.hd || w.toggle == &g_set.world_hd || w.toggle == &g_set.film_hd || w.value == &g_set.letters) w.tab = 5;
         else w.tab = 1;
     }
     // in the order of what changes the most
     const auto place = [](const Row &w) {
         const void *const order[] = {&g_preset_shown, &g_set.res, &g_set.hd, &g_set.world_hd, &g_set.film_hd, nullptr, &g_set.aa, nullptr, &g_set.text, &g_set.detail, &g_set.distant,   // Picture
-                                     &g_set.rate, &g_set.fullscreen, &g_set.shape, &g_set.vsync, &g_set.fps, &g_set.vram};                                                          // Display
+                                     &g_set.rate, &g_set.speed, &g_set.fullscreen, &g_set.shape, &g_set.vsync, &g_set.fps, &g_set.vram};                                                          // Display
         if (w.tab == 6) return w.value == &g_set.voices ? 0 : w.toggle == &g_set.bonus_en ? 1 : w.texts ? 2 : w.iso ? 3 : w.voices_iso ? 4 : 5;
         if (w.scenery) return 2;                                                    // all of it at once, right under HD scenery (the user's request, 25/12)
         if (w.films) return 4;                                                      // ... and the films right under HD films
@@ -1611,7 +1627,7 @@ static void reset_row(const Row &r) {
     if (r.toggle == &g_set.hd) g_set.hd_auto = d.hd_auto;
     if (r.value == &g_set.letters) g_set.letters_auto = true;
     if (!row_changed(r)) return;
-    if (r.rate) g_set.fps60 = d.fps60, g_set.hz60 = false;
+    if (r.rate) g_set.fps60 = d.fps60;
     const char *base = reinterpret_cast<const char *>(&g_set), *dbase = reinterpret_cast<const char *>(&d);
     if (r.cheats) g_set.cheats = d.cheats;
     else if (r.value) *r.value = *reinterpret_cast<const int *>(dbase + (reinterpret_cast<const char *>(r.value) - base));
@@ -1764,7 +1780,7 @@ static const wchar_t *cost_word(int level) {
 static int weight_of(const Row &r, int choice) {
     if (r.value == &g_set.res) return choice == 0 ? auto_scale() : choice - 1;   // 1x nothing, 2x little, 3x some, 4x a lot
     if (r.preset) return choice >= 0 && choice < kPresetCustom ? kPresets[choice].scale : scale_index();
-    if (r.rate) return choice == 1 ? 3 : choice == 2 ? 1 : 0;   // (60 FPS: 1.6 to 2.5 times the work, measured; 60 Hz: 30 pictures a second and not 25)
+    if (r.rate) return choice == 1 ? 3 : 0;   // (60 FPS: 1.6 to 2.5 times the work, measured)
     if (r.value == &g_set.aa || r.value == &g_set.distant) return choice > 0 ? 1 : 0;
     if (r.folder) return choice == 1 ? 0 : 1;   // (its list: choose a folder, off)
     if (r.toggle == &g_set.film_hd) return films_all_made() ? 1 : 3;   // (while a film plays; made beforehand they only have to be shown)
@@ -1802,7 +1818,7 @@ static void info_for(const Row *r) {
             else fact(mem, L"+0 GB");
         };
         if (r->preset) {
-            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom. For the smoothest motion with a European disc, set the screen to 50 Hz (the ... button, Performance).", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado. Para o movimento mais fluido com um disco europeu, p\u00f5e o ecr\u00e3 a 50 Hz (bot\u00e3o ..., Desempenho).");
+            if (on_deck()) say(L"This is a Steam Deck, so its preset is the one chosen from the start: all that the Deck runs with nothing given up, and the heavier options off. Changing one of them by hand shows Custom. For the smoothest motion, set the screen to 60 Hz (the ... button, Performance); with the game speed PAL, to 50 Hz.", L"Est\u00e1s numa Steam Deck, por isso a predefini\u00e7\u00e3o dela j\u00e1 vem escolhida: tudo o que a Deck corre sem compromissos, e as op\u00e7\u00f5es mais pesadas desligadas. Mudar uma delas \u00e0 m\u00e3o mostra Personalizado. Para o movimento mais fluido, p\u00f5e o ecr\u00e3 a 60 Hz (bot\u00e3o ..., Desempenho); com a velocidade do jogo PAL, a 50 Hz.");
             else say(L"Sets resolution, anti-aliasing, text, HD options and 60 FPS at once. The first one is picked for your screen and graphics card. Changing one by hand shows Custom.",
                 L"Muda de uma vez resolução, anti-aliasing, texto, opções HD e 60 FPS. A primeira é escolhida para o teu ecrã e a tua placa. Mudar uma à mão mostra Personalizado.");
             fact(T(L"Light", L"Leve"), T(L"2x · no HD", L"2x · sem HD"));
@@ -1938,18 +1954,16 @@ static void info_for(const Row *r) {
                 L"Uma linha no canto com a memória de vídeo em uso: a do jogo e a da placa gráfica. Por baixo da caixa dos FPS quando esta está ligada.");
             fact(gpu, cost_word(0));
 #ifdef FFX_PAL
-        } else if (r->rate && ntsc_disc()) {
-            say(L"60 Hz: the original, 30 pictures a second.\n\n60 FPS: new pictures between the game's.\n+ Smoother motion\n+ Same speed, sound and dialogues\n− About 2x the work for the graphics card\n− Almost complete: small glitches may still appear",
-                L"60 Hz: o original, 30 imagens por segundo.\n\n60 FPS: imagens novas entre as do jogo.\n+ Movimento mais fluido\n+ Mesma velocidade, som e diálogos\n− Cerca do dobro do trabalho para a placa\n− Quase completo: ainda podem aparecer pequenas falhas");
-            fact(gpu, cost_word(weight_of(*r, g_set.rate)));
-            fact(cpu, cost_word(g_set.rate == 1 ? 2 : 0));
-            if (g_set.rate == 1 && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
         } else if (r->rate) {
-            say(L"50 Hz: the original.\n\n60 FPS: new pictures between the game's.\n+ Smoother motion\n+ Same speed, sound and dialogues\n\u2212 About 2x the work for the graphics card\n\u2212 Almost complete: small glitches may still appear\n\n60 Hz: the whole game 20% faster, like the American version.\n+ Even motion on a 60 Hz screen\n+ Light on the graphics card\n\u2212 Dialogues can get out of sync",   // what is good and bad about each (the user's request, 25/12)
-                L"50 Hz: o original.\n\n60 FPS: imagens novas entre as do jogo.\n+ Movimento mais fluido\n+ Mesma velocidade, som e diálogos\n\u2212 Cerca do dobro do trabalho para a placa\n\u2212 Quase completo: ainda podem aparecer pequenas falhas\n\n60 Hz: o jogo inteiro 20% mais rápido, como a versão americana.\n+ Movimento certo num ecrã de 60 Hz\n+ Leve para a placa gráfica\n\u2212 Os diálogos podem ficar dessincronizados");
-            fact(gpu, cost_word(weight_of(*r, g_set.rate)));   // (60 Hz: 30 pictures a second and not 25; "+20%" read as a fifth of the card, the user, 25/12)
-            fact(cpu, cost_word(g_set.rate == 1 ? 2 : g_set.rate == 2 ? 1 : 0));
-            if (g_set.rate == 1 && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
+            say(L"Unlocked: new pictures between the game's, up to 60 a second. Smoother motion; the speed, the sound and the dialogues stay as they are. Small glitches may still appear.\n\nOriginal: the pictures the game makes itself, and no others.",
+                L"Desbloqueadas: imagens novas entre as do jogo, até 60 por segundo. Movimento mais fluido; a velocidade, o som e os diálogos ficam iguais. Ainda podem aparecer pequenas falhas.\n\nOriginais: só as imagens que o próprio jogo faz.");
+            fact(gpu, cost_word(weight_of(*r, g_set.rate)));
+            fact(cpu, cost_word(g_set.rate ? 2 : 0));
+            if (g_set.rate && kVram60[sc] >= 100) fact(mem, L"+" + gb(kVram60[sc]));
+        } else if (r->value == &g_set.speed) {
+            say(L"Final Fantasy X was made in Japan for 60 Hz televisions (NTSC). European televisions ran at 50 Hz (PAL), so the European version plays about 17% slower.\n\nAuto uses NTSC, the intended speed. Some spoken lines may drift out of step with the picture. PAL plays as it did in Europe.",
+                L"O Final Fantasy X foi feito no Japão para televisores de 60 Hz (NTSC). Os europeus funcionavam a 50 Hz (PAL), por isso a versão europeia corre cerca de 17% mais devagar.\n\nAutomática usa NTSC, a velocidade pretendida. Algumas falas podem ficar desencontradas da imagem. PAL corre como na Europa.");
+            fact(gpu, cost_word(0));
 #endif
         } else if (r->toggle == &g_set.film_skip) {
             say(L"While a film plays, press Triangle (Y, or its key) twice to skip it. Nothing shows on the film until the first press. Off: films always play to the end. Tutorials can be skipped either way.",
@@ -2769,14 +2783,13 @@ static void paint(HDC dc, const std::vector<RECT> &parts = {}) {   // parts: wha
                 if (r[i].toggle == &g_set.mods) under = mods_under();
                 if (r[i].toggle == &g_set.no_battles) under = T(L"R3 (right stick) turns it on and off while you play", L"O R3 (analógico direito) liga e desliga durante o jogo");   // (the user's request, 27/12)
                 if (r[i].mod) under = mod_under(g_mods[static_cast<size_t>(r[i].mod - 1)]);
-                if (r[i].rate && g_set.rate == 2) under = T(L"Dialogues can get out of sync", L"Os diálogos podem ficar dessincronizados");   // (the user's request, 25/12)
 #ifdef FFX_PAL
                 const bool waits = (r[i].mod && !g_set.mods) || (r[i].toggle == &g_set.bonus_en && !g_set.voices);   // (it does nothing until another option is on)
 #else
                 const bool waits = r[i].mod && !g_set.mods;
 #endif
                 text(g, r[i].label, px + static_cast<float>(S(26)), under ? y - static_cast<float>(S(8)) : y, static_cast<float>(S(r[i].button() || r[i].mod || r[i].toggle == &g_set.bonus_en ? 440 : 260)), rowh, static_cast<float>(S(16)), waits ? kDim : lit ? kTitle : kText);
-                if (under) text(g, under, px + static_cast<float>(S(26)), y + static_cast<float>(S(rowh < static_cast<float>(S(37)) ? 9 : 11)), static_cast<float>(S(r[i].button() || r[i].toggle ? 440 : r[i].iso || r[i].voices_iso ? 325 : 260)), rowh, static_cast<float>(S(12)), r[i].rate ? kDanger : kDim);
+                if (under) text(g, under, px + static_cast<float>(S(26)), y + static_cast<float>(S(rowh < static_cast<float>(S(37)) ? 9 : 11)), static_cast<float>(S(r[i].button() || r[i].toggle ? 440 : r[i].iso || r[i].voices_iso ? 325 : 260)), rowh, static_cast<float>(S(12)), kDim);
                 const float right = px + pw - static_cast<float>(S(24));
                 if (has_weight(r[i])) {
                     const int now = r[i].value ? *r[i].value : r[i].folder ? 0 : 1;
@@ -3382,7 +3395,7 @@ static void set_rate(int k) {
         return;
     }
     if (k == 1) try_60_again();
-    g_set.fps60 = k == 1, g_set.hz60 = k == 2;
+    g_set.fps60 = k == 1;
 }
 static void open_list(int row);
 static void step(int row, int dir) {
@@ -3461,7 +3474,7 @@ static void step(int row, int dir) {
         if (r[row].toggle == &g_set.hd && !g_set.hd) g_set.world_hd = false;   // the 3D world goes through the network of the scenery: the two go together
         if (r[row].toggle == &g_set.world_hd && g_set.world_hd && !g_set.hd && !processor_graphics()) g_set.hd = true, g_set.hd_auto = false;
     } else if (r[row].rate) {
-        const int n = static_cast<int>(r[row].values.size());   // (two with the 60 Hz disc)
+        const int n = static_cast<int>(r[row].values.size());
         set_rate((g_set.rate + dir + n) % n);
     }
     else {
@@ -3900,7 +3913,7 @@ static void card_answer(int k) {   // the question before Play: 0 play on the ch
     }
     if (g_ask60 >= 0) {   // 60 FPS: 0 at a lower resolution, 1 anyway, 2 no
         if (k == 0) g_set.res = std::max(g_ask60, 1);   // (kScales is 1, 2, 3, 4: the choice of a resolution is its number)
-        if (k == 0 || k == 1) try_60_again(), g_set.fps60 = true, g_set.hz60 = false, save_settings();
+        if (k == 0 || k == 1) try_60_again(), g_set.fps60 = true, save_settings();
         g_ask60 = -1;
         if (g_win) InvalidateRect(g_win, nullptr, FALSE);
         return;
